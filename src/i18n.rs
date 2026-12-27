@@ -133,6 +133,7 @@ catalog![
     "acl",
     "policy",
     "trafik",
+    "flode",
     "gre",
     "kubernetes",
     "sr"

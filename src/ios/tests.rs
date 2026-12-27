@@ -855,3 +855,40 @@ fn multipunktstunnel_blir_dmvpn() {
     c.ok("ip nhrp redirect\nend\nconfigure terminal\nno interface tunnel0");
     assert!(c.t.node(r1).unwrap().ns.dmvpn.is_none());
 }
+
+#[test]
+fn flodesexport_i_klassisk_form() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t");
+    assert!(c.run("ip flow-export version 9").contains("destination"));
+    assert!(c.run("ip flow-export destination 10.0.9.9").contains("10.0.9.9"));
+    assert!(
+        c.run("ip flow-export destination 10.0.1.10 9996")
+            .contains("2055")
+    );
+    c.ok("ip flow-export destination 10.0.1.10 2055\nip flow-export version 10");
+    let f = c.node("r1").flow_export.clone().unwrap();
+    assert_eq!(f.collector, id(&c.t, "pc3"));
+    assert_eq!(f.address, "10.0.1.10");
+    assert_eq!(f.version, crate::model::FlowVersion::Ipfix);
+    assert!(f.interfaces.is_empty());
+    let running = running_config(&c.t, id(&c.t, "r1"));
+    assert!(
+        running.contains("ip flow-export destination 10.0.1.10 2055"),
+        "{running}"
+    );
+    assert!(running.contains("ip flow-export version 10"));
+    assert_eq!(running.matches(" ip flow ingress").count(), 2);
+
+    c.ok("int gi0/1\nip flow ingress");
+    assert_eq!(c.node("r1").flow_export.as_ref().unwrap().interfaces, ["eth1"]);
+    assert!(c.run("no ip flow ingress").contains("Minst ett"));
+    c.ok("exit\nno ip flow-export destination");
+    assert!(c.node("r1").flow_export.is_none());
+
+    // show läser det byggda nätet, och utan insamlare finns inget att visa.
+    c.built = Some(c.t.clone());
+    c.ok("end");
+    assert!(c.run("show ip cache flow").contains("ingen flödesinsamlare"));
+    assert!(c.run("show ip flow export").contains("inte påslagen"));
+}

@@ -65,6 +65,7 @@ pub fn allows(r: &Request) -> bool {
             | Request::MacTable { .. }
             | Request::Neighbors { .. }
             | Request::Trace { .. }
+            | Request::Flows { .. }
             | Request::Diagnose { .. }
             | Request::Grade
     )

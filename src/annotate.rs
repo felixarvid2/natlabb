@@ -569,6 +569,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Delete;
             }
         }
+        [
+            _,
+            crate::flode::COLLECTOR_COMMAND | crate::flode::EXPORT_COMMAND | crate::flode::RELAY_COMMAND,
+            dir,
+            ..,
+        ] => {
+            let pid = format!("{dir}/service.pid");
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), ns));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", &pid]));
+        }
         [_, crate::lldp::COMMAND, action @ ("start" | "stop"), id, ..] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("lldpd {id}"), None));
             if *action == "start" {
@@ -967,6 +978,16 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["rm", .., last] | ["rmdir", last] => {
             i.res = Some(Resource::new(ResKind::File, last, None));
             i.effect = Effect::Delete;
+        }
+        ["ovs-vsctl", ..] if crate::flode::parse_sflow(&inner[1..]).is_some() => {
+            let br = crate::flode::parse_sflow(&inner[1..]).unwrap_or_default();
+            i.res = Some(Resource::new(ResKind::Process, &format!("sflow {br}"), None));
+            if a.contains(&"clear") {
+                i.effect = Effect::Delete;
+            } else {
+                i.effect = Effect::Create;
+                i.undo = Some(crate::flode::sflow_clear_argv(&br));
+            }
         }
         ["ovs-vsctl", ..] if crate::span::parse_ovs(&inner[1..]).is_some() => {
             let (br, ports) = crate::span::parse_ovs(&inner[1..]).unwrap_or_default();

@@ -477,6 +477,21 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("trafikgeneratorn tar inga argument".into())
             };
         }
+        // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
+        if let Some(c) = argv.get(1).filter(|c| {
+            [
+                crate::flode::COLLECTOR_COMMAND,
+                crate::flode::EXPORT_COMMAND,
+                crate::flode::RELAY_COMMAND,
+            ]
+            .contains(&c.as_str())
+        }) {
+            return if crate::flode::args_ok(c, &argv[2..], ctx.in_ns) {
+                Ok(())
+            } else {
+                Err("flödesprogrammen tar bara planens argument".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -1300,6 +1315,10 @@ fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
         return ports
             .iter()
             .try_for_each(|p| protect_attach(ctx, p, "portspeglingen"));
+    }
+    // sFlow till flödesinsamlaren: exakt planens form.
+    if let Some(br) = crate::flode::parse_sflow(args) {
+        return protect(ctx, &br, "ovs-vsctl");
     }
     for seg in args.split(|a| a == "--") {
         let mut s = seg;

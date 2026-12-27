@@ -686,12 +686,15 @@ fn listens(n: &crate::model::Node, udp: bool, port: u16) -> bool {
         let own = if s.port == 0 { s.kind.port() } else { s.port };
         let proto_ok = match s.kind {
             K::Dns => true,
-            K::Ntp | K::Snmp | K::Radius | K::Vpn => udp,
+            K::Ntp | K::Snmp | K::Radius | K::Vpn | K::FlowCollector => udp,
             K::Syslog => true,
             _ => !udp,
         };
         // E-postservern svarar på IMAP också.
-        proto_ok && (own == port || (s.kind == K::Mail && port == 143))
+        proto_ok
+            && (own == port
+                || (s.kind == K::Mail && port == 143)
+                || (s.kind == K::FlowCollector && port == crate::flode::SFLOW_PORT))
     })
 }
 

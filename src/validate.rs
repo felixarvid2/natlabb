@@ -104,6 +104,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     }
     for (node, severity, message) in crate::span::problems(t)
         .into_iter()
+        .chain(crate::flode::problems(t))
         .chain(crate::snoop::problems(t))
     {
         push(&mut out, severity, Some(node), None, message);

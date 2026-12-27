@@ -289,6 +289,7 @@ impl App {
         let req = p.request.clone();
         let log = match &req {
             Request::Routes { device } => trf(format!("routingtabellen i {device}")),
+            Request::Flows { .. } => tr("flödena").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -403,6 +404,7 @@ fn ai_read_blocking(
     };
     match req {
         Request::Routes { device } => table(device, 0),
+        Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
@@ -442,6 +444,45 @@ fn ai_read_blocking(
             }
         }
         _ => resp(false, tr("Okänd förfrågan.")),
+    }
+}
+
+/// Flödena ur insamlaren, för `natlabb_flows`.
+fn flows(
+    topo: &Topology,
+    applied: Option<&Topology>,
+    exec: Option<&Executor>,
+    node: Option<&str>,
+    minutes: Option<u32>,
+) -> Response {
+    let (Some(_), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let node = match node {
+        Some(name) => match node_by_name(topo, name) {
+            Some(n) => Some(n.id),
+            None => return resp(false, trf(format!("Enheten {name} finns inte."))),
+        },
+        None => None,
+    };
+    let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+        exec.run_cancellable(argv.to_vec(), timeout, cancel)
+    };
+    match crate::flode::read(topo, &run) {
+        Ok((s, _)) => {
+            let filter = crate::flode::view::Filter {
+                minutes: minutes.unwrap_or(5),
+                node,
+                exporter: None,
+            };
+            let summary = crate::flode::view::summarize(topo, &s, filter);
+            Response {
+                ok: true,
+                message: crate::flode::view::lines(&summary).join("\n"),
+                data: serde_json::to_value(&summary).unwrap_or_default(),
+            }
+        }
+        Err(e) => resp(false, e),
     }
 }
 

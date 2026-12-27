@@ -128,7 +128,28 @@ Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skilln
 
 Portarna är 47020-47024 (och 47030 för egna strömmar); en brandvägg i ritningen öppnas inte åt dig. Varje enhet som skickar eller tar emot får en process (`natlabb trafik-klient`, `natlabb trafik-svar`) i sin namnrymd som körs som användaren nobody, slutar efter tiden och försvinner när nätet rivs eller programmet stängs. Containrar går att skicka från och till; virtuella maskiner kan bara ta emot webb och DNS.
 
-På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
+På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`, och flödesanalysens `natlabb_flows`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
+
+## Flödesanalys (NetFlow, IPFIX och sFlow)
+
+Routrar, datorer och Linuxbryggor kan berätta för en **flödesinsamlare** vem som pratar med vem. Lägg till tjänsten **Flödesinsamlare** på en dator, och slå på **Flödesexport** i egenskaperna för en router eller switch (insamlare, NetFlow v9 eller IPFIX, aktiv tid 10 s, tyst tid 5 s, gränssnitt). En Open vSwitch skickar sin egen sFlow och kan räkna vart N:te paket.
+
+- Fönstret **Flöden** (menyn efter Trafik, eller Ctrl+K) visar en tidslinje över de största paren, topplistor per källa, mottagare, port och DSCP och en tabell över flödena. Välj 1, 5 eller 30 minuter och filtrera på en enhet eller på den som har sett trafiken. Källan i tabellen öppnar vägspårningen för paret.
+- I kommandoraden: `ip flow-export destination ADRESS`, `ip flow-export version 9|10`, `ip flow ingress` på ett gränssnitt, `show ip flow export`, `show ip cache flow` och `show flow top`.
+- `sudo natlabb flode labb.json [--minuter 5] [--nod NAMN] [--json]`, och för en AI `natlabb_flows` och fältet `flow_export`.
+- Mallen **Flödesanalys med NetFlow** (`natlabb template flode`) är kontoret från trafikgeneratorn med en insamlare.
+
+Både insamlaren och exportören är egna program i `natlabb` (som körs som nobody, med tak för minne, mallar och filstorlek); inga extra paket behövs. Tidsserien sparas i 30 minuter i tjänstens katalog och försvinner när nätet rivs.
+
+Begränsningar:
+
+- Bara inkommande trafik på de valda gränssnitten räknas. Ser flera enheter samma paket räknas det en gång i totalen; går ett paket två gånger genom samma enhet (router på en pinne) räknas det två gånger där.
+- En switch export går utanför labbets kablar (från datorn in i insamlarens namnrymd), så den syns inte i en inspelning och stoppas inte av labbets brandväggar. Switchen och insamlaren måste ligga på samma dator.
+- Exporten är inte inloggad: en enhet i labbet kan skicka påhittade flöden till insamlaren.
+- En insamlare per enhet, och fönstret och kommandona läser den första i ritningen. Adresser som delats ut med DHCP visas som adresser, inte namn.
+- Virtuella maskiner, containrar och Kubernetes-noder kan inte exportera.
+
+`tests/real_flode.rs` provar det på riktigt.
 
 ## Länkaggregering (bonding och LACP)
 
@@ -1741,7 +1762,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 37 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 38 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1806,6 +1827,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
 | `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
+| `show ip flow export` | >, # | båda | Flödesexporten och dess räknare |
+| `show ip cache flow` | >, # | båda | Flödena enheten har exporterat (5 min) |
+| `show flow top` | >, # | båda | Största avsändare, mottagare och portar (5 min) |
 | `show segment-routing mpls` | >, # | router | Nod-SID med etikett och väg |
 | `show segment-routing traffic-eng policy` | >, # | router | SR-policyer och deras läge |
 | `show mpls forwarding-table` | >, # | router | Etiketterna i LFIB |
@@ -1856,6 +1880,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no ip route <ip> <ip> <if>` | config | router | Ta bort en statisk rutt |
 | `ipv6 route <prefix6> <ip6>` | config | router | Statisk IPv6-rutt |
 | `no ipv6 route <prefix6> <ip6>` | config | router | Ta bort en IPv6-rutt |
+| `ip flow-export destination <ip>` | config | båda | Skicka flöden till insamlaren |
+| `ip flow-export destination <ip> <num>` | config | båda | Skicka flöden till insamlaren (port 2055) |
+| `ip flow-export version {9\|10\|ipfix}` | config | båda | NetFlow v9 eller IPFIX |
+| `no ip flow-export destination` | config | båda | Sluta exportera flöden |
+| `ip flow ingress` | config-if | båda | Mät inkommande trafik på gränssnittet |
+| `no ip flow ingress` | config-if | båda | Mät inte gränssnittet |
 | `lldp run` | config | båda | Slå på LLDP (grannupptäckt) |
 | `no lldp run` | config | båda | Stäng av LLDP |
 | `ip routing` | config | router | Vidarebefordra IPv4 mellan näten |

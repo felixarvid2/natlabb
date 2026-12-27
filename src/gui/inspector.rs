@@ -18,6 +18,8 @@ mod live;
 use crate::bond::{self, BondMode};
 #[path = "inspector_evpn.rs"]
 mod evpn_ui;
+#[path = "inspector_flode.rs"]
+mod flode_ui;
 #[path = "inspector_isis.rs"]
 mod isis_ui;
 #[path = "inspector_mcast.rs"]
@@ -867,6 +869,7 @@ fn node_view(
         }
     }
     k8s_section::section(ui, topo, id, info, actions);
+    flode_ui::section(ui, topo, id, info, actions);
     if let Some(n) = topo.node_mut(id) {
         if kind == NodeKind::Container && n.container.k8s.is_none() {
             live::container_section(ui, n, id, info, actions);

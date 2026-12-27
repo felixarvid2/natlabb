@@ -292,10 +292,13 @@ pub(super) fn no_ipv6_route(e: &mut Env, w: &[String]) -> R {
     one(routes_edit(e, routes))
 }
 
+#[path = "config_flow.rs"]
+pub(super) mod flow;
+
 #[path = "config_sr.rs"]
 pub(super) mod sr;
 
-fn set_device(e: &Env, field: &str, value: Value) -> R {
+pub(super) fn set_device(e: &Env, field: &str, value: Value) -> R {
     one(json!({"op": "set_device", "name": e.node().name, field: value}))
 }
 

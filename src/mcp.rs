@@ -396,7 +396,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius", "flowcollector"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_https": {"type": "boolean", "description": "Web server (nginx/apache) or load balancer (haproxy/nginx) service only: also answer HTTPS on port 443 with a certificate from the lab CA; lab computers trust it inside their own namespace, never the host"},
                 "service_web_cert": {"type": "string", "enum": ["normal", "expired", "wrong-name", "unknown-ca"], "description": "With service_https: give a deliberately bad certificate to show that clients reject it"},
@@ -462,6 +462,7 @@ fn edit_schema() -> Value {
                 "ntp_servers": {"type": "array", "items": {"type": "string"}, "description": "NTP servers (IPv4) the device syncs to with its own chronyd, which never changes the clock; replaces the list, empty = none"},
                 "syslog_server": {"type": "string", "description": "IPv4 address of the log server the device sends its service logs and interface events to (its own rsyslogd); empty = send nothing"},
                 "syslog_tcp": {"type": "boolean", "description": "Send the logs with TCP instead of UDP"},
+                "flow_export": {"type": "object", "properties": {"collector": {"type": "string", "description": "name (or address) of the device with a flow collector service; empty = no export"}, "version": {"type": "string", "enum": ["v9", "ipfix"]}, "active_secs": {"type": "integer", "minimum": 1, "maximum": 600}, "inactive_secs": {"type": "integer", "minimum": 1, "maximum": 600}, "interfaces": {"type": "array", "items": {"type": "string"}, "description": "interfaces measured (incoming traffic); empty = all cabled"}, "vrf": {"type": "string"}, "sampling": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Open vSwitch only: count every Nth packet"}}, "additionalProperties": false, "description": "Send NetFlow v9/IPFIX (routers, hosts, Linux bridges) or sFlow (Open vSwitch) to a flow collector. Read it with natlabb_flows; the template flode shows it"},
                 "service_community": {"type": "string", "description": "SNMP agent or monitoring only: the SNMP v2c community string (secret; 1-32 letters, digits, . _ -; empty = natlabb)"},
                 "service_targets": {"type": "array", "items": {"type": "string"}, "description": "Monitoring only: IPv4 addresses of the SNMP agents to poll; replaces the list. Makes the first service a monitor (netsnmp)"},
                 "ospf": {"type": "boolean", "description": "Turn OSPF (FRR) on or off on a router (or another device with its own namespace). When turned on without ospf_ifaces every interface with an address takes part and forwarding is enabled. Any other ospf_ field also turns it on"},
@@ -725,6 +726,12 @@ fn tool_list() -> Vec<Value> {
             "natlabb_traffic_status",
             "Read the traffic generator's values per stream: rate, response time (median and 95th percentile), loss, jitter and, for calls, an estimated MOS and R factor (simplified E-model).",
             json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_flows",
+            "Read the flow collector in the built network: who talks to whom (top sources, destinations, ports, DSCP), the flows with device names and which exporters have been heard. Add a FlowCollector service (service_engine flowcollector) to a computer and flow_export on a router or switch first.",
+            json!({"node": {"type": "string", "description": "only flows to or from this device"}, "minutes": {"type": "integer", "minimum": 1, "maximum": 30, "description": "default 5"}}),
             &[],
         ),
         tool(
@@ -1065,6 +1072,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         }
         "natlabb_traffic_stop" => Request::TrafficStop,
         "natlabb_traffic_status" => Request::TrafficStatus,
+        "natlabb_flows" => Request::Flows {
+            node: s("node").ok(),
+            minutes: args["minutes"].as_u64().map(|m| m.min(30) as u32),
+        },
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
         "natlabb_export" => Request::Export {
             format: serde_json::from_value(json!(s("format")?))
@@ -1369,6 +1380,7 @@ mod tests {
                 "natlabb_traffic_start",
                 "natlabb_traffic_stop",
                 "natlabb_traffic_status",
+                "natlabb_flows",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",
@@ -1504,6 +1516,7 @@ mod tests {
             "ntp_servers",
             "syslog_server",
             "syslog_tcp",
+            "flow_export",
             "service_community",
             "service_targets",
             "firewall_zones",

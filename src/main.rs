@@ -360,6 +360,24 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: flödesinsamlaren (NetFlow, IPFIX, sFlow) i en nods namnrymd.
+    #[command(hide = true, name = "flode-insamlare")]
+    FlodeInsamlare {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skickar flöden från en nods eller switchs gränssnitt.
+    #[command(hide = true, name = "flode-export")]
+    FlodeExport {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: lämnar Open vSwitchs sFlow vidare till insamlaren.
+    #[command(hide = true, name = "flode-rela")]
+    FlodeRela {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: startar och stoppar `lldpd` och läser grannarna.
     #[command(hide = true)]
     Lldp {
@@ -414,6 +432,20 @@ enum Command {
         /// Sekunder (3-3600).
         #[arg(long = "tid", default_value_t = 30)]
         seconds: u32,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Flöden i det byggda nätet: topplistor och vem som pratar med vem, ur
+    /// flödesinsamlaren (kräver root).
+    Flode {
+        file: PathBuf,
+        /// Senaste minuterna (1-30).
+        #[arg(long = "minuter", default_value_t = 5)]
+        minutes: u32,
+        /// Bara flöden till eller från enheten.
+        #[arg(long = "nod")]
+        node: Option<String>,
         /// Skriv resultatet som JSON.
         #[arg(long)]
         json: bool,
@@ -1667,7 +1699,16 @@ mod natlabb_cli {
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
+            Command::FlodeInsamlare { args } => natlabb::flode::collector::main(&args),
+            Command::FlodeExport { args } => natlabb::flode::export::main(&args),
+            Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Flode {
+                file,
+                minutes,
+                node,
+                json,
+            } => flode(&file, minutes, node.as_deref(), json),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1723,6 +1764,43 @@ mod natlabb_cli {
 
     extern "C" fn interrupted(_: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn flode(file: &std::path::Path, minutes: u32, node: Option<&str>, json: bool) -> anyhow::Result<()> {
+        use natlabb::flode::{self, view};
+        let t = load_checked(file)?;
+        only_here(&t, "Flödesinsamlaren")?;
+        if !(1..=30).contains(&minutes) {
+            bail!("--minuter ska vara 1-30");
+        }
+        let node = node
+            .map(|name| {
+                t.nodes
+                    .iter()
+                    .find(|n| n.name == name)
+                    .map(|n| n.id)
+                    .with_context(|| trf(format!("Det finns ingen enhet som heter {name}.")))
+            })
+            .transpose()?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb flode FIL");
+        }
+        let (snapshot, name) = flode::read(&t, &natlabb::speedtest::run_local).map_err(anyhow::Error::msg)?;
+        let filter = view::Filter {
+            minutes,
+            node,
+            exporter: None,
+        };
+        let summary = view::summarize(&t, &snapshot, filter);
+        if json {
+            say!("{}", serde_json::to_string_pretty(&summary)?);
+        } else {
+            say!("{}", trf(format!("Insamlare: {name}")));
+            for line in view::lines(&summary) {
+                say!("{}", trl(&line));
+            }
+        }
+        Ok(())
     }
 
     fn trafik(

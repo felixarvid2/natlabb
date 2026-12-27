@@ -2115,12 +2115,30 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggsändare", c));
+    steps.extend(step("Flödesexport", flow_up(t, sel)));
     steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
     Plan {
         steps,
         restore: Vec::new(),
     }
+}
+
+/// Flödesexportörerna, och sFlow på Open vSwitch (se `crate::flode`). Efter
+/// tjänsterna, så att insamlaren redan lyssnar.
+fn flow_up(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for s in crate::flode::setups(t) {
+        if !(sel.node(s.node) || sel.flow.contains(&s.node)) {
+            continue;
+        }
+        match &s.netns {
+            Some(ns) => c.push(in_ns_v(Some(ns), s.start)),
+            None => c.push(cmd_v(s.start)),
+        }
+        c.extend(s.ovs.map(cmd_v));
+    }
+    c
 }
 
 /// Speglingen på de switchar `sel` pekar ut, och lyssnarportarna bakom den.
@@ -2726,6 +2744,8 @@ struct Sel {
     rstp: HashSet<NodeId>,
     /// Orörda noder vars lldpd ska startas om.
     lldp: HashSet<NodeId>,
+    /// Orörda noder vars flödesexport ska startas om.
+    flow: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2760,6 +2780,7 @@ impl Sel {
             frr: HashSet::new(),
             rstp: HashSet::new(),
             lldp: HashSet::new(),
+            flow: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2807,6 +2828,7 @@ impl Sel {
             ps: nodes(&self.ps),
             frr: nodes(&self.frr),
             lldp: nodes(&self.lldp),
+            flow: nodes(&self.flow),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -2856,6 +2878,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
                 o2.lldp = n.lldp;
+                // Flödesexporten startas om för sig.
+                o2.flow_export = n.flow_export.clone();
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -3074,6 +3098,26 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .filter(|n| !dn.contains(&n.id))
         .filter_map(|n| Some((old.node(n.id)?, new.node(n.id)?)))
         .filter(|(o, n)| lldp::config(old, o) != lldp::config(new, n))
+        .map(|(_, n)| n.id)
+        .collect();
+
+    // Flödesexporten startas om när den, insamlaren eller kablarna ändras.
+    let flow: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let rebuilt = |x: &Node| x.flow_export.as_ref().is_some_and(|f| dn.contains(&f.collector));
+            crate::flode::setup(old, o) != crate::flode::setup(new, n)
+                || (crate::flode::setup(new, n).is_some()
+                    && (rebuilt(n)
+                        || old
+                            .links
+                            .iter()
+                            .chain(new.links.iter())
+                            .any(|l| dl.contains(&l.id) && l.ends_for(n.id).is_some())))
+        })
         .map(|(_, n)| n.id)
         .collect();
 
@@ -3306,6 +3350,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
             lldp: lldp.clone(),
+            flow: flow.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3369,6 +3414,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
             lldp: lldp.clone(),
+            flow: flow.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3412,6 +3458,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed,
             rstp,
             lldp,
+            flow,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3655,6 +3702,26 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Tunnlar", c));
+
+    // Flödesexportörerna stoppas före tjänsterna och bryggorna.
+    let mut c = Vec::new();
+    for s in crate::flode::setups(t) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.flow.contains(&s.node)) {
+            continue;
+        }
+        if s.ovs.is_some() {
+            c.push(ign(cmd_v(crate::flode::sflow_clear_argv(&s.name))));
+        }
+        c.push(ign(cmd_v(crate::flode::stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &crate::flode::exporter_dir(&s.name)])));
+        if !has_services(n) && gre::teardown_argv(n).is_empty() {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Flödesexport", c));
 
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
