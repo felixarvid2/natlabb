@@ -149,7 +149,7 @@ impl Klassrum {
             "Samla elevernas filer (.natsvar) i en mapp. Inget skickas över nätet. Filerna har inga \
              signaturer, och resultat från det byggda nätet kommer från elevernas datorer.",
         ));
-        egui::Grid::new("klass_paths").show(ui, |ui| {
+        egui::Grid::new("klass_paths").num_columns(2).show(ui, |ui| {
             ui.label(tr("Lärarfilen"));
             ui.add(egui::TextEdit::singleline(&mut self.teacher_path).desired_width(380.0));
             ui.end_row();
