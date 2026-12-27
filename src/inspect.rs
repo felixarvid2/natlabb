@@ -520,6 +520,9 @@ pub struct LiveState {
     pub mcast: BTreeMap<String, crate::mcast::SwitchLive>,
     /// Routrarna som RIP har hört av, per nod.
     pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
+    /// Trådlösa datorer som kan byta accesspunkt: datorns namn till den
+    /// accesspunkt den är ansluten till.
+    pub wifi: BTreeMap<String, String>,
 }
 
 /// Kör kommandon som root och returnerar stdout (eller ett fel).
@@ -728,6 +731,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             live.rip.insert(n.name.clone(), sources);
         }
     }
+    live.wifi = crate::wifi_roam::read_associations(t, run);
     for n in t.nodes.iter().filter(|n| n.kind.is_switch() && t.is_here(n.id)) {
         if let Ok(out) = run(&fdb_argv(n))
             && let Ok(f) = parse_fdb(n, &out)

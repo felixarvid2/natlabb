@@ -1200,6 +1200,7 @@ pub fn collect_live(
             pim,
             mcast,
             rip,
+            wifi,
         } = l;
         for (k, v) in ns {
             match all.ns.get_mut(&k) {
@@ -1227,6 +1228,7 @@ pub fn collect_live(
         all.pim.extend(pim);
         all.mcast.extend(mcast);
         all.rip.extend(rip);
+        all.wifi.extend(wifi);
         all.bfd.extend(bfd);
         all.mpls.extend(mpls);
         all.nat64.extend(nat64);

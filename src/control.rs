@@ -218,6 +218,9 @@ pub enum Edit {
         /// Datorns trådlösa lösenord (tomt = accesspunktens).
         #[serde(default)]
         wifi_password: Option<String>,
+        /// Nätet datorn loggar in på (tomt = accesspunktens första).
+        #[serde(default)]
+        wifi_ssid: Option<String>,
         /// Bara för en port i en switch: kostnaden i spanning tree
         /// (1-65535, 0 = standard).
         #[serde(default)]
@@ -1520,6 +1523,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x_password,
             wifi,
             wifi_password,
+            wifi_ssid,
             stp_cost,
             stp_priority,
             qos,
@@ -1548,6 +1552,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
                 }
                 login.password = password.clone();
+            }
+            if let Some(ssid) = wifi_ssid {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let link = t.link_mut(lid).unwrap();
+                let end = if is_a { &mut link.a } else { &mut link.b };
+                let Some(login) = &mut end.iface.wifi else {
+                    bail!("{device} {iface} är inte trådlöst.");
+                };
+                let ssid = ssid.trim();
+                if !ssid.is_empty() && !crate::wifi::ssid_ok(ssid) {
+                    bail!("SSID ska vara 1 till 32 byte utan citattecken och bakstreck.");
+                }
+                login.ssid = ssid.to_string();
             }
             let iface = &iface;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
@@ -2512,10 +2529,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         kind.label()
                     );
                 }
-                if !crate::wifi::ssid_ok(a.ssid.trim())
-                    || !crate::wifi::CHANNELS.contains(&a.channel)
-                    || (!a.password.is_empty() && !crate::wifi::password_ok(&a.password))
-                    || a.vlan.is_some_and(|v| !(1..=4094).contains(&v))
+                if !crate::wifi::CHANNELS.contains(&a.channel)
+                    || a.extra.len() >= crate::wifi::MAX_SSIDS
+                    || crate::wifi_roam::duplicate_ssid(a)
+                    || a.nets().iter().any(|x| {
+                        !crate::wifi::ssid_ok(x.ssid.trim())
+                            || (!x.password.is_empty() && !crate::wifi::password_ok(x.password))
+                            || x.vlan.is_some_and(|v| !(1..=4094).contains(&v))
+                    })
                 {
                     bail!(
                         "Accesspunktens SSID, kanal, lösenord (8 till 63 tecken) eller VLAN går inte att använda."
@@ -3472,9 +3493,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             if let Some(a) = ap {
                 let on = !a.ssid.trim().is_empty();
-                n.ns.ap = on.then(|| crate::wifi::ApConfig {
-                    ssid: a.ssid.trim().to_string(),
-                    ..a.clone()
+                let old = n.ns.ap.take();
+                n.ns.ap = on.then(|| {
+                    let mut new = crate::wifi::ApConfig {
+                        ssid: a.ssid.trim().to_string(),
+                        ..a.clone()
+                    };
+                    // Utelämnade lösenord behålls för nät med samma namn.
+                    for s in &mut new.extra {
+                        s.ssid = s.ssid.trim().to_string();
+                        let before = old.iter().flat_map(|o| &o.extra).find(|x| x.ssid == s.ssid);
+                        if s.password.is_empty() {
+                            s.password = before.map(|x| x.password.clone()).unwrap_or_default();
+                        }
+                    }
+                    if new.password.is_empty() {
+                        new.password = old
+                            .as_ref()
+                            .filter(|o| o.ssid == new.ssid)
+                            .map(|o| o.password.clone())
+                            .unwrap_or_default();
+                    }
+                    new
                 });
                 if on {
                     n.appliance = crate::model::Appliance::Accesspunkt;

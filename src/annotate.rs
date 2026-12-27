@@ -501,7 +501,9 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
         ["sh", "-c", script, _, dir, ..]
-            if *script == crate::wifi::ap_script() || *script == crate::wifi::sta_script() =>
+            if *script == crate::wifi::ap_script()
+                || *script == crate::wifi::sta_script()
+                || *script == crate::wifi_roam::start_script() =>
         {
             i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
             i.effect = Effect::Create;

@@ -18,6 +18,8 @@ type R = Result<Reply, String>;
 
 #[path = "show_sr.rs"]
 pub(super) mod sr;
+#[path = "show_wlan.rs"]
+pub(super) mod wlan;
 
 const NOT_BUILT: &str = "% Nätet är inte byggt. Bygg det först; show running-config fungerar ändå.";
 

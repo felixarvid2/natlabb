@@ -130,6 +130,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Switch, "show mac address-table", "Inlärda MAC-adresser", show::mac_table),
     cmd(EXEC, Switch, "show vlan [brief]", "VLAN och deras portar", show::vlans),
     cmd(EXEC, Any, "show lldp neighbors", "Grannar som LLDP har hört", show::lldp),
+    cmd(EXEC, Any, "show wlan summary", "Labbets trådlösa nät", show::wlan::summary),
+    cmd(EXEC, Any, "show wireless client summary", "Trådlösa datorer och deras accesspunkt", show::wlan::clients),
     cmd(EXEC, Switch, "show spanning-tree mst", "MSTP: roll och läge per instans", show::mst),
     cmd(EXEC, Switch, "show spanning-tree", "Rotbrygga och portarnas läge", show::spanning_tree),
     cmd(EXEC, Router, "show segment-routing mpls", "Nod-SID med etikett och väg", show::sr::segment_routing),

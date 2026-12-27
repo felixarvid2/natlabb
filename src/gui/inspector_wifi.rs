@@ -2,9 +2,10 @@
 //! trådlösa länk och läget i det byggda nätet.
 
 use super::*;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
-use crate::wifi::{self, ApConfig, Security};
+use crate::wifi::{self, ApConfig, Security, Ssid};
+use crate::wifi_roam;
 
 /// Accesspunktens inställningar (för en värd).
 pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
@@ -23,34 +24,22 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
         n.ns.ap = on.then(ApConfig::default);
     }
     let Some(c) = &mut n.ns.ap else { return };
-    let mut vlan = c.vlan.map(|v| v.to_string()).unwrap_or_default();
     egui::Grid::new(("wifi_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label(tr("SSID"));
-            ui.add(egui::TextEdit::singleline(&mut c.ssid).desired_width(145.0));
-            ui.end_row();
-            ui.label(tr("Skydd"));
-            egui::ComboBox::from_id_salt(("wifi_security", id))
-                .selected_text(tr(c.security.label()))
-                .width(90.0)
-                .show_ui(ui, |ui| {
-                    for s in Security::ALL {
-                        ui.selectable_value(&mut c.security, s, tr(s.label()));
-                    }
-                });
-            ui.end_row();
-            if c.security != Security::Open {
-                ui.label(tr("Lösenord"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut c.password)
-                        .password(true)
-                        .desired_width(145.0)
-                        .hint_text(wifi::DEFAULT_PASSWORD),
-                );
-                ui.end_row();
-            }
+            network(
+                ui,
+                ("wifi", id, 0),
+                Network {
+                    ssid: &mut c.ssid,
+                    security: &mut c.security,
+                    password: &mut c.password,
+                    vlan: &mut c.vlan,
+                    hidden: &mut c.hidden,
+                    isolate: &mut c.isolate,
+                },
+            );
             ui.label(tr("Kanal"));
             egui::ComboBox::from_id_salt(("wifi_channel", id))
                 .selected_text(channel_label(c.channel))
@@ -61,22 +50,125 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                     }
                 });
             ui.end_row();
-            ui.label(tr("VLAN"));
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut vlan)
-                        .desired_width(145.0)
-                        .hint_text(tr("otaggat")),
-                )
-                .changed()
-            {
-                c.vlan = vlan.trim().parse().ok().filter(|v| (1..=4094).contains(v));
-            }
+            ui.label(tr("Roaminggrupp"));
+            ui.add(
+                egui::TextEdit::singleline(&mut c.group)
+                    .desired_width(145.0)
+                    .hint_text(tr("ingen")),
+            )
+            .on_hover_text(tr(
+                "Accesspunkter med samma grupp och SSID är ett nät som datorer kan röra sig i.",
+            ));
             ui.end_row();
         });
-    if c.security != Security::Open && !wifi::password_ok(c.key()) {
+    if !c.group().is_empty() {
+        ui.checkbox(&mut c.fast, tr("Snabb övergång (802.11r)"))
+            .on_hover_text(tr("Ska vara lika i hela gruppen."));
+    }
+    let mut remove = None;
+    for (i, x) in c.extra.iter_mut().enumerate() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(trf(format!("Nät {}", i + 2))).strong());
+        egui::Grid::new(("wifi_grid", id, i + 1))
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                network(
+                    ui,
+                    ("wifi", id, i + 1),
+                    Network {
+                        ssid: &mut x.ssid,
+                        security: &mut x.security,
+                        password: &mut x.password,
+                        vlan: &mut x.vlan,
+                        hidden: &mut x.hidden,
+                        isolate: &mut x.isolate,
+                    },
+                );
+            });
+        if ui.small_button(tr("Ta bort nätet")).clicked() {
+            remove = Some(i);
+        }
+    }
+    if let Some(i) = remove {
+        c.extra.remove(i);
+    }
+    if c.extra.len() + 1 < wifi::MAX_SSIDS && ui.button(tr("Lägg till SSID")).clicked() {
+        let name = (2..)
+            .map(|i| format!("{}-{i}", c.ssid))
+            .find(|s| c.net(s).is_none())
+            .unwrap_or_default();
+        c.extra.push(Ssid {
+            ssid: name,
+            ..Default::default()
+        });
+    }
+    if wifi_roam::duplicate_ssid(c) {
+        ui.colored_label(yellow(ui), tr("Två nät har samma SSID."));
+    }
+    if c.nets()
+        .iter()
+        .any(|x| x.security != Security::Open && !wifi::password_ok(x.key()))
+    {
         ui.colored_label(yellow(ui), tr("Lösenordet ska vara 8 till 63 tecken."));
     }
+}
+
+/// Fälten för ett nät.
+struct Network<'a> {
+    ssid: &'a mut String,
+    security: &'a mut Security,
+    password: &'a mut String,
+    vlan: &'a mut Option<u16>,
+    hidden: &'a mut bool,
+    isolate: &'a mut bool,
+}
+
+fn network(ui: &mut egui::Ui, salt: (&str, NodeId, usize), x: Network<'_>) {
+    ui.label(tr("SSID"));
+    ui.add(egui::TextEdit::singleline(x.ssid).desired_width(145.0));
+    ui.end_row();
+    ui.label(tr("Skydd"));
+    egui::ComboBox::from_id_salt((salt, "security"))
+        .selected_text(tr(x.security.label()))
+        .width(90.0)
+        .show_ui(ui, |ui| {
+            for s in Security::ALL {
+                ui.selectable_value(x.security, s, tr(s.label()));
+            }
+        });
+    ui.end_row();
+    if *x.security != Security::Open {
+        ui.label(tr("Lösenord"));
+        ui.add(
+            egui::TextEdit::singleline(x.password)
+                .password(true)
+                .desired_width(145.0)
+                .hint_text(wifi::DEFAULT_PASSWORD),
+        );
+        ui.end_row();
+    }
+    let mut vlan = x.vlan.map(|v| v.to_string()).unwrap_or_default();
+    ui.label(tr("VLAN"));
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut vlan)
+                .desired_width(145.0)
+                .hint_text(tr("otaggat")),
+        )
+        .changed()
+    {
+        *x.vlan = vlan.trim().parse().ok().filter(|v| (1..=4094).contains(v));
+    }
+    ui.end_row();
+    ui.label(tr("Dolt"));
+    ui.checkbox(x.hidden, "")
+        .on_hover_text(tr("Nätnamnet skickas inte ut."));
+    ui.end_row();
+    ui.label(tr("Isolera"));
+    ui.checkbox(x.isolate, "")
+        .on_hover_text(tr("Datorerna i nätet når inte varandra genom accesspunkten."));
+    ui.end_row();
 }
 
 fn channel_label(ch: u8) -> String {
@@ -110,7 +202,18 @@ pub(super) fn client_row(
         let argv = wifi::show_argv(&n.name, &peer.iface.name, false);
         let key = format!("wifi-sta:{:?}", n.id);
         if let Some(s) = read(ui, info, actions, key, argv) {
+            // En dator som har flyttat står kvar här men säger var den är.
+            let other = s
+                .bssid
+                .as_ref()
+                .and_then(|b| wifi_roam::owner(topo, b))
+                .map(|o| o.0)
+                .filter(|name| topo.node(ap).is_some_and(|a| a.name != *name));
             match &s.ssid {
+                Some(_) if other.is_some() => {
+                    let name = other.unwrap_or_default();
+                    ui.label(trf(format!("Ansluten till {name}")));
+                }
                 Some(_) => {
                     let signal = s.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
                     ui.label(trf(format!("Ansluten{signal}")));
@@ -151,9 +254,40 @@ pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) 
     {
         wifi::set_radio(topo, id, radio);
     }
+    let networks: Vec<String> = topo
+        .link(id)
+        .and_then(|l| {
+            [l.a.node, l.b.node]
+                .into_iter()
+                .find_map(|n| topo.node(n)?.ns.ap.as_ref())
+        })
+        .map(|c| c.nets().iter().map(|x| x.ssid.to_string()).collect())
+        .unwrap_or_default();
     let Some(l) = topo.link_mut(id) else { return };
     for ep in [&mut l.a, &mut l.b] {
         if let Some(login) = &mut ep.iface.wifi {
+            if networks.len() > 1 {
+                ui.label(tr("Nät (SSID)"));
+                let first = networks[0].clone();
+                let chosen = if login.ssid.is_empty() {
+                    first.clone()
+                } else {
+                    login.ssid.clone()
+                };
+                egui::ComboBox::from_id_salt(("wifi_ssid", id))
+                    .selected_text(chosen)
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for name in &networks {
+                            let value = if *name == first {
+                                String::new()
+                            } else {
+                                name.clone()
+                            };
+                            ui.selectable_value(&mut login.ssid, value, name);
+                        }
+                    });
+            }
             ui.label(tr("Datorns lösenord"));
             ui.add(
                 egui::TextEdit::singleline(&mut login.password)
@@ -190,6 +324,12 @@ fn read(
     }
 }
 
+/// Datorns trådlösa gränssnitt och valda nät.
+struct Wireless {
+    iface: String,
+    ssid: String,
+}
+
 /// Anslutna datorer hos accesspunkten, eller datorns anslutning.
 pub(super) fn live_section(
     ui: &mut egui::Ui,
@@ -200,12 +340,16 @@ pub(super) fn live_section(
 ) {
     let Some(n) = topo.node(id) else { return };
     let ap = wifi::ap(n);
-    let station = topo
-        .nodes
-        .iter()
-        .filter(|a| wifi::ap(a).is_some())
-        .flat_map(|a| wifi::stations(topo, a.id))
-        .find(|s| s.node.id == id);
+    let station = topo.nodes.iter().filter(|a| wifi::ap(a).is_some()).find_map(|a| {
+        let s = wifi::stations(topo, a.id).into_iter().find(|s| s.node.id == id)?;
+        Some((
+            a.id,
+            Wireless {
+                iface: s.iface.to_string(),
+                ssid: s.login.ssid.clone(),
+            },
+        ))
+    });
     if ap.is_none() && station.is_none() {
         return;
     }
@@ -218,39 +362,75 @@ pub(super) fn live_section(
                 return;
             }
             let log = if let Some(c) = ap {
-                let argv = wifi::show_argv(&n.name, wifi::AP_IFACE, true);
-                let key = format!("wifi-ap:{id:?}");
-                let Some(s) = read(ui, info, actions, key, argv) else {
-                    return;
-                };
-                let what = if s.running { tr("sänder") } else { tr("stoppad") };
-                ui.label(trf(format!("{} {what}, {} datorer", c.ssid, s.clients.len())));
-                for c in &s.clients {
-                    let state = if c.authorized {
-                        tr("ansluten")
-                    } else {
-                        tr("loggar in")
+                let mut log = Vec::new();
+                for net in c.nets() {
+                    let iface = wifi_roam::bss_iface(net.index);
+                    let argv = wifi::show_argv(&n.name, &iface, true);
+                    let key = format!("wifi-ap:{id:?}:{}", net.index);
+                    let Some(s) = read(ui, info, actions, key, argv) else {
+                        continue;
                     };
-                    let signal = c.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
-                    ui.label(format!("{} {state}{signal}", c.mac));
+                    let what = if s.running { tr("sänder") } else { tr("stoppad") };
+                    ui.label(trf(format!("{} {what}, {} datorer", net.ssid, s.clients.len())));
+                    for c in &s.clients {
+                        let state = if c.authorized {
+                            tr("ansluten")
+                        } else {
+                            tr("loggar in")
+                        };
+                        let signal = c.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
+                        ui.label(format!("{} {state}{signal}", c.mac));
+                    }
+                    log = s.log;
                 }
-                s.log
+                log
             } else {
-                let Some(st) = &station else { return };
-                let argv = wifi::show_argv(&n.name, st.iface, false);
+                let Some((ap, st)) = &station else { return };
+                let argv = wifi::show_argv(&n.name, &st.iface, false);
                 let key = format!("wifi-sta:{id:?}");
                 let Some(s) = read(ui, info, actions, key, argv) else {
                     return;
                 };
+                let targets = wifi_roam::targets(topo, *ap, &st.ssid);
+                let now = s
+                    .bssid
+                    .as_ref()
+                    .and_then(|b| targets.iter().find(|t| t.bssid.eq_ignore_ascii_case(b)));
                 match &s.ssid {
                     Some(ssid) => {
                         ui.label(RichText::new(trf(format!("Ansluten till {ssid}"))).strong());
+                        let at = now.map_or_else(
+                            || {
+                                topo.node(*ap)
+                                    .map(|a| (a.name.clone(), wifi::ap(a).map_or(0, |c| c.channel)))
+                            },
+                            |t| Some((t.name.clone(), t.channel)),
+                        );
+                        if let Some((name, channel)) = at {
+                            ui.label(trf(format!("Accesspunkt {name}, kanal {channel}")));
+                        }
                         if let Some(signal) = s.signal {
                             ui.label(trf(format!("Signal {signal} dBm")));
                         }
                     }
                     None => {
                         ui.colored_label(yellow(ui), tr("Inte ansluten"));
+                    }
+                }
+                if targets.len() > 1 {
+                    for target in &targets {
+                        if now.is_some_and(|x| x.ap == target.ap) {
+                            continue;
+                        }
+                        if ui.button(trf(format!("Flytta till {}", target.name))).clicked() {
+                            actions.push(InspectorAction::Run {
+                                what: trf(format!("Flytten till {}", target.name)),
+                                argv: wifi_roam::roam_argv(&n.name, &st.iface, &target.bssid),
+                            });
+                        }
+                    }
+                    for line in wifi_roam::move_lines(topo, &n.name, &s.log).iter().rev().take(5) {
+                        ui.label(trl(line));
                     }
                 }
                 s.log

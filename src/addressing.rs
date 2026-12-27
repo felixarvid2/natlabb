@@ -148,6 +148,25 @@ fn attach(
                 sw: Some(node),
             },
         },
+        // En accesspunkt med VLAN på nätnamnen: den trådlösa länken är en
+        // accessport i sitt VLAN och kablarna bär dem taggade.
+        NodeKind::Host if bridged && n.ns.ap.as_ref().is_some_and(|c| !c.vlans().is_empty()) => {
+            let tagged = n.ns.ap.as_ref().map(|c| c.vlans()).unwrap_or_default();
+            match vlan {
+                VlanMode::Access(v) => Attach::Carrier {
+                    untagged: V::Sw(node, Some(*v)),
+                    tagged: vec![],
+                    svid: None,
+                    sw: Some(node),
+                },
+                _ => Attach::Carrier {
+                    untagged: V::Bridge(node),
+                    tagged,
+                    svid: None,
+                    sw: Some(node),
+                },
+            }
+        }
         NodeKind::Host if bridged => Attach::Carrier {
             untagged: V::Bridge(node),
             tagged: vec![],
@@ -163,6 +182,9 @@ fn attach(
 /// Alla VLAN-id som nämns på någon port eller tunnel.
 fn all_vlan_ids(t: &Topology) -> Vec<u16> {
     let mut set = BTreeSet::new();
+    for c in t.nodes.iter().filter_map(|n| n.ns.ap.as_ref()) {
+        set.extend(c.vlans());
+    }
     let mut add = |m: &VlanMode| match m {
         VlanMode::Access(v) => {
             set.insert(*v);
@@ -210,10 +232,18 @@ fn build(t: &Topology, subifs: bool) -> Vec<Group> {
         if l.a.node == l.b.node || t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
             continue;
         }
+        // Accesspunktens ände av en trådlös länk hamnar i nätnamnets VLAN.
+        let radio_vlan = |me: &crate::model::Endpoint| {
+            if l.is_radio() && me.iface.wifi.is_none() {
+                crate::wifi_roam::link_vlan(t, me.node, l)
+            } else {
+                me.iface.vlan.clone()
+            }
+        };
         let aa = attach(
             t,
             l.a.node,
-            &l.a.iface.vlan,
+            &radio_vlan(&l.a),
             l.a.iface.native_vlan,
             l.a.iface.bridged,
             &vids,
@@ -221,7 +251,7 @@ fn build(t: &Topology, subifs: bool) -> Vec<Group> {
         let ab = attach(
             t,
             l.b.node,
-            &l.b.iface.vlan,
+            &radio_vlan(&l.b),
             l.b.iface.native_vlan,
             l.b.iface.bridged,
             &vids,

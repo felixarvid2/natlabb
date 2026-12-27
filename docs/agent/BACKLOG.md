@@ -1387,7 +1387,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
-- [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
+- [x] Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
+  Klart: upp till fyra SSID per accesspunkt (skydd, lösenord, VLAN, dolt, klientisolering), roaminggrupper (alla radiokort i gruppen skapas i samma namnrymd), "Flytta till" med mätt avbrott och förlorade ping, byte av sig själv när accesspunkten stängs, feltest "accesspunkt", 802.11r, `show wlan summary`, mallen `tradlost-kontor`, riktigt test i `tests/real_wifi_roaming.rs`, som gick igenom på 6.8 och 7.0 (liksom `tests/real_wifi.rs`).
+  Gränser: datorn kopplas till en accesspunkt i ritningen (når gruppens övriga av sig själv); signalen styrs inte av läget på ritytan (byten görs med wpa_cli roam); att dra datorn på ritytan flyttar den inte; 802.11r nekas ibland en gång i den emulerade VM:en (ANonce-fel vid omsänd autentisering) och görs om; en dator har bara en trådlös länk, så man kan inte koppla den till flera accesspunkter eller till själva gruppen.
 - [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
 - [ ] (claimed: claude) Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
 - [ ] (claimed: claude) Zero trust.

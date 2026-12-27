@@ -77,6 +77,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         }
         if let Some(a) = &mut n.ns.ap {
             f(&mut a.password);
+            for s in &mut a.extra {
+                f(&mut s.password);
+            }
         }
         for g in &mut n.ns.gre {
             f(&mut g.psk);
@@ -303,6 +306,10 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             }
             if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
                 back(&mut a.password, Some(&o.password));
+                for s in &mut a.extra {
+                    let old = o.extra.iter().find(|x| x.ssid == s.ssid);
+                    back(&mut s.password, old.map(|x| x.password.as_str()));
+                }
             }
             if let Some(d) = dmvpn {
                 let old = n.ns.dmvpn.as_ref();
@@ -575,6 +582,9 @@ pub(crate) mod tests {
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
         let mut ap = crate::wifi::ApConfig::default();
         plant(&mut ap.password);
+        let mut extra = crate::wifi::Ssid::default();
+        plant(&mut extra.password);
+        ap.extra.push(extra);
         t.node_mut(web).unwrap().ns.ap = Some(ap);
         let mut tunnel = crate::gre::Gre::default();
         plant(&mut tunnel.psk);
@@ -639,7 +649,8 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 19] = [
+        const MASKED: [(&str, &str); 20] = [
+            ("Ssid", "password"),
             ("Cluster", "token"),
             ("ApConfig", "password"),
             ("Dmvpn", "password"),

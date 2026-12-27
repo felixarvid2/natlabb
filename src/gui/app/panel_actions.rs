@@ -64,6 +64,7 @@ impl App {
                 InspectorAction::DataClear { node, index } => self.feat.confirm_clear = Some((node, index)),
                 InspectorAction::ServiceRestart { node, index } => self.service_restart(node, index),
                 InspectorAction::PortSecurityReset { node, ifname } => self.port_security_reset(node, ifname),
+                InspectorAction::Run { what, argv } => self.run_once(what, argv),
                 InspectorAction::AzureOpenWindow => self.az.win.open = true,
                 InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
                 InspectorAction::AzureConnect(n) => self.az_connect(n),

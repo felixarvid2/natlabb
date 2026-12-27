@@ -164,6 +164,11 @@ pub enum InspectorAction {
     AzureStopVm(NodeId),
     AzureInstallWg,
     OpenUrl(String),
+    /// Kör ett kommando som root en gång i bakgrunden och säg hur det gick.
+    Run {
+        what: String,
+        argv: Vec<String>,
+    },
     /// Läs av något som root (körs om i bakgrunden så länge sektionen visas).
     Read {
         key: String,
