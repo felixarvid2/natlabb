@@ -158,7 +158,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_list_containers" => "Listar containrar".into(),
         "natlabb_kubernetes" => "Läser Kubernetes".into(),
         "natlabb_export" => format!("Exporterar ritningen ({})", s("format")),
-        "natlabb_import_cisco" => "Importerar Cisco-konfiguration".into(),
+        "natlabb_import_config" => "Importerar konfiguration".into(),
         "natlabb_snapshot_save" => format!("Sparar ögonblicksbilden {}", s("name")),
         "natlabb_snapshot_list" => "Listar ögonblicksbilderna".into(),
         "natlabb_list_machines" => "Listar datorerna".into(),

@@ -1389,7 +1389,13 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
 - [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
 - [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
-- [ ] (claimed: claude) Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
+- [x] Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
+  Klart: `src/import/` (tidigare `cisco_import`) med en gemensam enhetsbeskrivning; `natlabb import FIL... --fran`,
+  verktyget `natlabb_import_config` och importfönstret med klistrad text och format per fil. Cisco ger samma
+  resultat som förut. Riktigt test `tests/real_import.rs` (Cisco, Junos och RouterOS i samma nät: OSPF, VLAN-trunk,
+  ping) körd på kärna 6.8 och 7.0 med FRR 8.4 och på 7.0 med FRR 10.7.1. Gränser: inte provad med inställningar från
+  riktiga enheter; ingen route reflector eller ruttfilter för BGP, inga fasta DHCP-adresser, en brygga per MikroTik,
+  inget WireGuard, EoIP eller trådlöst.
 - [ ] (claimed: claude) Zero trust.
   En åtkomstgateway som släpper in användare efter certifikat och grupp per tjänst, i stället för efter plats i nätet.
 - [ ] (claimed: claude) SIEM: samlad logganalys.

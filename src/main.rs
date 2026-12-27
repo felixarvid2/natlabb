@@ -115,10 +115,21 @@ enum Command {
         #[command(subcommand)]
         cmd: ExportCmd,
     },
-    /// Gör en ritning av en fil från ett annat verktyg.
+    /// Gör en ritning av en fil från ett annat verktyg, eller av inställningar
+    /// från Cisco, Junos och RouterOS. Lösenord och nycklar tas aldrig med.
+    #[command(args_conflicts_with_subcommands = true)]
     Import {
         #[command(subcommand)]
-        cmd: ImportCmd,
+        cmd: Option<ImportCmd>,
+        /// Filer eller mappar med inställningar.
+        files: Vec<PathBuf>,
+        /// Format för filerna. Utan (`auto`) känns varje fils format igen.
+        #[arg(long = "fran", value_name = "FORMAT", default_value = "auto",
+              value_parser = ["auto", "cisco", "junos", "routeros"])]
+        from: String,
+        /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
     },
     /// Gör en ritning av Ciscos `show running-config` (IOS och IOS-XE).
     /// Lösenord och nycklar tas aldrig med. Inget byggs.
@@ -1554,8 +1565,19 @@ mod natlabb_cli {
                 out,
             } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
-            Command::Import { cmd } => import_cmd(cmd),
-            Command::ImportCisco { files, out } => import_cisco(&files, out),
+            Command::Import {
+                cmd: Some(cmd),
+                files: _,
+                from: _,
+                out: _,
+            } => import_cmd(cmd),
+            Command::Import {
+                cmd: None,
+                files,
+                from,
+                out,
+            } => import_config(&files, &from, out),
+            Command::ImportCisco { files, out } => import_config(&files, "cisco", out),
             Command::Faulttest {
                 file,
                 fel,
@@ -2332,8 +2354,16 @@ mod natlabb_cli {
         Ok(())
     }
 
-    fn import_cisco(files: &[std::path::PathBuf], out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
-        let i = natlabb::cisco_import::load(files)?;
+    fn import_config(
+        files: &[std::path::PathBuf],
+        from: &str,
+        out: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<()> {
+        use natlabb::import::{self, Vendor};
+        if files.is_empty() {
+            bail!("Ingen fil att läsa.");
+        }
+        let i = import::import_as(&import::read_files(files)?, Vendor::from_name(from))?;
         write_drawing(&i.topo, out)?;
         for line in i.report.lines() {
             say_err!("{line}");

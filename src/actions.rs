@@ -194,11 +194,7 @@ pub const DEFS: &[Def] = &[
     d(Cmd::ExporteraBild, "exportera_bild", "Exportera bild (SVG/PNG)…"),
     d(Cmd::ExporteraRapport, "exportera_rapport", "Exportera rapport…"),
     d(Cmd::ImporteraClab, "importera_clab", "Importera containerlab…"),
-    d(
-        Cmd::ImporteraCisco,
-        "importera_cisco",
-        "Importera Cisco-konfiguration…",
-    ),
+    d(Cmd::ImporteraCisco, "importera_cisco", "Importera konfiguration…"),
     d(Cmd::ExporteraClab, "exportera_clab", "Exportera containerlab…"),
     d(Cmd::ExporteraAnsible, "exportera_ansible", "Exportera Ansible…"),
     d(Cmd::Ogonblicksbilder, "ogonblicksbilder", "Ögonblicksbilder…"),

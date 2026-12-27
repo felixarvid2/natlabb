@@ -117,8 +117,8 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             }
         }
         Request::Teardown => confirm(tr("Riva det byggda nätet?").into()),
-        Request::ImportCisco { .. } => {
-            confirm(tr("Ersätta ritningen med en import av Cisco-konfiguration?").into())
+        Request::ImportConfig { .. } => {
+            confirm(tr("Ersätta ritningen med en import av konfiguration?").into())
         }
         Request::SnapshotRestore { name } => {
             confirm(trf(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?")))
