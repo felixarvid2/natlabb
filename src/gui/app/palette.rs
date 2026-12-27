@@ -127,6 +127,7 @@ impl App {
             Cmd::Hastighet => self.speed.win.open_from(None),
             Cmd::Trafik => self.traffic.win.open = true,
             Cmd::Floden => self.flows.win.open = true,
+            Cmd::Matvarden => self.matt.win.open = true,
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,

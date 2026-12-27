@@ -64,6 +64,7 @@ pub mod ldap;
 pub mod lldp;
 pub mod machines;
 pub mod mail;
+pub mod matvarden;
 pub mod mcast;
 pub mod mcp;
 pub mod mlag;

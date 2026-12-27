@@ -80,6 +80,8 @@ pub(super) enum Route {
     Stp(Option<String>),
     Log(u64),
     Script,
+    /// Grafanas vidarekoppling på 127.0.0.1.
+    Grafana,
     /// Installation av en ny version (loggpostens nyckel).
     Update(u64),
     /// Installation av paket (loggpostens nyckel).
@@ -181,6 +183,9 @@ pub struct App {
     pub(super) speed: speedtest_feat::SpeedState,
     pub(super) traffic: trafik_feat::TrafficState,
     pub(super) flows: flode_feat::FlowState,
+    pub(super) matt: matvarden_feat::MetricsState,
+    /// Sidan som ska öppnas i webbläsaren när nästa bild ritas.
+    pub(super) open_grafana_url: Option<String>,
     pub(super) term: kommandorad_feat::TermState,
     pub(super) mcast: mcast_win::McastState,
     pub(super) cap: capture_feat::CapState,
@@ -335,6 +340,8 @@ impl App {
             speed: Default::default(),
             traffic: Default::default(),
             flows: Default::default(),
+            matt: Default::default(),
+            open_grafana_url: None,
             term: Default::default(),
             mcast: Default::default(),
             cap: capture_feat::CapState::default(),

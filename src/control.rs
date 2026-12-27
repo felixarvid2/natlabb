@@ -634,6 +634,18 @@ pub enum Edit {
         /// Ersätter listan. Gör nodens första tjänst till en övervakare om
         /// ingen motor angavs.
         service_targets: Option<Vec<String>>,
+        /// Mätvärden på eller av (för en nod med egen namnrymd), se `crate::matvarden`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics: Option<bool>,
+        /// Ping och HTTP-prober från noden. Ersätter listan och slår på Mätvärden.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics_probes: Option<Vec<crate::matvarden::Probe>>,
+        /// Prometheus inställningar och larmregler. Skapar tjänsten om den saknas.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prometheus: Option<PromChange>,
+        /// Gör containern till Grafana eller tillbaka.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grafana: Option<bool>,
     },
     /// Statiska rutter i den vanliga tabellen i en nod med egen namnrymd.
     /// Ersätter dem; rutterna i VRF:er lämnas.
@@ -699,6 +711,42 @@ pub enum Edit {
     },
     /// Töm ritningen.
     Clear,
+}
+
+/// Prometheus inställningar i `Edit::SetDevice`. Fält som saknas lämnas.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PromChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrape_secs: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_hours: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mb: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbour_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_secs: Option<u16>,
+}
+
+impl PromChange {
+    fn apply(&self, s: &mut crate::matvarden::PromSettings) {
+        macro_rules! set {
+            ($($from:ident => $to:expr),*) => {$(if let Some(v) = self.$from { $to = v; })*};
+        }
+        set!(scrape_secs => s.scrape_secs, retention_hours => s.retention_hours, max_mb => s.max_mb,
+             device_down => s.alerts.device_down, link_down => s.alerts.link_down,
+             neighbour_down => s.alerts.neighbour_down, loss_percent => s.alerts.loss_percent,
+             latency_ms => s.alerts.latency_ms, for_secs => s.alerts.for_secs);
+    }
 }
 
 /// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
@@ -867,6 +915,13 @@ pub enum Request {
     TrafficStop,
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
+    /// Mätvärden ur Prometheus i det byggda nätet (`data` = `matvarden::view::Answer`).
+    Metrics {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        minutes: Option<u32>,
+    },
     /// Flöden ur insamlaren i det byggda nätet (`data` = `flode::view::Summary`).
     Flows {
         #[serde(default)]
@@ -2167,12 +2222,40 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             flow_export,
             service_community,
             service_targets,
+            metrics,
+            metrics_probes,
+            prometheus,
+            grafana,
         } => {
             let id = find_node(t, name)?;
             let flow = flow_export
                 .as_ref()
                 .map(|s| flow_settings(t, id, s))
                 .transpose()?;
+            let measuring = metrics == &Some(true) || metrics_probes.is_some();
+            if (measuring || prometheus.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!("Mätvärden och Prometheus gäller en nod med egen namnrymd.");
+            }
+            if let Some(list) = &metrics_probes {
+                if metrics == &Some(false) {
+                    bail!("metrics_probes kan inte anges när metrics stängs av.");
+                }
+                if list.len() > crate::matvarden::PROBES_MAX {
+                    bail!("Högst {} prober per enhet.", crate::matvarden::PROBES_MAX);
+                }
+                if list
+                    .iter()
+                    .any(|p| p.target.trim().is_empty() || p.target.len() > 100)
+                {
+                    bail!("Varje prob behöver ett mål: en enhets namn eller en IPv4-adress.");
+                }
+            }
+            if prometheus.is_some() && service_engine.is_some_and(|e| e != ServiceEngine::Prometheus) {
+                bail!("prometheus gäller en Prometheus-tjänst, men service_engine är en annan.");
+            }
+            if grafana.is_some() && t.node(id).unwrap().kind != NodeKind::Container {
+                bail!("grafana gäller en container.");
+            }
             let ipsec_fields = ipsec_psk.is_some()
                 || ipsec_proposal.is_some()
                 || ipsec_auth.is_some()
@@ -3918,6 +4001,51 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "flödesexporten borttagen".into()
                 });
                 n.flow_export = f;
+            }
+            if metrics == &Some(false) {
+                n.metrics = None;
+                parts.push("mätvärden av".into());
+            }
+            if measuring {
+                let m = n.metrics.get_or_insert_with(Default::default);
+                if let Some(list) = metrics_probes {
+                    m.probes = list
+                        .iter()
+                        .map(|p| crate::matvarden::Probe {
+                            kind: p.kind,
+                            target: p.target.trim().to_string(),
+                        })
+                        .collect();
+                }
+                parts.push("mätvärden".into());
+            }
+            if let Some(on) = grafana {
+                n.container.grafana = *on;
+                if *on {
+                    n.container.image = crate::matvarden::grafana::IMAGE.into();
+                }
+                parts.push(if *on {
+                    "Grafana".into()
+                } else {
+                    "inte längre Grafana".into()
+                });
+            }
+            if let Some(change) = prometheus {
+                if !n.ns.services.iter().any(crate::matvarden::is_prometheus) {
+                    n.ns.services.push(Service {
+                        kind: ServiceKind::Prometheus,
+                        engine: ServiceEngine::Prometheus,
+                        ..Service::default()
+                    });
+                }
+                if let Some(s) =
+                    n.ns.services
+                        .iter_mut()
+                        .find(|s| crate::matvarden::is_prometheus(s))
+                {
+                    change.apply(&mut s.prometheus);
+                }
+                parts.push("Prometheus".into());
             }
             if let Some(tcp) = syslog_tcp {
                 n.ns.syslog_tcp = *tcp;

@@ -271,6 +271,12 @@ pub fn all() -> Vec<Template> {
             build: flode,
         },
         Template {
+            id: "matvarden",
+            title: "Mätvärden med Prometheus och Grafana",
+            description: "Två routrar med OSPF, en switch och tre datorer: Prometheus samlar mätvärden och larmar, Grafana visar dem.",
+            build: matvarden,
+        },
+        Template {
             id: "tradlost",
             title: "Trådlöst nät",
             description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
@@ -504,6 +510,87 @@ fn flode() -> Topology {
     if let Some(n) = t.node_mut(r) {
         n.flow_export = Some(crate::model::FlowExport::new(c));
     }
+    t
+}
+
+/// Två routrar med OSPF, mätvärden på allt med namnrymd, Prometheus och Grafana.
+fn matvarden() -> Topology {
+    use crate::matvarden::{Metrics, Probe, ProbeKind};
+    let mut t = Topology {
+        name: "Mätvärden med Prometheus och Grafana".into(),
+        notes: "Bygg nätet och öppna Mätvärden: välj en färdig fråga. Öppna Grafana visar samma \
+                värden i två färdiga paneler (kräver Docker eller Podman; första gången hämtas \
+                avbilden). Dra ur kabeln till server (eller stäng av gränssnittet): efter en liten \
+                stund kommer ett larm på enheten. Kräver paketen prometheus och frr."
+            .into(),
+        ..Topology::default()
+    };
+    let pc1 = node(&mut t, NodeKind::Pc, "dator1", [80.0, 90.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [230.0, 220.0]);
+    let prom = t.add_appliance(Appliance::Prometheus, [80.0, 360.0]);
+    let grafana = t.add_appliance(Appliance::Grafana, [250.0, 400.0]);
+    for (id, name) in [(prom, "prometheus"), (grafana, "grafana")] {
+        t.node_mut(id).unwrap().name = name.into();
+    }
+    let r1 = node(&mut t, NodeKind::Router, "r1", [380.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [550.0, 220.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "dator2", [700.0, 100.0]);
+    let server = node(&mut t, NodeKind::Pc, "server", [700.0, 340.0]);
+    for (n, port, addr) in [
+        (pc1, "v-dator1", "10.1.0.11/24"),
+        (prom, "v-prom", "10.1.0.5/24"),
+        (grafana, "v-grafana", "10.1.0.6/24"),
+    ] {
+        let l = t.add_link(n, sw1);
+        set(&mut t, l, n, "eth0", Some(addr));
+        set(&mut t, l, sw1, port, None);
+        t.node_mut(n).unwrap().ns.gateway = "10.1.0.1".into();
+    }
+    let l = t.add_link(r1, sw1);
+    set(&mut t, l, r1, "eth0", Some("10.1.0.1/24"));
+    set(&mut t, l, sw1, "v-r1", None);
+    for (a, ia, addr_a, b, ib, addr_b) in [
+        (r1, "eth1", "10.0.0.1/30", r2, "eth1", "10.0.0.2/30"),
+        (r2, "eth0", "10.2.0.1/24", pc2, "eth0", "10.2.0.11/24"),
+        (r2, "eth2", "10.3.0.1/24", server, "eth0", "10.3.0.10/24"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    t.node_mut(server).unwrap().ns.gateway = "10.3.0.1".into();
+    t.node_mut(server).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Web,
+        engine: ServiceEngine::Nginx,
+        ..Service::default()
+    }];
+    for (i, id) in [r1, r2].into_iter().enumerate() {
+        let mut o = crate::frr::defaults(&t, t.node(id).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        for x in o.ifaces.iter_mut() {
+            x.passive = x.iface != "eth1";
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(o);
+    }
+    for id in [pc1, prom, r1, r2, pc2, server] {
+        t.node_mut(id).unwrap().metrics = Some(Metrics::default());
+    }
+    t.node_mut(pc1).unwrap().metrics = Some(Metrics {
+        probes: vec![
+            Probe {
+                kind: ProbeKind::Ping,
+                target: "dator2".into(),
+            },
+            Probe {
+                kind: ProbeKind::Http,
+                target: "server".into(),
+            },
+        ],
+    });
     t
 }
 
@@ -3047,6 +3134,7 @@ mod tests {
                 "qos",
                 "trafik",
                 "flode",
+                "matvarden",
                 "tradlost",
                 "pppoe",
                 "qinq",

@@ -291,6 +291,7 @@ impl App {
         let log = match &req {
             Request::Routes { device } => trf(format!("routingtabellen i {device}")),
             Request::Flows { .. } => tr("flödena").into(),
+            Request::Metrics { .. } => tr("mätvärdena").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -406,6 +407,7 @@ fn ai_read_blocking(
     match req {
         Request::Routes { device } => table(device, 0),
         Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
+        Request::Metrics { query, minutes } => metrics(applied, exec, query.as_deref(), *minutes),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
@@ -483,6 +485,35 @@ fn flows(
                 data: serde_json::to_value(&summary).unwrap_or_default(),
             }
         }
+        Err(e) => resp(false, e),
+    }
+}
+
+/// Mätvärdena ur Prometheus, för `natlabb_metrics`.
+fn metrics(
+    applied: Option<&Topology>,
+    exec: Option<&Executor>,
+    query: Option<&str>,
+    minutes: Option<u32>,
+) -> Response {
+    let (Some(built), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let run = |argv: Vec<String>| {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let o = exec.run_cancellable(argv, std::time::Duration::from_secs(20), &cancel);
+        if o.code == Some(0) {
+            Ok(o.stdout)
+        } else {
+            Err(o.stderr.trim().to_string())
+        }
+    };
+    match crate::matvarden::view::read(built, query, minutes, &run) {
+        Ok(a) => Response {
+            ok: true,
+            message: crate::matvarden::view::lines(&a).join("\n"),
+            data: serde_json::to_value(&a).unwrap_or_default(),
+        },
         Err(e) => resp(false, e),
     }
 }

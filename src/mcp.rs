@@ -414,7 +414,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius", "flowcollector"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius", "flowcollector", "prometheus"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_https": {"type": "boolean", "description": "Web server (nginx/apache) or load balancer (haproxy/nginx) service only: also answer HTTPS on port 443 with a certificate from the lab CA; lab computers trust it inside their own namespace, never the host"},
                 "service_web_cert": {"type": "string", "enum": ["normal", "expired", "wrong-name", "unknown-ca"], "description": "With service_https: give a deliberately bad certificate to show that clients reject it"},
@@ -480,6 +480,10 @@ fn edit_schema() -> Value {
                 "ntp_servers": {"type": "array", "items": {"type": "string"}, "description": "NTP servers (IPv4) the device syncs to with its own chronyd, which never changes the clock; replaces the list, empty = none"},
                 "syslog_server": {"type": "string", "description": "IPv4 address of the log server the device sends its service logs and interface events to (its own rsyslogd); empty = send nothing"},
                 "syslog_tcp": {"type": "boolean", "description": "Send the logs with TCP instead of UDP"},
+                "metrics": {"type": "boolean", "description": "Turn metrics on or off for a device with its own namespace: Nätlabb runs its own exporter (port 9100) in it and Prometheus scrapes it"},
+                "metrics_probes": {"type": "array", "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["ping", "http"]}, "target": {"type": "string", "description": "device name or IPv4 address; http may have :port"}}, "required": ["target"], "additionalProperties": false}, "description": "Ping and HTTP probes from the device (up, response time, loss); replaces the list and turns metrics on"},
+                "prometheus": {"type": "object", "properties": {"scrape_secs": {"type": "integer", "description": "0 = 5"}, "retention_hours": {"type": "integer", "description": "0 = 24"}, "max_mb": {"type": "integer", "description": "0 = 256"}, "device_down": {"type": "boolean"}, "link_down": {"type": "boolean"}, "neighbour_down": {"type": "boolean", "description": "OSPF or BGP neighbour lost"}, "loss_percent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "alert above this probe loss, 0 = off"}, "latency_ms": {"type": "integer", "description": "alert above this probe response time, 0 = off"}, "for_secs": {"type": "integer"}}, "additionalProperties": false, "description": "Settings and alert rules of the device's Prometheus service (created if missing). Alerts are shown in the window and on the devices; nothing is sent out of the lab"},
+                "grafana": {"type": "boolean", "description": "Container only: make it Grafana (image grafana/grafana, Docker or Podman) with two ready dashboards reading the lab's Prometheus"},
                 "flow_export": {"type": "object", "properties": {"collector": {"type": "string", "description": "name (or address) of the device with a flow collector service; empty = no export"}, "version": {"type": "string", "enum": ["v9", "ipfix"]}, "active_secs": {"type": "integer", "minimum": 1, "maximum": 600}, "inactive_secs": {"type": "integer", "minimum": 1, "maximum": 600}, "interfaces": {"type": "array", "items": {"type": "string"}, "description": "interfaces measured (incoming traffic); empty = all cabled"}, "vrf": {"type": "string"}, "sampling": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Open vSwitch only: count every Nth packet"}}, "additionalProperties": false, "description": "Send NetFlow v9/IPFIX (routers, hosts, Linux bridges) or sFlow (Open vSwitch) to a flow collector. Read it with natlabb_flows; the template flode shows it"},
                 "service_community": {"type": "string", "description": "SNMP agent or monitoring only: the SNMP v2c community string (secret; 1-32 letters, digits, . _ -; empty = natlabb)"},
                 "service_targets": {"type": "array", "items": {"type": "string"}, "description": "Monitoring only: IPv4 addresses of the SNMP agents to poll; replaces the list. Makes the first service a monitor (netsnmp)"},
@@ -745,6 +749,12 @@ fn tool_list() -> Vec<Value> {
             "natlabb_traffic_status",
             "Read the traffic generator's values per stream: rate, response time (median and 95th percentile), loss, jitter and, for calls, an estimated MOS and R factor (simplified E-model).",
             json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_metrics",
+            "Read metrics from Prometheus in the built network. Without query: firing and pending alerts plus a list of ready-made questions. With query (PromQL): the current values, or a time series with minutes. Metrics are named natlabb_*, the label enhet is the device. Turn metrics on with set_device metrics and add a computer with service_engine prometheus first.",
+            json!({"query": {"type": "string", "description": "PromQL, e.g. natlabb_interface_up{enhet=\"r1\"}"}, "minutes": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "time series this far back; omit for the current value"}}),
             &[],
         ),
         tool(
@@ -1097,6 +1107,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         }
         "natlabb_traffic_stop" => Request::TrafficStop,
         "natlabb_traffic_status" => Request::TrafficStatus,
+        "natlabb_metrics" => Request::Metrics {
+            query: s("query").ok(),
+            minutes: args["minutes"].as_u64().map(|m| m.clamp(1, 1440) as u32),
+        },
         "natlabb_flows" => Request::Flows {
             node: s("node").ok(),
             minutes: args["minutes"].as_u64().map(|m| m.min(30) as u32),
@@ -1412,6 +1426,7 @@ mod tests {
                 "natlabb_traffic_start",
                 "natlabb_traffic_stop",
                 "natlabb_traffic_status",
+                "natlabb_metrics",
                 "natlabb_flows",
                 "natlabb_start_vm",
                 "natlabb_azure_status",

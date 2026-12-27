@@ -46,6 +46,7 @@ impl App {
                     c.print(text);
                 }
             }
+            Some(Route::Grafana) => self.grafana_line(job, &text),
             Some(Route::Capture(id)) => {
                 if let Some(c) = self.bottom.capture_mut(id) {
                     c.print(text);
@@ -107,6 +108,7 @@ impl App {
                     }
                 }
             }
+            Route::Grafana => self.grafana_exit(job, error),
             Route::Capture(id) => {
                 self.capture_ended(id);
                 if let Some(c) = self.bottom.capture_mut(id) {

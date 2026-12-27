@@ -466,6 +466,44 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Mätvärden ur Prometheus i det byggda nätet (kräver root). Utan --fraga
+    /// visas larmen och de färdiga frågorna.
+    Matt {
+        file: PathBuf,
+        /// En fråga i PromQL, t.ex. natlabb_interface_up.
+        #[arg(long = "fraga")]
+        query: Option<String>,
+        /// Tidsserie så många minuter bakåt (1-1440) i stället för värdet nu.
+        #[arg(long = "minuter")]
+        minutes: Option<u32>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Intern: mätexportören i en nods namnrymd.
+    #[command(hide = true, name = "matvarden")]
+    Matvarden {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: frågar Prometheus i en namnrymd.
+    #[command(hide = true, name = "matvarden-api")]
+    MatvardenApi {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skriver Grafanas datakälla, paneler och lösenord.
+    #[command(hide = true, name = "grafana-forbered")]
+    GrafanaForbered {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: vidarekopplar 127.0.0.1 till Grafana i labbet.
+    #[command(hide = true, name = "grafana-vidare")]
+    GrafanaVidare {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
     Sdwan {
         file: PathBuf,
@@ -1780,6 +1818,16 @@ mod natlabb_cli {
             Command::FlodeExport { args } => natlabb::flode::export::main(&args),
             Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Matt {
+                file,
+                query,
+                minutes,
+                json,
+            } => matt(&file, query.as_deref(), minutes, json),
+            Command::Matvarden { args } => natlabb::matvarden::exporter::main(&args),
+            Command::MatvardenApi { args } => natlabb::matvarden::api::main(&args),
+            Command::GrafanaForbered { args } => natlabb::matvarden::grafana::prepare_main(&args),
+            Command::GrafanaVidare { args } => natlabb::matvarden::grafana::forward_main(&args),
             Command::Flode {
                 file,
                 minutes,
@@ -1876,6 +1924,44 @@ mod natlabb_cli {
         } else {
             say!("{}", trf(format!("Insamlare: {name}")));
             for line in view::lines(&summary) {
+                say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn matt(
+        file: &std::path::Path,
+        query: Option<&str>,
+        minutes: Option<u32>,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::matvarden::view;
+        let t = load_checked(file)?;
+        only_here(&t, "Mätvärdena")?;
+        if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
+            bail!("--minuter ska vara 1-1440");
+        }
+        if natlabb::matvarden::servers(&t).is_empty() {
+            bail!("Det finns ingen Prometheus i ritningen.");
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb matt FIL");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let run = |argv: Vec<String>| {
+            let o = natlabb::speedtest::run_local(&argv, std::time::Duration::from_secs(20), &never);
+            if o.code == Some(0) {
+                Ok(o.stdout)
+            } else {
+                Err(o.stderr.trim().to_string())
+            }
+        };
+        let answer = view::read(&t, query, minutes, &run).map_err(anyhow::Error::msg)?;
+        if json {
+            say!("{}", serde_json::to_string_pretty(&answer)?);
+        } else {
+            for line in view::lines(&answer) {
                 say!("{}", trl(&line));
             }
         }

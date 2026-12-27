@@ -105,6 +105,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     for (node, severity, message) in crate::span::problems(t)
         .into_iter()
         .chain(crate::flode::problems(t))
+        .chain(crate::matvarden::problems(t))
         .chain(crate::snoop::problems(t))
     {
         push(&mut out, severity, Some(node), None, message);
@@ -1914,7 +1915,8 @@ fn check_container(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
             ),
         );
     }
-    if crate::deps::find_in_path(c.engine.program()).is_none() {
+    // Grafana har en egen text i `matvarden::problems`: utan motor byggs allt annat.
+    if !c.grafana && crate::deps::find_in_path(c.engine.program()).is_none() {
         warning(
             out,
             Some(n.id),

@@ -47,10 +47,47 @@ impl App {
                     }),
             );
         }
+        alarms.extend(self.metric_alarms());
         if alarms != self.alarms {
             self.alarms = alarms;
             self.ov_changed();
         }
+    }
+
+    /// Prometheus larm som gäller nu.
+    fn metric_alarms(&mut self) -> Vec<Problem> {
+        use crate::matvarden::{self, api};
+        let Some(applied) = self.applied.clone() else {
+            return Vec::new();
+        };
+        let Some(&(id, index)) = matvarden::servers(&applied).first() else {
+            return Vec::new();
+        };
+        let Some(n) = applied.node(id) else {
+            return Vec::new();
+        };
+        let port = crate::services::port(&n.ns.services[index]);
+        let key = "matt:larm".to_string();
+        let argv = crate::services::in_ns(n, api::argv(port, "/api/v1/alerts"));
+        self.live_want(key.clone(), argv, 5_000);
+        let alerts = self
+            .live
+            .out
+            .get(&key)
+            .filter(|o| o.error.is_none())
+            .and_then(|o| api::parse_alerts(&o.text).ok())
+            .unwrap_or_default();
+        let firing = api::firing(&applied, &alerts);
+        self.matt.win.alerts = alerts;
+        firing
+            .into_iter()
+            .map(|(node, message)| Problem {
+                severity: Severity::Warning,
+                node,
+                link: None,
+                message,
+            })
+            .collect()
     }
 
     /// Kontrollens problem tillsammans med larmen.

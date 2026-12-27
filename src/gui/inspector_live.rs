@@ -1344,6 +1344,7 @@ pub(super) fn services_section(
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
+                ServiceKind::Prometheus => super::mat_ui::prom_fields(ui, &mut s.prometheus, actions),
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1606,6 +1607,18 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::FlowCollector,
                     engine: ServiceEngine::Flowcollector,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Prometheus")
+                .on_hover_text(tr("Samlar mätvärden från enheterna och larmar"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Prometheus,
+                    engine: ServiceEngine::Prometheus,
                     ..Service::default()
                 });
             }

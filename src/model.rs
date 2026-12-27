@@ -212,11 +212,15 @@ pub enum Appliance {
     Accesspunkt,
     /// En container med k3s: en nod i ett Kubernetes-kluster.
     Kubernetes,
+    /// En dator med Prometheus, som samlar mätvärden.
+    Prometheus,
+    /// En container med Grafana.
+    Grafana,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 16] = [
+    pub const ALL: [Appliance; 18] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -233,6 +237,8 @@ impl Appliance {
         Appliance::Overvakning,
         Appliance::Accesspunkt,
         Appliance::Kubernetes,
+        Appliance::Prometheus,
+        Appliance::Grafana,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -255,6 +261,8 @@ impl Appliance {
             Appliance::Overvakning => "Övervakning",
             Appliance::Accesspunkt => "Accesspunkt",
             Appliance::Kubernetes => "Kubernetes-nod",
+            Appliance::Prometheus => "Prometheus",
+            Appliance::Grafana => "Grafana",
         }
     }
 
@@ -339,6 +347,16 @@ impl Appliance {
                  server, resten agenter. Koppla noderna till en switch och ge dem adresser och gateway. \
                  Noden kör med full tillgång till datorn",
             ),
+            Appliance::Prometheus => (
+                "dator som mäter",
+                "En dator med Prometheus, som hämtar mätvärden från enheterna med Mätvärden påslaget \
+                 och larmar när något är fel. Koppla den till nätet och öppna fönstret Mätvärden",
+            ),
+            Appliance::Grafana => (
+                "paneler över nätet",
+                "Grafana i Docker eller Podman med två färdiga paneler. Koppla den till nätet, ge den en \
+                 adress och tryck på Öppna Grafana när nätet är byggt",
+            ),
             Appliance::Ids => (
                 "router som larmar och stoppar",
                 "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
@@ -358,6 +376,7 @@ impl Appliance {
             | Appliance::Databasserver
             | Appliance::Proxyserver
             | Appliance::Overvakning
+            | Appliance::Prometheus
             | Appliance::Epostserver
             | Appliance::Katalogserver
             | Appliance::Filserver
@@ -366,7 +385,7 @@ impl Appliance {
                 NodeKind::Router
             }
             Appliance::Accesspunkt => NodeKind::Host,
-            Appliance::Kubernetes => NodeKind::Container,
+            Appliance::Kubernetes | Appliance::Grafana => NodeKind::Container,
         }
     }
 
@@ -383,6 +402,20 @@ impl Appliance {
                 n.container.image = crate::k8s::VERSIONS[0].k3s.into();
                 n.container.k8s = Some(crate::k8s::K8sNode::default());
             }
+            Appliance::Grafana => {
+                n.container.image = crate::matvarden::grafana::IMAGE.into();
+                n.container.grafana = true;
+                if !crate::matvarden::grafana::engine_ok(Engine::Docker)
+                    && crate::matvarden::grafana::engine_ok(Engine::Podman)
+                {
+                    n.container.engine = Engine::Podman;
+                }
+            }
+            Appliance::Prometheus => n.ns.services.push(Service {
+                kind: ServiceKind::Prometheus,
+                engine: ServiceEngine::Prometheus,
+                ..Service::default()
+            }),
             Appliance::Webbserver => n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
@@ -567,10 +600,12 @@ pub enum ServiceKind {
     Radius,
     /// En flödesinsamlare för NetFlow, IPFIX och sFlow (se `crate::flode`).
     FlowCollector,
+    /// Prometheus, som samlar mätvärden (se `crate::matvarden`).
+    Prometheus,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 16] = [
+    pub const ALL: [ServiceKind; 17] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -587,6 +622,7 @@ impl ServiceKind {
         ServiceKind::Fileserver,
         ServiceKind::Radius,
         ServiceKind::FlowCollector,
+        ServiceKind::Prometheus,
     ];
 
     pub fn label(self) -> &'static str {
@@ -607,6 +643,7 @@ impl ServiceKind {
             ServiceKind::Fileserver => "filservern",
             ServiceKind::Radius => "RADIUS-servern",
             ServiceKind::FlowCollector => "flödesinsamlaren",
+            ServiceKind::Prometheus => "Prometheus-servern",
         }
     }
 
@@ -631,6 +668,7 @@ impl ServiceKind {
             ServiceKind::Fileserver => 445,
             ServiceKind::Radius => 1812,
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
+            ServiceKind::Prometheus => crate::matvarden::PROMETHEUS_PORT,
         }
     }
 }
@@ -765,10 +803,12 @@ pub enum ServiceEngine {
     Freeradius,
     /// Nätlabbs egen flödesinsamlare.
     Flowcollector,
+    /// Prometheus.
+    Prometheus,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 23] = [
+    pub const ALL: [ServiceEngine; 24] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -792,6 +832,7 @@ impl ServiceEngine {
         ServiceEngine::Ganesha,
         ServiceEngine::Freeradius,
         ServiceEngine::Flowcollector,
+        ServiceEngine::Prometheus,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -821,6 +862,7 @@ impl ServiceEngine {
             ServiceEngine::Ganesha => "ganesha.nfsd",
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Prometheus => "prometheus",
         }
     }
 
@@ -850,6 +892,7 @@ impl ServiceEngine {
             ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Prometheus => "prometheus",
         }
     }
 
@@ -878,6 +921,7 @@ impl ServiceEngine {
             ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
             ServiceEngine::Freeradius => "FreeRADIUS",
             ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Prometheus => "Prometheus",
         }
     }
 
@@ -912,6 +956,7 @@ impl ServiceEngine {
             ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
             ServiceEngine::Freeradius => ServiceKind::Radius,
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
+            ServiceEngine::Prometheus => ServiceKind::Prometheus,
         }
     }
 
@@ -938,6 +983,7 @@ impl ServiceEngine {
             ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
+            ServiceEngine::Prometheus => kind == ServiceKind::Prometheus,
         }
     }
 
@@ -1450,6 +1496,9 @@ pub struct Service {
     /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dnssec_validate: bool,
+    /// Inställningarna för en Prometheus-server, se `crate::matvarden`.
+    #[serde(default, skip_serializing_if = "crate::matvarden::PromSettings::is_default")]
+    pub prometheus: crate::matvarden::PromSettings,
 }
 
 impl Default for Service {
@@ -1497,6 +1546,7 @@ impl Default for Service {
             dnssec_sign: false,
             dnssec_broken: false,
             dnssec_validate: false,
+            prometheus: Default::default(),
         }
     }
 }
@@ -1556,6 +1606,9 @@ pub struct Node {
     /// Flödesexport till en insamlare, se `crate::flode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_export: Option<FlowExport>,
+    /// Mätvärden till Prometheus, se `crate::matvarden`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<crate::matvarden::Metrics>,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -1631,6 +1684,9 @@ pub struct ContainerConfig {
     /// Satt = containern är en Kubernetes-nod (k3s), se `crate::k8s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k8s: Option<crate::k8s::K8sNode>,
+    /// Sant = containern är Grafana, se `crate::matvarden::grafana`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grafana: bool,
 }
 
 impl ContainerConfig {
@@ -2841,6 +2897,7 @@ impl Topology {
             appliance: Appliance::None,
             lldp: false,
             flow_export: None,
+            metrics: None,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),

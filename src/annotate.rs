@@ -571,7 +571,10 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         [
             _,
-            crate::flode::COLLECTOR_COMMAND | crate::flode::EXPORT_COMMAND | crate::flode::RELAY_COMMAND,
+            crate::flode::COLLECTOR_COMMAND
+            | crate::flode::EXPORT_COMMAND
+            | crate::flode::RELAY_COMMAND
+            | crate::matvarden::EXPORTER_COMMAND,
             dir,
             ..,
         ] => {

@@ -48,6 +48,8 @@ mod k8s_feat;
 mod kommandorad_feat;
 #[path = "../live_feat.rs"]
 mod live_feat;
+#[path = "../matvarden_feat.rs"]
+mod matvarden_feat;
 #[path = "../mcast_win.rs"]
 mod mcast_win;
 #[path = "../sdwan_feat.rs"]
@@ -270,6 +272,8 @@ impl eframe::App for App {
         self.speedtest_windows(&ctx);
         self.traffic_windows(&ctx);
         self.flow_windows(&ctx);
+        self.metrics_windows(&ctx);
+        self.grafana_tick(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

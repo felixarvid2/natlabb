@@ -477,6 +477,29 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("trafikgeneratorn tar inga argument".into())
             };
         }
+        // Mätvärdena (se `crate::matvarden`).
+        if let [_, c, rest @ ..] = argv {
+            let checked = match c.as_str() {
+                crate::matvarden::EXPORTER_COMMAND => {
+                    Some(ctx.in_ns && matches!(rest, [d] if crate::matvarden::exporter_dir_ok(d)))
+                }
+                crate::matvarden::api::COMMAND => Some(ctx.in_ns && crate::matvarden::api::args_ok(rest)),
+                crate::matvarden::grafana::PREPARE_COMMAND => {
+                    Some(!ctx.in_ns && crate::matvarden::grafana::prepare_args_ok(rest))
+                }
+                crate::matvarden::grafana::FORWARD_COMMAND => {
+                    Some(!ctx.in_ns && crate::matvarden::grafana::forward_args_ok(rest))
+                }
+                _ => None,
+            };
+            if let Some(ok) = checked {
+                return if ok {
+                    Ok(())
+                } else {
+                    Err("mätvärdesprogrammen tar bara planens argument".into())
+                };
+            }
+        }
         // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -2834,6 +2857,10 @@ enum Script {
     DnsSetup,
     DnsResolv,
     DnsSearch,
+    PromSetup,
+    PromFiles,
+    PromStart,
+    ExporterSetup,
     PostgresSetup,
     PostgresStart,
     PostgresStop,
@@ -2992,6 +3019,14 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::DnsSearch,
         );
+        for (script, kind) in [
+            (crate::matvarden::setup_script(), Script::PromSetup),
+            (crate::matvarden::files_script(), Script::PromFiles),
+            (crate::matvarden::start_script(), Script::PromStart),
+            (crate::matvarden::exporter_setup_script(), Script::ExporterSetup),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::postgres::setup_script()]
                 .map(String::from)
@@ -3673,6 +3708,37 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::PromSetup => match rest {
+            [n, dir, conf] if n == crate::matvarden::SETUP_NAME && crate::services::dir_ok(dir) => {
+                base64_ok(conf)
+            }
+            _ => Err("Prometheus skript tar tjänstekatalogen och inställningarna".into()),
+        },
+        Script::PromFiles => match rest {
+            [n, dir, targets, rules] if n == crate::matvarden::FILES_NAME && crate::services::dir_ok(dir) => {
+                base64_ok(targets)?;
+                base64_ok(rules)
+            }
+            _ => Err("skriptet för mål och regler tar tjänstekatalogen och två filer".into()),
+        },
+        Script::PromStart => match rest {
+            [n, dir, port, hours, mb]
+                if n == crate::matvarden::START_NAME && crate::services::dir_ok(dir) =>
+            {
+                need_num("Porten", port)?;
+                need_num("Tiden", hours)?;
+                need_num("Storleken", mb)
+            }
+            _ => Err("Prometheus startskript tar katalog, port, timmar och storlek".into()),
+        },
+        Script::ExporterSetup => match rest {
+            [n, dir, conf]
+                if n == crate::matvarden::EXPORTER_SETUP_NAME && crate::matvarden::exporter_dir_ok(dir) =>
+            {
+                base64_ok(conf)
+            }
+            _ => Err("exportörens skript tar katalogen och inställningarna".into()),
+        },
         Script::PostgresSetup => {
             let [n, dir, bin, pairs @ ..] = rest else {
                 return Err(
@@ -4877,6 +4943,15 @@ fn engine(ctx: Ctx, prog: &str, args: &[String]) -> R {
             Some(_) => Ok(()),
             None => Err(format!("{prog} run för en Kubernetes-nod har inte Nätlabbs form")),
         };
+    }
+    // Grafana: monteringar och miljö bara i den exakta formen.
+    if args.first().is_some_and(|a| a == "run") && args.iter().any(|a| a == crate::matvarden::grafana::IMAGE)
+    {
+        let mut argv = vec![prog.to_string()];
+        argv.extend(args.iter().cloned());
+        if crate::matvarden::grafana::run_ok(&argv) {
+            return Ok(());
+        }
     }
     plain_all(args)?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
