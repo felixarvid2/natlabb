@@ -1641,6 +1641,12 @@ pub struct NsConfig {
     /// Vilken lista som ligger på vilket gränssnitt, in eller ut.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acl_bind: Vec<crate::acl::AclBind>,
+    /// IPv6-access-listor, se `crate::acl::v6`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acls6: Vec<crate::acl::v6::Acl6>,
+    /// `ipv6 traffic-filter`: högst en IPv6-lista per gränssnitt och riktning.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acl6_bind: Vec<crate::acl::AclBind>,
     /// Listan som säger vilka källor NAT översätter
     /// (`ip nat inside source list`). Tom = alla.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1847,6 +1853,8 @@ impl Default for NsConfig {
             firewall_rules: Vec::new(),
             acls: Vec::new(),
             acl_bind: Vec::new(),
+            acls6: Vec::new(),
+            acl6_bind: Vec::new(),
             nat_list: String::new(),
             nat_iface: String::new(),
             forwards: Vec::new(),

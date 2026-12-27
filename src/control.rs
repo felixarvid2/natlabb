@@ -604,6 +604,9 @@ pub enum Edit {
         extended: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entries: Option<Vec<String>>,
+        /// IPv6-lista (`ipv6 access-list`): alltid namngiven.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ipv6: bool,
     },
     /// `ip access-group`: listan på ett gränssnitt i riktningen `in` eller
     /// `out`. Tom `acl` tar bort den.
@@ -612,6 +615,9 @@ pub enum Edit {
         iface: String,
         direction: String,
         acl: String,
+        /// `ipv6 traffic-filter` i stället för `ip access-group`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ipv6: bool,
     },
     /// `ip nat inside source list`: listan som säger vad NAT översätter.
     /// Tom = allt.
@@ -1337,8 +1343,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetAcl {
             device,
             name,
+            entries,
+            ipv6: true,
+            ..
+        } => set_acl6(t, device, name, entries.as_deref()),
+        Edit::SetAcl {
+            device,
+            name,
             extended,
             entries,
+            ipv6: false,
         } => {
             let id = find_ns_node(t, device)?;
             let name = name.trim();
@@ -1388,6 +1402,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             iface,
             direction,
             acl,
+            ipv6,
         } => {
             let id = find_ns_node(t, device)?;
             let out = match direction.as_str() {
@@ -1403,16 +1418,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
             }
             let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
-            n.ns.acl_bind.retain(|b| !(b.iface == iface && b.out == out));
+            let (binds, what) = if *ipv6 {
+                (&mut n.ns.acl6_bind, "IPv6-access-listan")
+            } else {
+                (&mut n.ns.acl_bind, "access-listan")
+            };
+            binds.retain(|b| !(b.iface == iface && b.out == out));
             if acl.is_empty() {
-                return Ok(format!("access-listan {direction} på {iface} borttagen"));
+                return Ok(format!("{what} {direction} på {iface} borttagen"));
             }
-            n.ns.acl_bind.push(crate::acl::AclBind {
+            binds.push(crate::acl::AclBind {
                 iface: iface.to_string(),
                 out,
                 acl: acl.to_string(),
             });
-            Ok(format!("access-listan {acl} {direction} på {iface}"))
+            Ok(format!("{what} {acl} {direction} på {iface}"))
         }
         Edit::SetNatList { device, acl } => {
             let id = find_ns_node(t, device)?;
@@ -4431,6 +4451,46 @@ fn check_cidr(s: &str) -> anyhow::Result<()> {
         return Err(bad());
     }
     Ok(())
+}
+
+/// `set_acl` med `ipv6`: en IPv6-lista.
+fn set_acl6(
+    t: &mut Topology,
+    device: &str,
+    name: &str,
+    entries: Option<&[String]>,
+) -> anyhow::Result<String> {
+    use anyhow::{anyhow, bail};
+    let id = find_ns_node(t, device)?;
+    let name = name.trim();
+    if !crate::acl::name_ok(name) || crate::acl::number_kind(name).is_some() {
+        bail!(
+            "\"{name}\" är inget giltigt namn på en IPv6-access-lista (bokstäver, siffror, _ - ., inte bara siffror)."
+        );
+    }
+    let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+    let at = n.ns.acls6.iter().position(|a| a.name == name);
+    let Some(lines) = entries else {
+        let Some(at) = at else {
+            bail!("Det finns ingen IPv6-access-lista som heter {name}.");
+        };
+        n.ns.acls6.remove(at);
+        return Ok(format!("IPv6-access-listan {name} borttagen"));
+    };
+    let mut list = crate::acl::v6::Acl6 {
+        name: name.to_string(),
+        entries: Vec::new(),
+    };
+    for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+        let entry = crate::acl::v6::parse_entry(line).map_err(|e| anyhow!("{}: {e}", line.trim()))?;
+        list.insert(entry).map_err(anyhow::Error::msg)?;
+    }
+    let rows = list.entries.len();
+    match at {
+        Some(at) => n.ns.acls6[at] = list,
+        None => n.ns.acls6.push(list),
+    }
+    Ok(format!("IPv6-access-listan {name} har {rows} rader"))
 }
 
 /// En nod som har en egen namnrymd (och därmed rutter och tjänster).

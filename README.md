@@ -1068,7 +1068,27 @@ interface eth1
 - `ip nat inside source list X` översätter bara det listan X tillåter.
 - Vägspårningen, paketflödet och feltestet säger vilken lista och rad som stoppade paketet, också på vägen tillbaka. Cisco-importen tar med listorna. Mallen "Access-listor: bara webben släpps fram" visar ett exempel.
 
-Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Begränsningar: bara IPv4 (`ipv6 access-list` finns inte); om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Listorna för IPv6 ligger i tabellen `ip6 natlabb_acl`. Begränsningar: om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+
+### IPv6-access-listor
+
+Som på IOS är de alltid namngivna och läggs på med `ipv6 traffic-filter`. Ett gränssnitt kan ha en IPv4- och en IPv6-lista åt varje håll.
+
+```
+ipv6 access-list TILL-WEBB6
+ permit tcp any host 2001:db8:2::10 eq 80
+ permit icmp any any echo-request
+ deny ipv6 any any log
+interface Gi0/1
+ ipv6 traffic-filter TILL-WEBB6 out
+```
+
+- Före det dolda `deny ipv6 any any` släpps `nd-na` och `nd-ns`, så att grannfrågorna fungerar. En egen `deny ipv6 any any` går före dem, precis som på en router. Annonser och förfrågningar om routrar (RA/RS), MLD och OSPFv3 släpps inte av sig själva.
+- Adresser skrivs `any`, `host X` eller `PREFIX/LÄNGD`. Radnumret kan stå först eller som `sequence N`.
+- Protokollet känns igen även efter utökningshuvuden. Nekade paket får ICMPv6 "administratively prohibited".
+- `show ipv6 access-list` visar träffarna, `clear ipv6 access-list` nollställer dem.
+- Listorna följer med i vägspårningen, paketflödet, feltestet, rapporten, MCP (`set_acl` och `set_access_group` med `ipv6`) och Cisco-importen. Junos `family inet6 filter` importeras inte.
+- Med NAT66 på gränssnittet kastas paket som en `out`-lista nekar utan ICMP-svar.
 
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
@@ -1826,6 +1846,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
 | `show ip interface [<if>]` | >, # | båda | Gränssnitt med access-listor |
 | `clear access-list counters` | # | båda | Nollställ träffräknarna |
+| `show ipv6 access-list [<name>]` | >, # | båda | IPv6-access-listorna med träffar |
+| `clear ipv6 access-list [<name>]` | # | båda | Nollställ IPv6-räknarna |
 | `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
@@ -1886,6 +1908,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip access-list {standard\|extended} <name>` | config | båda | Gå in i en namngiven access-lista |
 | `no ip access-list {standard\|extended} <name>` | config | båda | Ta bort en access-lista |
 | `ip access-list resequence <name> <num> <num>` | config | båda | Numrera om raderna |
+| `ipv6 access-list <name>` | config | router | Gå in i en IPv6-access-lista |
+| `no ipv6 access-list <name>` | config | router | Ta bort en IPv6-access-lista |
+| `sequence <num> {permit\|deny\|remark} <line>` | config-nacl | båda | En rad med radnummer (IPv6) |
+| `no sequence <num>` | config-nacl | båda | Ta bort en rad (IPv6) |
+| `ipv6 traffic-filter <name> {in\|out}` | config-if, config-if (vlan) | båda | Lägg en IPv6-access-lista på gränssnittet |
+| `no ipv6 traffic-filter <name> {in\|out}` | config-if, config-if (vlan) | båda | Ta bort IPv6-access-listan |
 | `permit <line>` | config-nacl | båda | Tillåt det som matchar |
 | `deny <line>` | config-nacl | båda | Neka det som matchar |
 | `remark <line>` | config-nacl | båda | En anmärkning i listan |

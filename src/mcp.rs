@@ -250,17 +250,19 @@ fn edit_schema() -> Value {
                 "device": name, "iface": {"type": "string"},
                 "vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "0 = none"}
             }), &["device", "iface", "vlan"]),
-            op("set_acl", "Create or replace an access list (ACL, stateless like on a router), or remove it (omit entries). One line per rule, the same words as on the command line: \"[seq] permit|deny ...\" or \"[seq] remark text\". Standard: \"permit 10.0.0.0 0.0.0.255\", \"deny host 10.0.0.5\", \"permit any\". Extended: \"permit tcp any host 10.0.2.10 eq 80 443\", \"permit tcp host 10.0.2.10 any established\", \"permit icmp any any echo\", \"deny ip any any log\". There is an implicit deny any at the end. Numbers 1-99 and 1300-1999 are standard, 100-199 and 2000-2699 extended.", json!({
+            op("set_acl", "Create or replace an access list (ACL, stateless like on a router), or remove it (omit entries). One line per rule, the same words as on the command line: \"[seq] permit|deny ...\" or \"[seq] remark text\". Standard: \"permit 10.0.0.0 0.0.0.255\", \"deny host 10.0.0.5\", \"permit any\". Extended: \"permit tcp any host 10.0.2.10 eq 80 443\", \"permit tcp host 10.0.2.10 any established\", \"permit icmp any any echo\", \"deny ip any any log\". There is an implicit deny any at the end. Numbers 1-99 and 1300-1999 are standard, 100-199 and 2000-2699 extended. With ipv6=true it is an IPv6 list (ipv6 access-list, named only): \"permit tcp 2001:db8:1::/64 host 2001:db8:2::10 eq 80\", \"permit icmp any any echo-request\", \"deny ipv6 any any log\"; nd-na and nd-ns are permitted implicitly before the final deny.", json!({
                 "device": name,
                 "name": {"type": "string", "description": "number or name"},
                 "extended": {"type": "boolean", "description": "needed when a named list is new"},
-                "entries": {"type": "array", "items": {"type": "string"}, "description": "replaces all rules; omit to remove the list"}
+                "entries": {"type": "array", "items": {"type": "string"}, "description": "replaces all rules; omit to remove the list"},
+                "ipv6": {"type": "boolean", "description": "an IPv6 list"}
             }), &["device", "name"]),
             op("set_access_group", "Put an access list on a router interface (ip access-group). One list per interface and direction; an empty acl removes it. A missing or empty list filters nothing.", json!({
                 "device": name,
                 "iface": {"type": "string", "description": "e.g. eth0 or eth0.10"},
                 "direction": {"type": "string", "enum": ["in", "out"]},
-                "acl": {"type": "string"}
+                "acl": {"type": "string"},
+                "ipv6": {"type": "boolean", "description": "ipv6 traffic-filter with an IPv6 list"}
             }), &["device", "iface", "direction", "acl"]),
             op("set_nat_list", "ip nat inside source list: only sources the access list permits are translated by NAT (nat_iface). Empty acl = translate everything.", json!({
                 "device": name,

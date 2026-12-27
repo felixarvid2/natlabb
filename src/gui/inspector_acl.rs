@@ -3,6 +3,7 @@
 //! byggda nätet.
 
 use super::*;
+use crate::acl::v6::{self, Acl6};
 use crate::acl::{self, Acl, AclBind, AclEntry, Action};
 use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
@@ -87,10 +88,19 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         n.ns.acls.remove(nr);
     }
     new_list(ui, n, id);
+    if !n.ns.acls.is_empty() || !n.ns.acl_bind.is_empty() {
+        bindings(
+            ui,
+            &n.ns.acls.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+            &mut n.ns.acl_bind,
+            (id, "v4"),
+            ifaces,
+        );
+    }
+    settings6(ui, n, id, ifaces);
     if n.ns.acls.is_empty() && n.ns.acl_bind.is_empty() {
         return;
     }
-    bindings(ui, n, id, ifaces);
     if !n.ns.nat_iface.trim().is_empty() || !n.ns.nat_list.is_empty() {
         ui.add_space(6.0);
         ui.label(tr("NAT översätter det listan tillåter"));
@@ -196,12 +206,82 @@ fn new_list(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
     });
 }
 
-fn bindings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
+/// IPv6-listorna: raderna som text, en ny rad och en ny lista, och var de ligger.
+fn settings6(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("IPv6-listor")).strong());
+    let mut remove = None;
+    for (nr, list) in n.ns.acls6.iter_mut().enumerate() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&list.name).strong());
+            if ui.small_button(tr("Ta bort")).clicked() {
+                remove = Some(nr);
+            }
+        });
+        let mut delete = None;
+        for (i, e) in list.entries.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(e.seq.to_string()).weak().small());
+                ui.label(RichText::new(e.body()).monospace().small());
+                if ui.small_button("x").on_hover_text(tr("Ta bort raden")).clicked() {
+                    delete = Some(i);
+                }
+            });
+        }
+        if let Some(i) = delete {
+            list.entries.remove(i);
+        }
+        let key = egui::Id::unique(("acl6_new_row", id, &list.name));
+        let mut text: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+        row_field(ui, key, &mut text, "permit tcp any any eq 80");
+        ui.data_mut(|d| d.insert_temp(key, text.clone()));
+        let parsed = (!text.trim().is_empty()).then(|| v6::parse_entry(&text));
+        let add = ui.add_enabled(
+            matches!(parsed, Some(Ok(_))),
+            egui::Button::new(tr("Lägg till rad")),
+        );
+        if add.clicked()
+            && let Some(Ok(entry)) = &parsed
+            && list.insert(entry.clone()).is_ok()
+        {
+            clear(ui, key);
+        }
+        if let Some(Err(why)) = &parsed {
+            ui.colored_label(red(ui), trl(why));
+        }
+    }
+    if let Some(nr) = remove {
+        n.ns.acls6.remove(nr);
+    }
+    ui.label(tr("Ny IPv6-lista (namn)"));
+    let key = egui::Id::unique(("acl6_new", id));
+    let name = draft(ui, key, "WEBB6").trim().to_string();
+    let ok = acl::name_ok(&name) && acl::number_kind(&name).is_none() && v6::find(n, &name).is_none();
+    if ui.add_enabled(ok, egui::Button::new(tr("Lägg till"))).clicked() {
+        n.ns.acls6.push(Acl6 {
+            name,
+            entries: Vec::new(),
+        });
+        clear(ui, key);
+    }
+    if !n.ns.acls6.is_empty() || !n.ns.acl6_bind.is_empty() {
+        let names: Vec<String> = n.ns.acls6.iter().map(|a| a.name.clone()).collect();
+        bindings(ui, &names, &mut n.ns.acl6_bind, (id, "v6"), ifaces);
+    }
+}
+
+fn bindings(
+    ui: &mut egui::Ui,
+    names: &[String],
+    binds: &mut Vec<AclBind>,
+    id: (NodeId, &str),
+    ifaces: &[String],
+) {
     ui.add_space(6.0);
     ui.label(RichText::new(tr("På gränssnitten")).strong());
-    let names: Vec<String> = n.ns.acls.iter().map(|a| a.name.clone()).collect();
     let mut remove = None;
-    for (i, b) in n.ns.acl_bind.iter_mut().enumerate() {
+    for (i, b) in binds.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             dev_combo(ui, ("acl_if", id, i), &mut b.iface, ifaces, 70.0);
             egui::ComboBox::from_id_salt(("acl_dir", id, i))
@@ -213,14 +293,14 @@ fn bindings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
                 });
         });
         ui.horizontal(|ui| {
-            dev_combo(ui, ("acl_name", id, i), &mut b.acl, &names, 110.0);
+            dev_combo(ui, ("acl_name", id, i), &mut b.acl, names, 110.0);
             if ui.small_button("x").on_hover_text(tr("Ta bort")).clicked() {
                 remove = Some(i);
             }
         });
     }
     if let Some(i) = remove {
-        n.ns.acl_bind.remove(i);
+        binds.remove(i);
     }
     if ui
         .add_enabled(
@@ -229,7 +309,7 @@ fn bindings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
         )
         .clicked()
     {
-        n.ns.acl_bind.push(AclBind {
+        binds.push(AclBind {
             iface: ifaces[0].clone(),
             out: false,
             acl: names[0].clone(),
@@ -246,7 +326,7 @@ pub(super) fn live_section(
     actions: &mut Vec<InspectorAction>,
 ) {
     let Some(n) = topo.node(id) else { return };
-    if n.ns.acl_bind.is_empty() {
+    if n.ns.acl_bind.is_empty() && n.ns.acl6_bind.is_empty() {
         return;
     }
     let Some(ns) = n.netns() else { return };
@@ -255,6 +335,12 @@ pub(super) fn live_section(
         .show(ui, |ui| {
             if !info.applied {
                 ui.weak(tr("Bygg nätet för att se träffarna."));
+                return;
+            }
+            if !n.ns.acl6_bind.is_empty() {
+                live6(ui, n, id, ns, info, actions);
+            }
+            if n.ns.acl_bind.is_empty() {
                 return;
             }
             let key = format!("acl:{id:?}");
@@ -286,4 +372,37 @@ pub(super) fn live_section(
                 }
             }
         });
+}
+
+fn live6(
+    ui: &mut egui::Ui,
+    n: &Node,
+    id: NodeId,
+    ns: &str,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let key = format!("acl6:{id:?}");
+    actions.push(InspectorAction::Read {
+        key: key.clone(),
+        argv: v6::counters_argv(ns),
+        every_ms: 2_000,
+    });
+    let Some(o) = info.reads.get(&key) else {
+        ui.spinner();
+        return;
+    };
+    if let Some(e) = o.error.as_deref() {
+        ui.colored_label(red(ui), trf(format!("Det gick inte att läsa av: {e}")));
+        return;
+    }
+    for c in &acl::parse_counters(&o.text) {
+        let Some(a) = v6::find(n, &c.acl) else { continue };
+        let what = c
+            .seq
+            .and_then(|s| a.entries.iter().find(|e| e.seq == s))
+            .map_or_else(|| "deny ipv6 any any".to_string(), v6::Entry6::line);
+        ui.label(RichText::new(format!("{}: {what}", c.acl)).monospace().small());
+        ui.weak(trf(format!("{} paket", c.packets)));
+    }
 }

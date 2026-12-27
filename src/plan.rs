@@ -1752,9 +1752,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         let mut script = crate::acl::script(t, n);
         if changed {
-            if script.is_empty() {
-                script = crate::acl::delete_script();
-            }
+            // Båda familjernas tabeller tas bort först, så att en tömd familj inte blir kvar.
+            script = crate::acl::delete_script() + &script;
             let nat = crate::nat::table_script(n);
             if !nat.is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", &nat]));

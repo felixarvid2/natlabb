@@ -133,6 +133,7 @@ catalog![
     "acl",
     "policy",
     "trafik",
+    "ipv6",
     "gre",
     "kubernetes",
     "sr",
