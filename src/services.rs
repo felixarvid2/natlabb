@@ -387,6 +387,10 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::server_config(n);
     }
+    // Insamlaren har ingen konfigurationsfil.
+    if crate::flode::is_collector(s) {
+        return String::new();
+    }
     if crate::monitor::is_agent(s) {
         return crate::monitor::agent_config(n, index);
     }
@@ -473,6 +477,10 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::setup_argv(n, index);
     }
+    // Insamlaren skapar själv sin katalog.
+    if crate::flode::is_collector(s) {
+        return Vec::new();
+    }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::setup_argv(n, index);
     }
@@ -526,6 +534,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::fileserver::installed(e)
     } else if e == ServiceEngine::Freeradius {
         crate::radius::installed()
+    } else if e == ServiceEngine::Flowcollector {
+        true
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -552,6 +562,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::syslog::is_syslog(s) {
         return crate::syslog::start_argv(n, index);
+    }
+    if crate::flode::is_collector(s) {
+        return crate::flode::collector_start_argv(&n.name, index);
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::start_argv(n, index);
@@ -710,6 +723,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return vec![("error.log", p.error)];
     }
+    if crate::flode::is_collector(s) {
+        return vec![("error.log", p.error)];
+    }
     // Den samlade loggen visas i egen ruta med filter på nod.
     if crate::syslog::is_syslog(s) {
         return vec![("error.log", p.error)];
@@ -812,6 +828,13 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Flödesinsamlaren skriver pid-filen i katalogen.
+    if let [_, c, dir] = argv
+        && *c == crate::flode::COLLECTOR_COMMAND
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Loggserverns och loggsändarens startskript skriver pid-filen i katalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::syslog::start_script()
@@ -867,6 +890,14 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
+    // Flödesinsamlaren och exportörerna är Nätlabbs egna.
+    if prog == crate::rstpd::exe() {
+        return match a.get(5).copied() {
+            Some(crate::flode::COLLECTOR_COMMAND) => Some(format!("startar flödesinsamlaren på {ns}")),
+            Some(crate::flode::EXPORT_COMMAND) => Some(format!("startar flödesexporten på {ns}")),
+            _ => None,
+        };
+    }
     // Databasservern startar med ett fast skript (den får inte köras som root).
     if let ["sh", "-c", script, name, ..] = &a[4..]
         && *script == crate::postgres::start_script()

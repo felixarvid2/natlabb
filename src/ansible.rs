@@ -804,6 +804,9 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if n.flow_export.take().is_some() {
+            skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
+        }
         if n.switch.multicast.take().is_some() {
             skipped.push(format!(
                 "{}: IGMP snooping (inställningarna följde inte med)",

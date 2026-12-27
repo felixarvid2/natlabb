@@ -259,6 +259,12 @@ pub fn all() -> Vec<Template> {
             build: trafik,
         },
         Template {
+            id: "flode",
+            title: "Flödesanalys med NetFlow",
+            description: "Kontoret och huvudkontoret: routern skickar NetFlow till en insamlare, och fönstret Flöden visar vem som pratar med vem.",
+            build: flode,
+        },
+        Template {
             id: "tradlost",
             title: "Trådlöst nät",
             description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
@@ -461,6 +467,37 @@ fn qos_telefoni() -> Topology {
             },
         ],
     });
+    t
+}
+
+/// Kontoret från [`trafik`] med en insamlare vid huvudkontoret, dit filialens
+/// router skickar NetFlow.
+fn flode() -> Topology {
+    let mut t = trafik();
+    t.name = "Flödesanalys med NetFlow".into();
+    t.notes = "Routern r-filial skickar NetFlow till flödesinsamlaren på insamlare. Bygg nätet, öppna \
+               Trafik och starta, och öppna sedan Flöden: där syns vem som pratar med vem, per enhet, \
+               port och DSCP."
+        .into();
+    let find = |t: &Topology, name: &str| t.nodes.iter().find(|n| n.name == name).map(|n| n.id);
+    let (Some(sw), Some(r)) = (find(&t, "sw-huvud"), find(&t, "r-filial")) else {
+        return t;
+    };
+    let c = node(&mut t, NodeKind::Pc, "insamlare", [760.0, 220.0]);
+    let l = t.add_link(c, sw);
+    set(&mut t, l, c, "eth0", Some("10.1.0.30/24"));
+    set(&mut t, l, sw, "v-insamlare", None);
+    if let Some(n) = t.node_mut(c) {
+        n.ns.gateway = "10.1.0.1".into();
+        n.ns.services = vec![Service {
+            kind: ServiceKind::FlowCollector,
+            engine: ServiceEngine::Flowcollector,
+            ..Service::default()
+        }];
+    }
+    if let Some(n) = t.node_mut(r) {
+        n.flow_export = Some(crate::model::FlowExport::new(c));
+    }
     t
 }
 
@@ -2918,6 +2955,7 @@ mod tests {
                 "bgp",
                 "qos",
                 "trafik",
+                "flode",
                 "tradlost",
                 "pppoe",
                 "qinq",

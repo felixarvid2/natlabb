@@ -1373,9 +1373,15 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 "Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
 Ny text översätts till engelska i samma ändring (`lang/en/`).
 
-- [ ] (claimed: claude) NetFlow och sFlow med grafer över tid.
+- [x] NetFlow och sFlow med grafer över tid.
   Routrar skickar NetFlow v9/IPFIX och switchar sFlow till en insamlare i labbet. Fönstret visar vem som pratar med vem, topplistor
   per enhet, port och DSCP, och tidslinjer. `show flow`-kommandon, mall och riktigt test.
+  Klart: routrar, datorer och Linuxbryggor exporterar NetFlow v9 eller IPFIX med en egen exportör i Rust (softflowd 1.1.0 i
+  Ubuntu 24.04 behandlade inga paket vid låg trafik), Open vSwitch skickar sFlow som förs in i insamlarens namnrymd. Tjänsten
+  Flödesinsamlare, fönstret Flöden, `natlabb flode`, `ip flow-export`/`show ip cache flow`, MCP (`natlabb_flows`, `flow_export`),
+  kontroller och mallen `flode`. Begränsningar: bara inkommande trafik; switch och insamlare på samma dator; exporten är inte
+  inloggad; en insamlare per enhet och den första läses; VM, containrar och Kubernetes exporterar inte. `tests/real_flode.rs`
+  är kört och godkänt i VM med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) IP-telefoni.
   En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
   och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.

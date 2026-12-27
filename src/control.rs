@@ -560,6 +560,10 @@ pub enum Edit {
         syslog_server: Option<String>,
         /// Bara för en nod med namnrymd: skicka loggarna med TCP i stället för UDP.
         syslog_tcp: Option<bool>,
+        /// Flödesexport från en router, dator eller switch till en
+        /// flödesinsamlare. Tom `collector` stänger av.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow_export: Option<FlowSettings>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -634,6 +638,103 @@ pub enum Edit {
     Clear,
 }
 
+/// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
+/// eller får standardvärdet när exporten läggs till.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowSettings {
+    /// Insamlarens namn eller adress. Tom = ingen export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<crate::model::FlowVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_secs: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_secs: Option<u16>,
+    /// Ersätter listan; tom = alla med kabel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interfaces: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrf: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<u16>,
+}
+
+/// Lägger `s` på nodens export.
+fn flow_settings(
+    t: &Topology,
+    id: NodeId,
+    s: &FlowSettings,
+) -> anyhow::Result<Option<crate::model::FlowExport>> {
+    use anyhow::{Context, bail};
+    let n = t.node(id).context("enheten finns inte")?;
+    if !crate::flode::can_export(n) {
+        bail!("{} kan inte exportera flöden.", n.name);
+    }
+    let mut f = n.flow_export.clone();
+    if let Some(c) = &s.collector {
+        let c = c.trim();
+        if c.is_empty() {
+            return Ok(None);
+        }
+        // En adress pekar ut noden som har den.
+        let (node, address) = match c.parse::<std::net::IpAddr>() {
+            Ok(ip) => {
+                let owner = t
+                    .nodes
+                    .iter()
+                    .find(|n| crate::flode::addresses(t, n.id).iter().any(|a| a.0 == ip))
+                    .with_context(|| format!("Ingen enhet har adressen {ip}."))?;
+                (owner.id, ip.to_string())
+            }
+            Err(_) => (find_node(t, c)?, String::new()),
+        };
+        let mut new = f.unwrap_or_else(|| crate::model::FlowExport::new(node));
+        new.collector = node;
+        new.address = address;
+        f = Some(new);
+    }
+    let Some(f) = &mut f else {
+        bail!("Ange insamlaren (collector) först.");
+    };
+    let secs = |v: u16| {
+        if !(1..=crate::flode::SECS_MAX).contains(&v) {
+            bail!("Tiderna ska vara 1-600 sekunder.");
+        }
+        Ok(v)
+    };
+    if let Some(v) = s.version {
+        f.version = v;
+    }
+    if let Some(v) = s.active_secs {
+        f.active_secs = secs(v)?;
+    }
+    if let Some(v) = s.inactive_secs {
+        f.inactive_secs = secs(v)?;
+    }
+    if let Some(v) = &s.interfaces {
+        if let Some(bad) = v.iter().find(|i| !crate::dot1x::iface_ok(i.trim())) {
+            bail!("Ogiltigt gränssnitt: {bad}");
+        }
+        f.interfaces = v.iter().map(|i| i.trim().to_string()).collect();
+    }
+    if let Some(v) = &s.vrf {
+        let v = v.trim();
+        if !v.is_empty() && !crate::dot1x::iface_ok(v) {
+            bail!("Ogiltigt VRF-namn: {v}");
+        }
+        f.vrf = v.to_string();
+    }
+    if let Some(v) = s.sampling {
+        if !(1..=crate::flode::SAMPLING_MAX).contains(&v) {
+            bail!("Provtakten ska vara 1-1000.");
+        }
+        f.sampling = v;
+    }
+    Ok(Some(f.clone()))
+}
+
 /// En VM i Azure, som den anges i `Edit::SetDevice`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct AzureVm {
@@ -703,6 +804,13 @@ pub enum Request {
     TrafficStop,
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
+    /// Flöden ur insamlaren i det byggda nätet (`data` = `flode::view::Summary`).
+    Flows {
+        #[serde(default)]
+        node: Option<String>,
+        #[serde(default)]
+        minutes: Option<u32>,
+    },
     /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
     Multicast {
         from: String,
@@ -1990,10 +2098,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ntp_servers,
             syslog_server,
             syslog_tcp,
+            flow_export,
             service_community,
             service_targets,
         } => {
             let id = find_node(t, name)?;
+            let flow = flow_export
+                .as_ref()
+                .map(|s| flow_settings(t, id, s))
+                .transpose()?;
             let ipsec_fields = ipsec_psk.is_some()
                 || ipsec_proposal.is_some()
                 || ipsec_auth.is_some()
@@ -3731,6 +3844,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(a) = syslog_server {
                 n.ns.syslog_server = a.trim().to_string();
                 parts.push("loggserver".into());
+            }
+            if let Some(f) = flow {
+                parts.push(if f.is_some() {
+                    "flödesexport".into()
+                } else {
+                    "flödesexporten borttagen".into()
+                });
+                n.flow_export = f;
             }
             if let Some(tcp) = syslog_tcp {
                 n.ns.syslog_tcp = *tcp;

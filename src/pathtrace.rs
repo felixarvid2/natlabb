@@ -598,6 +598,7 @@ fn set_device(
         evpn: None,
         bfd: None,
         mpls: None,
+        flow_export: None,
         lldp: None,
         pim: None,
         multicast: None,

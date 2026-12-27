@@ -8,6 +8,7 @@ mod bottom;
 mod canvas;
 mod design;
 mod faulttest_win;
+mod flode_win;
 mod graphs;
 mod inspector;
 mod inspector_switch;

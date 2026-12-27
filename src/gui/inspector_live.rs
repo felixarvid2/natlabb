@@ -1343,6 +1343,7 @@ pub(super) fn services_section(
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
+                ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1593,6 +1594,18 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Syslog,
                     engine: ServiceEngine::Rsyslog,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button(tr("Flödesinsamlare"))
+                .on_hover_text(tr("Tar emot NetFlow, IPFIX och sFlow"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::FlowCollector,
+                    engine: ServiceEngine::Flowcollector,
                     ..Service::default()
                 });
             }

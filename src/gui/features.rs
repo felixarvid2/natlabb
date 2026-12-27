@@ -1186,7 +1186,8 @@ impl App {
             | Request::MacTable { .. }
             | Request::Neighbors { .. }
             | Request::Trace { .. }
-            | Request::Troubleshoot { .. } => self.ai_read(p),
+            | Request::Troubleshoot { .. }
+            | Request::Flows { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);

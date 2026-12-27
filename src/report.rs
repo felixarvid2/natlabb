@@ -1214,6 +1214,35 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Loggserver"), tr("Protokoll")], &logs);
+    let flows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let f = n.flow_export.as_ref()?;
+            let collector = t.node(f.collector).map(|c| c.name.clone()).unwrap_or_default();
+            let protocol = if n.kind == crate::model::NodeKind::OvsSwitch {
+                "sFlow"
+            } else {
+                f.version.label()
+            };
+            Some(vec![
+                n.name.clone(),
+                collector,
+                protocol.to_string(),
+                crate::flode::interfaces(t, n, f).join(", "),
+            ])
+        })
+        .collect();
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Flödesinsamlare"),
+            tr("Protokoll"),
+            tr("Gränssnitt"),
+        ],
+        &flows,
+    );
     table(
         &mut b,
         &[
