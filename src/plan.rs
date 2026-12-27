@@ -2112,7 +2112,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             // Telefonväxeln behöver ritningen: telefonernas nummer.
             if n.ns.services[i].kind == crate::model::ServiceKind::Pbx {
-                if voip::pbx::installed() {
+                if can_run(voip::pbx::installed()) {
                     c.push(cmd_v(voip::pbx::setup_argv(t, n, i)));
                     c.push(in_ns_v(n.netns(), voip::pbx::start_argv(n, i)));
                 }
@@ -2128,7 +2128,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             // Åtkomstgatewayen behöver ritningen: användarna och backenderna.
             if zerotrust::is_gateway(&n.ns.services[i]) {
-                if services::installed(n.ns.services[i].engine) {
+                if can_run(services::installed(n.ns.services[i].engine)) {
                     c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
                     c.push(in_ns_v(n.netns(), zerotrust::start_argv(n, i)));
                 }
@@ -2175,7 +2175,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if let Some(bridge) = voip::phone::bridge_argv(t, n) {
             c.push(in_ns_v(n.netns(), bridge));
         }
-        if voip::phone::installed() && voip::phone::ready(t, n) {
+        if can_run(voip::phone::installed()) && voip::phone::ready(t, n) {
             c.push(cmd_v(voip::phone::setup_argv(t, n)));
             c.push(cmd_v(voip::phone::sound_argv(n)));
             c.push(in_ns_v(n.netns(), voip::phone::start_argv(n)));
@@ -2195,7 +2195,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // En ändrad policy läses om utan att gatewayen startas om.
     let mut c = Vec::new();
     for (n, i) in zerotrust::gateways(t) {
-        if sel.zt_policy.contains(&n.id) && services::installed(n.ns.services[i].engine) {
+        if sel.zt_policy.contains(&n.id) && can_run(services::installed(n.ns.services[i].engine)) {
             c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
             c.push(cmd_v(zerotrust::reload_argv(n, i)));
         }
@@ -4609,6 +4609,12 @@ pub fn to_shell_script(plan: &Plan, sudo: bool) -> String {
 /// Ett kommando som en rad att visa eller kopiera, med citattecken där det behövs.
 pub fn cmd_line(argv: &[String]) -> String {
     cmd_line_raw(&masked(argv))
+}
+
+/// Ska ett program som kanske saknas ändå vara med i planen? I enhetstesterna
+/// alltid, så att de ger samma svar vad datorn än har installerat.
+pub(crate) fn can_run(installed: bool) -> bool {
+    installed || cfg!(test)
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
