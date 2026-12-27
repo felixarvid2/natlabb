@@ -154,6 +154,10 @@ struct State {
     isis_system: String,
     isis_levels_off: BTreeSet<u8>,
     host_inbound: bool,
+    /// `default-policy permit-all`: det ingen regel matchar släpps igenom.
+    default_permit: bool,
+    /// Policyrader som inte går att uttrycka: då tas brandväggen inte med alls.
+    odd_policy: Vec<(usize, String)>,
 }
 
 fn ip4(s: &str) -> Option<Ipv4Addr> {
@@ -1051,7 +1055,9 @@ fn security(d: &mut Device, st: &mut State, s: &Stmt, rest: &[&str]) {
                 }
             }
         }
-        ["policies", ..] => d.note(no, &text, NOT),
+        ["policies", "default-policy", "deny-all"] => {}
+        ["policies", "default-policy", "permit-all"] => st.default_permit = true,
+        ["policies", ..] => st.odd_policy.push((no, format!("\"{text}\" stöds inte"))),
         ["nat", "source", "pool", ..] => d.note(no, &text, "adresspooler för käll-NAT stöds inte"),
         ["nat", "destination", "pool", p, r @ ..] => {
             let pool = st.nat_pools.entry(p.to_string()).or_default();
@@ -1170,7 +1176,7 @@ fn filter_acl(name: &str, terms: &[Term]) -> Result<(Acl, bool), (usize, String)
         let mut sports = Vec::new();
         let mut dports = Vec::new();
         let mut established = false;
-        let mut icmp = None;
+        let mut icmps = Vec::new();
         for (f, no) in &t.from {
             let w: Vec<&str> = f.iter().map(String::as_str).collect();
             match w.as_slice() {
@@ -1203,7 +1209,7 @@ fn filter_acl(name: &str, terms: &[Term]) -> Result<(Acl, bool), (usize, String)
                         "time-exceeded" => 11,
                         _ => k.parse().map_err(|_| fail(*no, "okänd ICMP-typ".into()))?,
                     };
-                    icmp = Some(Icmp { kind, code: None });
+                    icmps.push(Icmp { kind, code: None });
                 }
                 _ => {
                     return Err(fail(
@@ -1241,7 +1247,7 @@ fn filter_acl(name: &str, terms: &[Term]) -> Result<(Acl, bool), (usize, String)
         {
             return Err(fail(t.no, "portar utan protocol tcp eller udp".into()));
         }
-        if (established && protos != [6]) || (icmp.is_some() && protos != [1]) {
+        if (established && protos != [6]) || (!icmps.is_empty() && protos != [1]) {
             return Err(fail(t.no, "kräver protocol tcp eller icmp".into()));
         }
         let sports = ports_of(&sports).ok_or_else(|| fail(t.no, "okänd port".into()))?;
@@ -1257,14 +1263,19 @@ fn filter_acl(name: &str, terms: &[Term]) -> Result<(Acl, bool), (usize, String)
         let (src, dst) = (one(src), one(dst));
         let protos = if protos.is_empty() { vec![0] } else { protos };
         let (sports, dports) = (ones(sports), ones(dports));
-        if src.len() * dst.len() * protos.len() * sports.len() * dports.len() > MAX_CROSS {
+        let icmps: Vec<Option<Icmp>> = if icmps.is_empty() {
+            vec![None]
+        } else {
+            icmps.into_iter().map(Some).collect()
+        };
+        if src.len() * dst.len() * protos.len() * sports.len() * dports.len() * icmps.len() > MAX_CROSS {
             return Err(fail(t.no, "för många kombinationer".into()));
         }
         for s in &src {
             for d in &dst {
                 for p in &protos {
                     for sp in &sports {
-                        for dp in &dports {
+                        for (dp, icmp) in dports.iter().flat_map(|d| icmps.iter().map(move |i| (d, *i))) {
                             entries.push(AclEntry {
                                 seq: (entries.len() as u32 + 1) * 10,
                                 action,
@@ -1658,10 +1669,13 @@ fn bgp(d: &mut Device, st: &State) {
 /// Säkerhetszonerna och policyerna blir brandväggens zoner och regler, men
 /// bara om allt går att uttrycka.
 fn zones(d: &mut Device, st: &mut State) {
+    let mut problems = std::mem::take(&mut st.odd_policy);
     if st.zones.is_empty() {
+        for (no, why) in problems {
+            d.note(no, "set security", why);
+        }
         return;
     }
-    let mut problems = Vec::new();
     let mut zones: Vec<(String, Vec<String>)> = Vec::new();
     for (name, ifaces) in &st.zones {
         let mut ports = Vec::new();
@@ -1762,7 +1776,11 @@ fn zones(d: &mut Device, st: &mut State) {
             Set::Zone {
                 name,
                 ports,
-                policy: FirewallAction::Deny,
+                policy: if st.default_permit {
+                    FirewallAction::Allow
+                } else {
+                    FirewallAction::Deny
+                },
             },
         );
     }

@@ -430,3 +430,46 @@ fn stora_indata_halls_inom_granserna() {
         format!("set system host-name a\n{groups}{many}set apply-groups g\n"),
     )]);
 }
+
+fn junos_text(text: &str) -> Import {
+    super::import_as(&[("R9".into(), text.into())], Some(Vendor::Junos)).unwrap()
+}
+
+#[test]
+fn junos_filter_med_flera_icmp_typer() {
+    let i = junos_text(
+        "set system host-name r9\n\
+         set interfaces ge-0/0/0 unit 0 family inet address 10.0.0.1/24\n\
+         set interfaces ge-0/0/0 unit 0 family inet filter input F\n\
+         set firewall family inet filter F term a from protocol icmp\n\
+         set firewall family inet filter F term a from icmp-type [ echo-request echo-reply ]\n\
+         set firewall family inet filter F term a then accept\n",
+    );
+    let a = &node(&i.topo, "r9").ns.acls[0];
+    let kinds: Vec<u8> = a.entries.iter().map(|e| e.icmp.unwrap().kind).collect();
+    assert_eq!(kinds, [8, 0]);
+}
+
+#[test]
+fn junos_forvald_policy() {
+    let base = "set system host-name r9\n\
+         set interfaces ge-0/0/0 unit 0 family inet address 10.0.0.1/24\n\
+         set interfaces ge-0/0/1 unit 0 family inet address 10.0.1.1/24\n\
+         set security zones security-zone a interfaces ge-0/0/0.0\n\
+         set security zones security-zone b interfaces ge-0/0/1.0\n";
+    let zones = |extra: &str| {
+        let i = junos_text(&format!("{base}{extra}\n"));
+        let z = &node(&i.topo, "r9").ns.firewall_zones;
+        (z.iter().map(|z| z.policy).collect::<Vec<_>>(), text(&i))
+    };
+    use crate::model::FirewallAction::{Allow, Deny};
+    assert_eq!(zones("").0, [Deny, Deny]);
+    assert_eq!(
+        zones("set security policies default-policy permit-all").0,
+        [Allow, Allow]
+    );
+    // En global policy går inte att uttrycka: hellre ingen brandvägg än fel.
+    let (z, report) = zones("set security policies global policy g match application any");
+    assert!(z.is_empty());
+    assert!(report.contains("importerades inte alls"), "{report}");
+}
