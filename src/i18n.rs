@@ -122,6 +122,7 @@ macro_rules! catalog {
 catalog![
     "fonster",
     "klassrum",
+    "telefoni",
     "larande",
     "natet",
     "tjanster",

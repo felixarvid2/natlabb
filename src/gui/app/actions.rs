@@ -153,6 +153,30 @@ impl App {
         });
     }
 
+    /// "Spara ljudet...": inspelningen `source` kopieras dit användaren väljer.
+    pub(super) fn open_audio_dialog(&mut self, source: String) {
+        let dir = self.script_dir();
+        let path = dir.join("samtal.wav").display().to_string();
+        self.voip.save_source = Some(source);
+        self.file_dialog = Some(FileDialog {
+            purpose: Purpose::Audio,
+            path,
+            files: list_files(&dir, "wav"),
+            dir,
+            then: None,
+        });
+    }
+
+    pub(super) fn save_audio(&mut self, to: PathBuf) {
+        let Some(from) = self.voip.save_source.take() else {
+            return;
+        };
+        match std::fs::copy(&from, &to) {
+            Ok(_) => self.toast(trf(format!("Sparade ljudet i {}.", to.display()))),
+            Err(e) => self.message(tr("Kunde inte spara ljudet"), format!("{}\n\n{e}", to.display())),
+        }
+    }
+
     pub(super) fn export_scripts(&mut self, dir: PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let opts = self.plan_opts();

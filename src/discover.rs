@@ -517,6 +517,7 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         bridged,
         vlan,
         native_vlan: None,
+        voice_vlan: None,
         up: i.up,
         vlans: Vec::new(),
         dhcp: false,

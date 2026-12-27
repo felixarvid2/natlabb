@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 63] = [
+static TOOLS: [Tool; 65] = [
     tool(
         "ip",
         "iproute2",
@@ -306,6 +306,13 @@ static TOOLS: [Tool; 63] = [
         "kör RADIUS-server-tjänsten (FreeRADIUS) i labben",
         false,
     ),
+    tool(
+        "asterisk",
+        "asterisk asterisk-core-sounds-en-gsm",
+        "kör telefonväxeln i labben",
+        false,
+    ),
+    tool("baresip", "baresip", "kör IP-telefonerna i labben", false),
     tool(
         "openssl",
         "openssl",

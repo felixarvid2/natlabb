@@ -48,6 +48,7 @@ use crate::snoop;
 use crate::span;
 use crate::stp;
 use crate::syslog;
+use crate::voip;
 use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
@@ -401,6 +402,9 @@ fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
 
 /// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
+    if n.ns.phone.is_some() && n.netns().is_some() {
+        return true;
+    }
     n.creates_netns()
         && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty() || !n.ns.syslog_server.is_empty())
 }
@@ -501,6 +505,20 @@ fn vlan_arg(v: &VlanMode) -> Option<String> {
         }
         VlanMode::Trunk(_) => None,
     }
+}
+
+/// En port med röst-VLAN i Open vSwitch (ur `voip::effective`): portens VLAN
+/// otaggat och röst-VLAN:et taggat.
+fn voice_args(cfg: &Iface) -> Option<[String; 3]> {
+    let voice = cfg.voice_vlan?;
+    let data = cfg.native_vlan?;
+    matches!(cfg.vlan, VlanMode::Trunk(_)).then(|| {
+        [
+            format!("tag={data}"),
+            format!("trunks={voice}"),
+            "vlan_mode=native-untagged".to_string(),
+        ]
+    })
 }
 
 /// Kommandona som ger porten `port` dess VLAN i en Linuxbrygga med
@@ -691,6 +709,8 @@ pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
     if t.here.is_none() && crate::machines::used(t) {
         return crate::machines::build_plan(t, opts);
     }
+    // Röst-VLAN och telefonernas VLAN-gränssnitt, se `voip::effective`.
+    let t = &*voip::effective(t);
     let mut p = build_sel(t, opts, &Sel::all());
     wifi_preflight(&mut p.steps);
     crate::annotate::annotate(&mut p, &[t], opts.mark.as_deref());
@@ -1224,7 +1244,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     ];
                     match k.cfg.vlan {
                         VlanMode::Access(v) if qinq::applies(n) => a.extend(qinq::ovs_port_args(v)),
-                        _ => a.extend(vlan_arg(&k.cfg.vlan)),
+                        _ => match voice_args(k.cfg) {
+                            Some(voice) => a.extend(voice),
+                            None => a.extend(vlan_arg(&k.cfg.vlan)),
+                        },
                     }
                     c.push(cmd_v(a));
                 }
@@ -2052,6 +2075,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Telefonväxeln behöver ritningen: telefonernas nummer.
+            if n.ns.services[i].kind == crate::model::ServiceKind::Pbx {
+                if voip::pbx::installed() {
+                    c.push(cmd_v(voip::pbx::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), voip::pbx::start_argv(n, i)));
+                }
+                continue;
+            }
             // Filservern hoppas över när programmet saknas (validate varnar).
             if fileserver::is_files(&n.ns.services[i]) {
                 if fileserver::installed(n.ns.services[i].engine) {
@@ -2092,6 +2123,22 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             .flat_map(|(_, setup, start)| [setup, start]),
     );
     steps.extend(step("Tjänster", c));
+
+    // IP-telefonerna efter växeln, så att registreringen går igenom direkt.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| {
+        n.ns.phone.is_some() && n.netns().is_some() && (sel.node(n.id) || sel.svc.contains(&n.id))
+    }) {
+        if let Some(bridge) = voip::phone::bridge_argv(t, n) {
+            c.push(in_ns_v(n.netns(), bridge));
+        }
+        if voip::phone::installed() && voip::phone::ready(t, n) {
+            c.push(cmd_v(voip::phone::setup_argv(t, n)));
+            c.push(cmd_v(voip::phone::sound_argv(n)));
+            c.push(in_ns_v(n.netns(), voip::phone::start_argv(n)));
+        }
+    }
+    steps.extend(step("IP-telefoner", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
@@ -2882,6 +2929,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     if new.here.is_none() && (crate::machines::used(old) || crate::machines::used(new)) {
         return crate::machines::diff_plan(old, new, opts);
     }
+    let (old, new) = (&*voip::effective(old), &*voip::effective(new));
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
@@ -2914,6 +2962,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 }
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
+                o2.ns.phone = n.ns.phone.clone();
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
@@ -2976,6 +3025,28 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     for n in &new.nodes {
         if old.node(n.id).is_none() {
             dn.insert(n.id);
+        }
+    }
+    // Växelns filer byggs av telefonerna och telefonens av växeln: ändras de
+    // startas tjänsten om.
+    for n in &new.nodes {
+        let Some(o) = old.node(n.id) else { continue };
+        let files = |t: &Topology, n: &Node| {
+            let mut v: Vec<String> = Vec::new();
+            for (i, s) in n.ns.services.iter().enumerate() {
+                if s.kind == crate::model::ServiceKind::Pbx {
+                    v.extend(voip::pbx::setup_argv(t, n, i));
+                }
+            }
+            if n.ns.phone.is_some() {
+                v.extend(voip::phone::setup_argv(t, n));
+                v.extend(voip::phone::sound_argv(n));
+                v.extend(voip::phone::bridge_argv(t, n).unwrap_or_default());
+            }
+            v
+        };
+        if files(old, o) != files(new, n) {
+            svc_changed.insert(n.id);
         }
     }
     let (apps_changed, forget) = k8s_diff(old, new, &mut dn);
@@ -3575,6 +3646,7 @@ pub fn teardown_plan(t: &Topology) -> Plan {
     if t.here.is_none() && crate::machines::used(t) {
         return crate::machines::teardown_plan(t);
     }
+    let t = &*voip::effective(t);
     let mut p = teardown_sel(t, &Sel::all());
     crate::annotate::annotate(&mut p, &[t], None);
     p
@@ -3803,6 +3875,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             } else {
                 c.push(ign(cmd_v(stop)));
             }
+        }
+        if n.ns.phone.is_some() {
+            c.push(ign(cmd_v(voip::phone::stop_argv(&n.name))));
         }
         if ntp::has_client(n) {
             c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
@@ -4315,7 +4390,9 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 15] = [
+const SECRET_SCRIPTS: [&str; 17] = [
+    crate::voip::pbx::SETUP_NAME,
+    crate::voip::phone::SETUP_NAME,
     crate::vpn::OPENVPN_SETUP_NAME,
     crate::sdwan::WG_SETUP_NAME,
     crate::pppoe::SETUP_NAME,
@@ -4371,6 +4448,8 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::pppoe::SETUP_NAME,
             crate::wifi::SETUP_NAME,
             crate::sdwan::WG_SETUP_NAME,
+            crate::voip::pbx::SETUP_NAME,
+            crate::voip::phone::SETUP_NAME,
         ]
         .contains(&a.as_str())
     }) {

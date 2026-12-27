@@ -290,6 +290,8 @@ pub static COMMANDS: &[Cmd] = &[
     set(IF, Switch, "no switchport mode", "Portens vanliga VLAN-läge", config::no_switchport_mode),
     set(IF, Switch, "switchport access vlan <num>", "Portens VLAN", config::access_vlan),
     set(IF, Switch, "no switchport access vlan", "Tillbaka till VLAN 1", config::no_access_vlan),
+    set(IF, Switch, "switchport voice vlan <num>", "Röst-VLAN för en IP-telefon", config::voice_vlan),
+    set(IF, Switch, "no switchport voice vlan", "Inget röst-VLAN", config::no_voice_vlan),
     set(IF, Switch, "switchport trunk allowed vlan <vlans>", "VLAN som får gå i trunken", config::trunk_allowed),
     set(IF, Switch, "switchport trunk allowed vlan {add|remove} <vlans>", "Lägg till eller ta bort VLAN i trunken", config::trunk_change),
     set(IF, Switch, "switchport trunk native vlan <num>", "Otaggat VLAN i trunken", config::native_vlan),

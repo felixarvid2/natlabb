@@ -198,6 +198,10 @@ pub enum Appliance {
     Filserver,
     /// En dator med en RADIUS-server (FreeRADIUS).
     Radiusserver,
+    /// En dator med en telefonväxel (Asterisk).
+    Telefonvaxel,
+    /// En IP-telefon (en namnrymd med SIP-klienten baresip).
+    Iptelefon,
     /// En router med vidarebefordran, källNAT och standardbrandvägg.
     Linuxrouter,
     /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
@@ -216,7 +220,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 16] = [
+    pub const ALL: [Appliance; 18] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -226,6 +230,8 @@ impl Appliance {
         Appliance::Katalogserver,
         Appliance::Filserver,
         Appliance::Radiusserver,
+        Appliance::Telefonvaxel,
+        Appliance::Iptelefon,
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
         Appliance::Vpn,
@@ -248,6 +254,8 @@ impl Appliance {
             Appliance::Katalogserver => "Katalogserver",
             Appliance::Filserver => "Filserver",
             Appliance::Radiusserver => "RADIUS-server",
+            Appliance::Telefonvaxel => "Telefonväxel",
+            Appliance::Iptelefon => "IP-telefon",
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
@@ -307,6 +315,16 @@ impl Appliance {
                 "En dator med en RADIUS-server (FreeRADIUS) för 802.1X på switchportar. Ange användare \
                  och delad hemlighet i panelen, och slå på 802.1X på switchen",
             ),
+            Appliance::Telefonvaxel => (
+                "dator med telefonväxel",
+                "En dator med en telefonväxel (Asterisk) som IP-telefonerna registrerar sig hos och \
+                 ringer genom. Ge den en fast adress",
+            ),
+            Appliance::Iptelefon => (
+                "IP-telefon",
+                "En IP-telefon (SIP-klienten baresip). Ange nummer och lösenord i panelen och koppla \
+                 den till en switch; en dator kan kopplas in bakom telefonen",
+            ),
             Appliance::Linuxrouter => (
                 "router med NAT och brandvägg",
                 "En router med vidarebefordran, källNAT (masquerade) ut genom WAN-gränssnittet och en \
@@ -361,7 +379,9 @@ impl Appliance {
             | Appliance::Epostserver
             | Appliance::Katalogserver
             | Appliance::Filserver
-            | Appliance::Radiusserver => NodeKind::Pc,
+            | Appliance::Radiusserver
+            | Appliance::Telefonvaxel
+            | Appliance::Iptelefon => NodeKind::Pc,
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
@@ -379,6 +399,12 @@ impl Appliance {
         match self {
             Appliance::None => {}
             Appliance::Accesspunkt => n.ns.ap = Some(crate::wifi::ApConfig::default()),
+            Appliance::Iptelefon => n.ns.phone = Some(crate::voip::PhoneConfig::default()),
+            Appliance::Telefonvaxel => n.ns.services.push(Service {
+                kind: ServiceKind::Pbx,
+                engine: ServiceEngine::Asterisk,
+                ..Service::default()
+            }),
             Appliance::Kubernetes => {
                 n.container.image = crate::k8s::VERSIONS[0].k3s.into();
                 n.container.k8s = Some(crate::k8s::K8sNode::default());
@@ -567,10 +593,12 @@ pub enum ServiceKind {
     Radius,
     /// En flödesinsamlare för NetFlow, IPFIX och sFlow (se `crate::flode`).
     FlowCollector,
+    /// En telefonväxel (Asterisk) för IP-telefonerna.
+    Pbx,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 16] = [
+    pub const ALL: [ServiceKind; 17] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -587,6 +615,7 @@ impl ServiceKind {
         ServiceKind::Fileserver,
         ServiceKind::Radius,
         ServiceKind::FlowCollector,
+        ServiceKind::Pbx,
     ];
 
     pub fn label(self) -> &'static str {
@@ -607,6 +636,7 @@ impl ServiceKind {
             ServiceKind::Fileserver => "filservern",
             ServiceKind::Radius => "RADIUS-servern",
             ServiceKind::FlowCollector => "flödesinsamlaren",
+            ServiceKind::Pbx => "telefonväxeln",
         }
     }
 
@@ -631,6 +661,7 @@ impl ServiceKind {
             ServiceKind::Fileserver => 445,
             ServiceKind::Radius => 1812,
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
+            ServiceKind::Pbx => 5060,
         }
     }
 }
@@ -765,10 +796,12 @@ pub enum ServiceEngine {
     Freeradius,
     /// Nätlabbs egen flödesinsamlare.
     Flowcollector,
+    /// Telefonväxeln Asterisk (`chan_pjsip`).
+    Asterisk,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 23] = [
+    pub const ALL: [ServiceEngine; 24] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -792,6 +825,7 @@ impl ServiceEngine {
         ServiceEngine::Ganesha,
         ServiceEngine::Freeradius,
         ServiceEngine::Flowcollector,
+        ServiceEngine::Asterisk,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -821,6 +855,7 @@ impl ServiceEngine {
             ServiceEngine::Ganesha => "ganesha.nfsd",
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Asterisk => "asterisk",
         }
     }
 
@@ -850,6 +885,7 @@ impl ServiceEngine {
             ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Asterisk => "asterisk",
         }
     }
 
@@ -878,6 +914,7 @@ impl ServiceEngine {
             ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
             ServiceEngine::Freeradius => "FreeRADIUS",
             ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Asterisk => "Asterisk",
         }
     }
 
@@ -912,6 +949,7 @@ impl ServiceEngine {
             ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
             ServiceEngine::Freeradius => ServiceKind::Radius,
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
+            ServiceEngine::Asterisk => ServiceKind::Pbx,
         }
     }
 
@@ -938,6 +976,7 @@ impl ServiceEngine {
             ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
+            ServiceEngine::Asterisk => kind == ServiceKind::Pbx,
         }
     }
 
@@ -1434,6 +1473,10 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// Telefonväxelns ringgrupp: numret som ringer alla telefoner på en gång.
+    /// Tomt = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ring_group: String,
     /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
     /// med ett certifikat från labbets CA? Se `crate::webcert`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1491,6 +1534,7 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            ring_group: String::new(),
             dns64: String::new(),
             https: false,
             web_cert: WebCert::Normal,
@@ -1689,6 +1733,9 @@ impl AzureConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NsConfig {
+    /// IP-telefon: namnrymden kör en SIP-klient. Se `crate::voip`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<crate::voip::PhoneConfig>,
     /// `net.ipv4.ip_forward`. Sant som standard för `Router`.
     #[serde(default)]
     pub forwarding: bool,
@@ -1938,6 +1985,7 @@ fn yes() -> bool {
 impl Default for NsConfig {
     fn default() -> Self {
         NsConfig {
+            phone: None,
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),
@@ -2582,6 +2630,10 @@ pub struct Iface {
     /// inte som en kabel. Se `crate::wifi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wifi: Option<crate::wifi::WifiLogin>,
+    /// Röst-VLAN på en accessport i en switch: telefonens trafik går taggad i
+    /// det, datorn bakom telefonen otaggad i portens VLAN. Se `crate::voip`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_vlan: Option<u16>,
     /// Fri text om porten (`description`), t.ex. namnet i en importerad
     /// inställning. Påverkar inte bygget.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -2880,6 +2932,9 @@ impl Topology {
             if has_server && let Some(k) = &mut n.container.k8s {
                 k.role = crate::k8s::Role::Agent;
             }
+        }
+        if appliance == Appliance::Iptelefon {
+            crate::voip::number_new_phone(self, id);
         }
         id
     }

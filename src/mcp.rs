@@ -48,6 +48,7 @@ DHCP snooping and ARP inspection: set_device snooping=true on a switch (Switch o
 
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 
+IP telephony: a PBX is a computer with service_engine asterisk; an IP phone is a computer with set_device phone_number (and phone_name, phone_password). Phones register and call each other for real (natlabb_call_start, natlabb_get_calls). A voice VLAN is set_interface voice_vlan on the switch port; the PBX port is an access port in that VLAN and the router needs a subinterface for it. Template telefoni has two offices over a narrow WAN with QoS (DSCP EF for voice).
 802.1X: a switch port (Switch or OvsSwitch) with set_interface dot1x=true passes no traffic until the computer on it has logged in (set_interface dot1x_identity and dot1x_password on the computer's end). The switch needs set_device dot1x_address (management address with prefix, in the RADIUS server's subnet) and dot1x_server; a RADIUS server is a computer with service_engine freeradius and service_accounts. On a bond, set dot1x on the switch end and the login on the computer end as usual (on the first cable): all cables of the bond are locked until the login and open and close together; LACP frames pass before the login. Works together with port security. The template dot1x has one computer with the right password and one with the wrong one.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
@@ -105,6 +106,7 @@ fn request_timeout(req: &Request) -> Duration {
         Request::Multicast { .. } => 120,
         // Användaren ska hinna godkänna starten.
         Request::TrafficStart { .. } => 300,
+        Request::CallStart { .. } => 300,
         // Användaren ska hinna läsa och godkänna.
         Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
         _ => 60,
@@ -316,6 +318,7 @@ fn edit_schema() -> Value {
                 "port_security_sticky": {"type": "boolean", "description": "On a switch port: learned addresses stay (sticky); otherwise they are forgotten after a while without traffic"},
                 "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"},
                 "stp_cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "On a switch port: spanning tree path cost (0 = default)"},
+                "voice_vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "On a switch access port: voice VLAN for an IP phone (tagged), the PC behind the phone stays untagged in the port's VLAN (0 = none)"},
                 "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"},
                 "qos": {"type": "object", "description": "Router/computer/host/service interface only: egress QoS (HTB), replaces the whole setting; {} removes it. Give rate_kbit unless the cable already has one (set_cable rate_kbit): priorities only matter at a bottleneck. A class without matches is the default class.", "properties": {
                     "rate_kbit": {"type": "integer", "minimum": 0, "description": "Egress rate, 0 = the cable's"},
@@ -414,7 +417,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius", "flowcollector"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius", "flowcollector", "asterisk"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_https": {"type": "boolean", "description": "Web server (nginx/apache) or load balancer (haproxy/nginx) service only: also answer HTTPS on port 443 with a certificate from the lab CA; lab computers trust it inside their own namespace, never the host"},
                 "service_web_cert": {"type": "string", "enum": ["normal", "expired", "wrong-name", "unknown-ca"], "description": "With service_https: give a deliberately bad certificate to show that clients reject it"},
@@ -452,6 +455,11 @@ fn edit_schema() -> Value {
                 "service_groups": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "members": {"type": "array", "items": {"type": "string"}}}, "required": ["name"]}, "description": "Directory server only: groups with the uids of their members; replaces the list, at most 10, a group needs a member"},
                 "service_shares": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "read_only": {"type": "boolean"}, "users": {"type": "array", "items": {"type": "string"}}}, "required": ["name"]}, "description": "File server only: the shares (lowercase letters, digits, - and _), at most 10; users = allowed user names (empty = all, ignored by NFS); replaces the list. Makes the first service a file server (samba) if no engine is given"},
                 "service_radius_secret": {"type": "string", "description": "RADIUS server only: shared secret with the switches (letters, digits, . _ -; empty = natlabb). Makes the first service a RADIUS server (freeradius) if no engine is given; users are set with service_accounts"},
+                "service_ring_group": {"type": "string", "description": "PBX only: a number that rings every phone at once (empty = none). Makes the computer a PBX (Asterisk) if it has none"},
+                "phone_number": {"type": "string", "description": "Makes a computer (Pc) an IP phone with this extension, 2-8 digits (empty = no phone)"},
+                "phone_name": {"type": "string", "description": "IP phone only: caller name"},
+                "phone_password": {"type": "string", "description": "Secret: the phone's SIP password (letters, digits, . _ -; empty = natlabb)"},
+                "phone_pbx": {"type": "string", "description": "IP phone only: name or IPv4 address of the PBX (empty = the drawing's PBX)"},
                 "dot1x_address": {"type": "string", "description": "Switches only (kind Switch or OvsSwitch): management address with prefix for 802.1X, e.g. 10.0.0.250/24, in the same subnet as the RADIUS server (empty = remove the switch's 802.1X settings)"},
                 "dot1x_server": {"type": "string", "description": "Switches only: IPv4 address of the RADIUS server"},
                 "dot1x_secret": {"type": "string", "description": "Switches only: shared secret, must match the server's (empty = natlabb)"},
@@ -751,6 +759,22 @@ fn tool_list() -> Vec<Value> {
             "natlabb_flows",
             "Read the flow collector in the built network: who talks to whom (top sources, destinations, ports, DSCP), the flows with device names and which exporters have been heard. Add a FlowCollector service (service_engine flowcollector) to a computer and flow_export on a router or switch first.",
             json!({"node": {"type": "string", "description": "only flows to or from this device"}, "minutes": {"type": "integer", "minimum": 1, "maximum": 30, "description": "default 5"}}),
+            &[],
+        ),
+        tool(
+            "natlabb_call_start",
+            "Place a real SIP call between IP phones in the built network (Asterisk PBX and baresip phones, no sound device). `from` is a phone (device name or number), `to` a phone, the ring group number or a test number (*43 echo, *44 talking). Returns once the call has started; read the result (loss, jitter, round trip, estimated MOS per direction, path of the recorded audio) with natlabb_get_calls.",
+            json!({
+                "from": {"type": "string", "description": "Calling phone"},
+                "to": {"type": "string", "description": "Called phone or number"},
+                "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Default 10; values need at least 6"}
+            }),
+            &["from", "to"],
+        ),
+        tool(
+            "natlabb_get_calls",
+            "The latest call result, the phones' registration state and the PBX's call list (CDR).",
+            json!({}),
             &[],
         ),
         tool(
@@ -1101,6 +1125,15 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             node: s("node").ok(),
             minutes: args["minutes"].as_u64().map(|m| m.min(30) as u32),
         },
+        "natlabb_call_start" => Request::CallStart {
+            from: s("from")?,
+            to: s("to")?,
+            seconds: args
+                .get("seconds")
+                .and_then(Value::as_u64)
+                .map(|v| v.min(60) as u32),
+        },
+        "natlabb_get_calls" => Request::Calls,
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
         "natlabb_export" => Request::Export {
             format: serde_json::from_value(json!(s("format")?))
@@ -1413,6 +1446,8 @@ mod tests {
                 "natlabb_traffic_stop",
                 "natlabb_traffic_status",
                 "natlabb_flows",
+                "natlabb_call_start",
+                "natlabb_get_calls",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",
@@ -1488,6 +1523,11 @@ mod tests {
             "service_groups",
             "service_shares",
             "service_radius_secret",
+            "service_ring_group",
+            "phone_number",
+            "phone_name",
+            "phone_password",
+            "phone_pbx",
             "dot1x_address",
             "dot1x_server",
             "dot1x_secret",

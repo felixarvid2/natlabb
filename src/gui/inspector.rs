@@ -38,6 +38,8 @@ mod routing;
 mod sr_ui;
 #[path = "inspector_tunnel.rs"]
 mod tunnel;
+#[path = "inspector_voip.rs"]
+mod voip_section;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
 #[path = "inspector_wan.rs"]
@@ -124,6 +126,8 @@ pub enum InspectorAction {
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.
     Kommandorad(NodeId),
+    /// Fönstret Telefoni med telefonen som uppringare.
+    Telefoni(NodeId),
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -823,6 +827,12 @@ fn node_view(
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
+    let exchanges: Vec<String> = topo
+        .nodes
+        .iter()
+        .filter(|n| crate::voip::is_pbx(n))
+        .map(|n| n.name.clone())
+        .collect();
     let uses_v6 = topo.uses_ipv6(id);
     let switch_ports: Vec<String> = crate::span::switch_ports(topo, node)
         .into_iter()
@@ -880,7 +890,10 @@ fn node_view(
             live::container_section(ui, n, id, info, actions);
         }
 
-        if !n.ns.services.is_empty() || !n.appliance.is_none() {
+        if n.ns.phone.is_some() {
+            voip_section::phone_section(ui, n, id, &exchanges, actions);
+        }
+        if !n.ns.services.is_empty() || !matches!(n.appliance, Appliance::None | Appliance::Iptelefon) {
             live::services_section(ui, n, id, &candidates, info, actions);
         }
         if n.creates_netns() {
@@ -2174,6 +2187,8 @@ fn iface_fields(
                 } else {
                     bridge_vlan_editor(ui, key, &mut iface.vlan, &mut iface.native_vlan);
                 }
+                ui.end_row();
+                voip_section::voice_vlan_row(ui, &mut iface.voice_vlan);
                 ui.end_row();
             }
         });

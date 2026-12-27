@@ -1966,6 +1966,8 @@ impl<'a> Sim<'a> {
 /// dit och tillbaka, med ARP, switchinlärning, VLAN-taggar, routing och VXLAN.
 /// Med `live` används avlästa MAC-adresser och fynden jämförs med verkligheten.
 pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Flow> {
+    let view = crate::voip::analysis(t);
+    let t: &Topology = &view;
     let Some(src) = t.node(from) else {
         bail!("Avsändaren finns inte.");
     };

@@ -1382,9 +1382,14 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   kontroller och mallen `flode`. Begränsningar: bara inkommande trafik; switch och insamlare på samma dator; exporten är inte
   inloggad; en insamlare per enhet och den första läses; VM, containrar och Kubernetes exporterar inte. `tests/real_flode.rs`
   är kört och godkänt i VM med kärna 6.8 och 7.0.
-- [ ] (claimed: claude) IP-telefoni.
+- [x] IP-telefoni.
   En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
   och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.
+  Klart: enhetstyperna Telefonväxel (Asterisk) och IP-telefon (baresip), röst-VLAN på Linux-brygga och Open vSwitch med dator bakom
+  telefonen, DSCP EF/CS3, fönstret Telefoni, `natlabb ring`, MCP `natlabb_call_start`/`natlabb_get_calls`, förlust, jitter, tur och
+  retur, MOS och inspelning, mallen `telefoni`. Begränsningar: bara IPv4 och en dator, ingen LLDP-MED, ingen DHCP på röst-VLAN, samtal
+  högst 60 s, ingen röstbrevlåda, NAT mellan telefon och växel är inte provat, vägspårningen visar datorn bakom en telefon som
+  ansluten till switchen. Det riktiga testet `tests/real_telefoni.rs` har körts i VM med kärna 6.8 och 7.0.
 - [x] Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.

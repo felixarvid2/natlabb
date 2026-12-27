@@ -259,6 +259,12 @@ pub fn all() -> Vec<Template> {
             build: qos_telefoni,
         },
         Template {
+            id: "telefoni",
+            title: "IP-telefoni: två kontor",
+            description: "Telefonväxel, fyra IP-telefoner med röst-VLAN, datorer bakom telefonerna och QoS över en smal WAN-länk.",
+            build: telefoni,
+        },
+        Template {
             id: "trafik",
             title: "Trafik: kontor över en smal WAN-länk",
             description: "Samtal, webb, nedladdning och säkerhetskopiering samtidigt över 2 Mbit/s, med QoS på routrarna.",
@@ -504,6 +510,141 @@ fn flode() -> Topology {
     if let Some(n) = t.node_mut(r) {
         n.flow_export = Some(crate::model::FlowExport::new(c));
     }
+    t
+}
+
+/// Två kontor med 1 Mbit/s emellan: telefonväxel, fyra IP-telefoner på
+/// röst-VLAN 20, datorer bakom telefonerna på data-VLAN 10 och QoS på båda
+/// routrarnas sida av WAN-länken.
+fn telefoni() -> Topology {
+    use crate::trafik::{Kind, Profile, Stream, Traffic};
+    let mut t = Topology {
+        name: "IP-telefoni: två kontor".into(),
+        notes: "Bygg nätet, öppna Telefoni och ring från tel1 till tel3: MOS och ljudet visas. \
+                Starta sedan Trafik, så att datorerna bakom telefonerna fyller WAN-länken på \
+                1 Mbit/s, och ring igen: samtalet går före i kön. Ta bort QoS under båda \
+                routrarnas gränssnitt mot varandra, bygg igen och jämför."
+            .into(),
+        ..Topology::default()
+    };
+    let sw_a = node(&mut t, NodeKind::Switch, "sw-a", [220.0, 220.0]);
+    let sw_b = node(&mut t, NodeKind::Switch, "sw-b", [580.0, 220.0]);
+    let r_a = node(&mut t, NodeKind::Router, "r-a", [320.0, 100.0]);
+    let r_b = node(&mut t, NodeKind::Router, "r-b", [480.0, 100.0]);
+
+    let pbx = t.add_appliance(Appliance::Telefonvaxel, [320.0, 340.0]);
+    t.node_mut(pbx).unwrap().name = "vaxel".into();
+    let l = t.add_link(pbx, sw_a);
+    set(&mut t, l, pbx, "eth0", Some("10.1.20.10/24"));
+    set(&mut t, l, sw_a, "v-vaxel", None);
+    end(&mut t, l, sw_a).vlan = VlanMode::Access(20);
+    t.node_mut(pbx).unwrap().ns.gateway = "10.1.20.1".into();
+
+    let mut phones = Vec::new();
+    for (name, sw, pos, office, host) in [
+        ("tel1", sw_a, [60.0, 140.0], 1, 11),
+        ("tel2", sw_a, [60.0, 300.0], 1, 12),
+        ("tel3", sw_b, [740.0, 140.0], 2, 11),
+        ("tel4", sw_b, [740.0, 300.0], 2, 12),
+    ] {
+        let id = t.add_appliance(Appliance::Iptelefon, pos);
+        t.node_mut(id).unwrap().name = name.into();
+        let l = t.add_link(id, sw);
+        set(&mut t, l, id, "eth0", Some(&format!("10.{office}.20.{host}/24")));
+        set(&mut t, l, sw, &format!("v-{name}"), None);
+        let port = end(&mut t, l, sw);
+        port.vlan = VlanMode::Access(10);
+        port.voice_vlan = Some(20);
+        t.node_mut(id).unwrap().ns.gateway = format!("10.{office}.20.1");
+        phones.push(id);
+    }
+    let mut pcs = Vec::new();
+    for (name, phone, pos, office) in [
+        ("pc1", phones[0], [60.0, 40.0], 1),
+        ("pc3", phones[2], [740.0, 40.0], 2),
+    ] {
+        let id = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(id, phone);
+        set(&mut t, l, id, "eth0", Some(&format!("10.{office}.10.20/24")));
+        set(&mut t, l, phone, "eth1", None);
+        t.node_mut(id).unwrap().ns.gateway = format!("10.{office}.10.1");
+        pcs.push(id);
+    }
+    let server = node(&mut t, NodeKind::Pc, "server", [580.0, 340.0]);
+    let l = t.add_link(server, sw_b);
+    set(&mut t, l, server, "eth0", Some("10.2.10.10/24"));
+    set(&mut t, l, sw_b, "v-server", None);
+    end(&mut t, l, sw_b).vlan = VlanMode::Access(10);
+    t.node_mut(server).unwrap().ns.gateway = "10.2.10.1".into();
+    t.node_mut(server).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Web,
+        engine: ServiceEngine::Nginx,
+        ..Service::default()
+    }];
+
+    for (r, sw, office, port) in [(r_a, sw_a, 1, "v-r-a"), (r_b, sw_b, 2, "v-r-b")] {
+        let l = t.add_link(r, sw);
+        set(&mut t, l, r, "eth0", None);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20]);
+        end(&mut t, l, r).vlans = [10u16, 20]
+            .map(|vid| SubIface {
+                vid,
+                down: false,
+                addrs: vec![format!("10.{office}.{vid}.1/24")],
+                mtu: None,
+                vrf: String::new(),
+            })
+            .to_vec();
+    }
+    let wan = t.add_link(r_a, r_b);
+    set(&mut t, wan, r_a, "eth1", Some("10.0.0.1/30"));
+    set(&mut t, wan, r_b, "eth1", Some("10.0.0.2/30"));
+    t.link_mut(wan).unwrap().netem = Some(crate::netem::Netem {
+        delay_ms: 10,
+        rate_kbit: 1_000,
+        ..Default::default()
+    });
+    for (r, dest, via) in [(r_a, "10.2.0.0/16", "10.0.0.2"), (r_b, "10.1.0.0/16", "10.0.0.1")] {
+        t.node_mut(r).unwrap().ns.routes = vec![Route {
+            dest: dest.into(),
+            via: via.into(),
+            ..Route::default()
+        }];
+    }
+    let class = |name: &str, dscp: Option<u8>, min_kbit: u32, priority: u8| QosClass {
+        name: name.into(),
+        min_kbit,
+        priority,
+        matches: dscp
+            .map(|d| QosMatch {
+                dscp: Some(d),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    for r in [r_a, r_b] {
+        end(&mut t, wan, r).qos = Some(Qos {
+            rate_kbit: 0,
+            classes: vec![
+                class("röst", Some(46), 300, 0),
+                class("signalering", Some(24), 64, 1),
+                class("övrigt", None, 0, 5),
+            ],
+        });
+    }
+    let stream = |name: &str, kind, from, to| Stream::new(name, kind, from, to);
+    t.traffic = Traffic {
+        profile: Profile::Eget,
+        streams: vec![
+            stream("nedladdning 1", Kind::Nedladdning, pcs[0], server),
+            stream("säkerhetskopia 1", Kind::Sakerhetskopia, pcs[0], server),
+            stream("webb 1", Kind::Webb, pcs[1], server),
+        ],
+        ..Default::default()
+    };
     t
 }
 
@@ -3045,6 +3186,7 @@ mod tests {
                 "sdwan",
                 "bgp",
                 "qos",
+                "telefoni",
                 "trafik",
                 "flode",
                 "tradlost",
