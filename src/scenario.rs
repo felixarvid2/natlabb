@@ -687,7 +687,7 @@ fn listens(n: &crate::model::Node, udp: bool, port: u16) -> bool {
         let proto_ok = match s.kind {
             K::Dns => true,
             K::Ntp | K::Snmp | K::Radius | K::Vpn | K::FlowCollector => udp,
-            K::Syslog => true,
+            K::Syslog | K::Siem => true,
             _ => !udp,
         };
         // E-postservern svarar på IMAP också.

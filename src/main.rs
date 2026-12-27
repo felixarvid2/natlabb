@@ -372,6 +372,12 @@ enum Command {
         args: Vec<String>,
     },
     /// Intern: flödesinsamlaren (NetFlow, IPFIX, sFlow) i en nods namnrymd.
+    #[command(hide = true, name = "siem-samlare")]
+    SiemSamlare { args: Vec<String> },
+    #[command(hide = true, name = "siem-kalla")]
+    SiemKalla { args: Vec<String> },
+    #[command(hide = true, name = "siem-switch")]
+    SiemSwitch { args: Vec<String> },
     #[command(hide = true, name = "flode-insamlare")]
     FlodeInsamlare {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -457,6 +463,22 @@ enum Command {
         /// Bara flöden till eller från enheten.
         #[arg(long = "nod")]
         node: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// SIEM: händelser och larm i det byggda nätet.
+    Siem {
+        file: PathBuf,
+        /// Visa larmen med händelserna bakom dem.
+        #[arg(long = "larm")]
+        alarms: bool,
+        /// Bara händelser med den här texten.
+        #[arg(long = "sok")]
+        search: Option<String>,
+        /// Bara de senaste minuterna.
+        #[arg(long = "minuter", default_value_t = 0)]
+        minutes: u32,
         /// Skriv resultatet som JSON.
         #[arg(long)]
         json: bool,
@@ -1731,6 +1753,9 @@ mod natlabb_cli {
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
+            Command::SiemSamlare { args } => natlabb::siem::collector::main(&args),
+            Command::SiemKalla { args } => natlabb::siem::source::main(&args),
+            Command::SiemSwitch { args } => natlabb::siem::source::switch_main(&args),
             Command::FlodeInsamlare { args } => natlabb::flode::collector::main(&args),
             Command::FlodeExport { args } => natlabb::flode::export::main(&args),
             Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
@@ -1741,6 +1766,13 @@ mod natlabb_cli {
                 node,
                 json,
             } => flode(&file, minutes, node.as_deref(), json),
+            Command::Siem {
+                file,
+                alarms,
+                search,
+                minutes,
+                json,
+            } => siem(&file, alarms, search, minutes, json),
             Command::Sdwan { file, json } => sdwan(&file, json),
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
@@ -1831,6 +1863,43 @@ mod natlabb_cli {
         } else {
             say!("{}", trf(format!("Insamlare: {name}")));
             for line in view::lines(&summary) {
+                say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn siem(
+        file: &std::path::Path,
+        only_alarms: bool,
+        search: Option<String>,
+        minutes: u32,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::siem::{self, view};
+        let t = load_checked(file)?;
+        only_here(&t, "SIEM")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb siem FIL");
+        }
+        let (state, name) = siem::read(&t, &natlabb::speedtest::run_local).map_err(anyhow::Error::msg)?;
+        let filter = view::Filter {
+            minutes,
+            text: search.unwrap_or_default(),
+            ..Default::default()
+        };
+        let report = view::report(
+            &t,
+            &state,
+            &name,
+            &filter,
+            if json { siem::collector::EVENTS_MAX } else { 100 },
+        );
+        if json {
+            say!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            say!("{}", trf(format!("SIEM: {name}")));
+            for line in view::lines(&report, only_alarms) {
                 say!("{}", trl(&line));
             }
         }

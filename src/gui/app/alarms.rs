@@ -55,6 +55,11 @@ impl App {
 
     /// Kontrollens problem tillsammans med larmen.
     pub(super) fn problems_and_alarms(&self) -> Vec<Problem> {
-        self.problems.iter().chain(&self.alarms).cloned().collect()
+        self.problems
+            .iter()
+            .chain(&self.alarms)
+            .cloned()
+            .chain(self.siem_alarms())
+            .collect()
     }
 }

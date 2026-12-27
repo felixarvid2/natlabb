@@ -291,6 +291,7 @@ impl App {
         let log = match &req {
             Request::Routes { device } => trf(format!("routingtabellen i {device}")),
             Request::Flows { .. } => tr("flödena").into(),
+            Request::Siem { .. } => tr("SIEM:ets händelser").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -406,6 +407,11 @@ fn ai_read_blocking(
     match req {
         Request::Routes { device } => table(device, 0),
         Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
+        Request::Siem {
+            search,
+            minutes,
+            device,
+        } => siem(topo, applied, exec, search, *minutes, device),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
@@ -449,6 +455,41 @@ fn ai_read_blocking(
 }
 
 /// Flödena ur insamlaren, för `natlabb_flows`.
+fn siem(
+    topo: &Topology,
+    applied: Option<&Topology>,
+    exec: Option<&Executor>,
+    search: &Option<String>,
+    minutes: Option<u32>,
+    device: &Option<String>,
+) -> Response {
+    let (Some(_), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+        exec.run_cancellable(argv.to_vec(), timeout, cancel)
+    };
+    match crate::siem::read(topo, &run) {
+        Ok((state, name)) => {
+            let filter = crate::siem::view::Filter {
+                minutes: minutes.unwrap_or(0),
+                device: device.clone().unwrap_or_default(),
+                text: search.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            let report = crate::siem::view::report(topo, &state, &name, &filter, 100);
+            let mut lines = vec![crate::siem::view::UNTRUSTED.to_string()];
+            lines.extend(crate::siem::view::lines(&report, false));
+            Response {
+                ok: true,
+                message: lines.join("\n"),
+                data: serde_json::to_value(report).unwrap_or_default(),
+            }
+        }
+        Err(e) => resp(false, e),
+    }
+}
+
 fn flows(
     topo: &Topology,
     applied: Option<&Topology>,

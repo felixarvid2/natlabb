@@ -20,7 +20,7 @@
 //! ```
 
 pub mod collector;
-mod daemon;
+pub(crate) mod daemon;
 pub mod export;
 pub mod proto;
 pub mod view;

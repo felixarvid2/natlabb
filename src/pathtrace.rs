@@ -706,6 +706,7 @@ fn set_device(
         syslog_tcp: None,
         service_community: None,
         service_targets: None,
+        service_siem_rules: None,
     }
 }
 

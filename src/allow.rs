@@ -477,6 +477,21 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("trafikgeneratorn tar inga argument".into())
             };
         }
+        // SIEM:ets insamlare och loggkällor (se `crate::siem`).
+        if let Some(c) = argv.get(1).filter(|c| {
+            [
+                crate::siem::COLLECTOR_COMMAND,
+                crate::siem::SOURCE_COMMAND,
+                crate::siem::SWITCH_COMMAND,
+            ]
+            .contains(&c.as_str())
+        }) {
+            return if crate::siem::args_ok(c, &argv[2..], ctx.in_ns) {
+                Ok(())
+            } else {
+                Err("SIEM-programmen tar bara planens argument".into())
+            };
+        }
         // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
         if let Some(c) = argv.get(1).filter(|c| {
             [

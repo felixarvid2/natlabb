@@ -1741,19 +1741,34 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
         let mut scripts = vec![
             crate::nat::script(n),
-            crate::firewall::script(n),
+            crate::firewall::script_with(n, crate::siem::logs_packets(t, n)),
             pppoe::nft_script(n),
             nat64::nft_script(n),
         ];
         // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
         if t.ipv6_on(n.id) {
             scripts.push(crate::nat::script6(n));
-            scripts.push(crate::firewall::script6(n));
+            scripts.push(crate::firewall::script6_with(n, crate::siem::logs_packets(t, n)));
         }
         for rules in scripts {
             if !rules.trim().is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
             }
+        }
+    }
+    // Orörda brandväggar som börjar eller slutar logga till SIEM.
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| sel.fw.contains(&n.id) && !sel.node(n.id))
+    {
+        let siem = crate::siem::logs_packets(t, n);
+        let mut scripts = vec![crate::firewall::script_with(n, siem)];
+        if t.ipv6_on(n.id) {
+            scripts.push(crate::firewall::script6_with(n, siem));
+        }
+        for rules in scripts.iter().filter(|s| !s.is_empty()) {
+            c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
@@ -2130,6 +2145,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggsändare", c));
+    let mut c = Vec::new();
+    for s in crate::siem::setups(t) {
+        if sel.node(s.node) || sel.siem.contains(&s.node) {
+            match &s.netns {
+                Some(ns) => c.push(in_ns_v(Some(ns), s.start)),
+                None => c.push(cmd_v(s.start)),
+            }
+        }
+    }
+    steps.extend(step("Loggkällor till SIEM", c));
     steps.extend(step("Flödesexport", flow_up(t, sel)));
     steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
@@ -2761,6 +2786,10 @@ struct Sel {
     lldp: HashSet<NodeId>,
     /// Orörda noder vars flödesexport ska startas om.
     flow: HashSet<NodeId>,
+    /// Noder vars loggkälla till SIEM ska startas om.
+    siem: HashSet<NodeId>,
+    /// Orörda noder vars brandvägg ska skrivas om (loggen till SIEM).
+    fw: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2798,6 +2827,8 @@ impl Sel {
             rstp: HashSet::new(),
             lldp: HashSet::new(),
             flow: HashSet::new(),
+            siem: HashSet::new(),
+            fw: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2848,6 +2879,8 @@ impl Sel {
             frr: nodes(&self.frr),
             lldp: nodes(&self.lldp),
             flow: nodes(&self.flow),
+            siem: nodes(&self.siem),
+            fw: nodes(&self.fw),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -3120,6 +3153,34 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|(_, n)| n.id)
         .collect();
 
+    // Loggkällorna till SIEM startas om när de ändras, när DHCP-servern har
+    // startats om och när SIEM:ets namnrymd byggts om.
+    let siem_rebuilt = crate::siem::servers(new).iter().any(|s| dn.contains(&s.0));
+    let siem: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let (a, b) = (crate::siem::setup(old, o), crate::siem::setup(new, n));
+            a != b
+                || (b.is_some()
+                    && (dhcp_changed.contains(&n.id) || (n.kind == NodeKind::Switch && siem_rebuilt)))
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    let fw: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id) && n.creates_netns())
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            crate::siem::logs_packets(old, o) != crate::siem::logs_packets(new, n)
+                && !crate::firewall::table(n).is_empty()
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+
     // Flödesexporten startas om när den, insamlaren eller kablarna ändras.
     let flow: HashSet<NodeId> = new
         .nodes
@@ -3386,6 +3447,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             lldp: lldp.clone(),
             flow: flow.clone(),
+            siem: siem.clone(),
+            fw: fw.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3451,6 +3514,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             lldp: lldp.clone(),
             flow: flow.clone(),
+            siem: siem.clone(),
+            fw: fw.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3496,6 +3561,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp,
             lldp,
             flow,
+            siem,
+            fw,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3740,6 +3807,23 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Tunnlar", c));
+
+    // Loggkällorna till SIEM stoppas före tjänsterna.
+    let mut c = Vec::new();
+    for s in crate::siem::setups(t) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.siem.contains(&s.node)) {
+            continue;
+        }
+        c.push(ign(cmd_v(crate::siem::stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &crate::siem::source_dir(&s.name)])));
+        if !has_services(n) && gre::teardown_argv(n).is_empty() {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Loggkällor till SIEM", c));
 
     // Flödesexportörerna stoppas före tjänsterna och bryggorna.
     let mut c = Vec::new();

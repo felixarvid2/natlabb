@@ -1344,6 +1344,9 @@ pub(super) fn services_section(
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
+                ServiceKind::Siem => {
+                    ui.weak(tr("Tar emot syslog på UDP och TCP 514."));
+                }
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1594,6 +1597,18 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Syslog,
                     engine: ServiceEngine::Rsyslog,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("SIEM")
+                .on_hover_text(tr("Samlar loggar, kör regler och larmar"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Siem,
+                    engine: ServiceEngine::Siem,
                     ..Service::default()
                 });
             }

@@ -142,6 +142,9 @@ pub struct Topology {
     /// SD-WAN-nätet, se `crate::sdwan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdwan: Option<Box<crate::sdwan::Sdwan>>,
+    /// Utredningen av SIEM:ets larm, se `crate::siem`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siem_cases: Vec<crate::siem::Case>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -164,6 +167,7 @@ impl Default for Topology {
             traffic: Default::default(),
             clusters: Vec::new(),
             sdwan: None,
+            siem_cases: Vec::new(),
             here: None,
         }
     }
@@ -567,10 +571,12 @@ pub enum ServiceKind {
     Radius,
     /// En flödesinsamlare för NetFlow, IPFIX och sFlow (se `crate::flode`).
     FlowCollector,
+    /// Samlad logganalys med regler och larm (se `crate::siem`).
+    Siem,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 16] = [
+    pub const ALL: [ServiceKind; 17] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -587,6 +593,7 @@ impl ServiceKind {
         ServiceKind::Fileserver,
         ServiceKind::Radius,
         ServiceKind::FlowCollector,
+        ServiceKind::Siem,
     ];
 
     pub fn label(self) -> &'static str {
@@ -607,6 +614,7 @@ impl ServiceKind {
             ServiceKind::Fileserver => "filservern",
             ServiceKind::Radius => "RADIUS-servern",
             ServiceKind::FlowCollector => "flödesinsamlaren",
+            ServiceKind::Siem => "SIEM",
         }
     }
 
@@ -631,6 +639,7 @@ impl ServiceKind {
             ServiceKind::Fileserver => 445,
             ServiceKind::Radius => 1812,
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
+            ServiceKind::Siem => crate::syslog::PORT,
         }
     }
 }
@@ -765,10 +774,12 @@ pub enum ServiceEngine {
     Freeradius,
     /// Nätlabbs egen flödesinsamlare.
     Flowcollector,
+    /// Nätlabbs egen SIEM-insamlare.
+    Siem,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 23] = [
+    pub const ALL: [ServiceEngine; 24] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -792,6 +803,7 @@ impl ServiceEngine {
         ServiceEngine::Ganesha,
         ServiceEngine::Freeradius,
         ServiceEngine::Flowcollector,
+        ServiceEngine::Siem,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -820,7 +832,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "smbd",
             ServiceEngine::Ganesha => "ganesha.nfsd",
             ServiceEngine::Freeradius => "freeradius",
-            ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
         }
     }
 
@@ -849,7 +861,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "samba",
             ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
             ServiceEngine::Freeradius => "freeradius",
-            ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
         }
     }
 
@@ -877,7 +889,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "Samba (SMB)",
             ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
             ServiceEngine::Freeradius => "FreeRADIUS",
-            ServiceEngine::Flowcollector => "natlabb",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
         }
     }
 
@@ -912,6 +924,7 @@ impl ServiceEngine {
             ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
             ServiceEngine::Freeradius => ServiceKind::Radius,
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
+            ServiceEngine::Siem => ServiceKind::Siem,
         }
     }
 
@@ -938,6 +951,7 @@ impl ServiceEngine {
             ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
+            ServiceEngine::Siem => kind == ServiceKind::Siem,
         }
     }
 
@@ -1450,6 +1464,9 @@ pub struct Service {
     /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dnssec_validate: bool,
+    /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siem_rules: Vec<crate::siem::Rule>,
 }
 
 impl Default for Service {
@@ -1497,6 +1514,7 @@ impl Default for Service {
             dnssec_sign: false,
             dnssec_broken: false,
             dnssec_validate: false,
+            siem_rules: Vec::new(),
         }
     }
 }
