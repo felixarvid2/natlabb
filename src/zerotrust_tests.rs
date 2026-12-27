@@ -319,3 +319,23 @@ fn vagen_genom_gatewayen() {
     assert_eq!(no.outcome, crate::pathtrace::Outcome::Stopped { at: id(&t, "gateway") });
     assert!(no.findings[0].message.contains("enheten är inte hanterad"), "{:?}", no.findings);
 }
+
+/// Arbetsprocessen kör som nobody: root får inte skriva i kataloger den äger.
+#[test]
+fn roten_skriver_inte_i_arbetarens_kataloger() {
+    let s = setup_script();
+    assert!(!s.contains("\"$d/tmp/conf") && !s.contains("> \"$d/tmp"), "{s}");
+    for l in s.lines().map(str::trim) {
+        // Bara underkatalogerna ges bort, och aldrig genom en länk.
+        if l.contains("nobody") && l.starts_with("chown") {
+            assert_eq!(l, "chown -h nobody \"$d/tmp/$x\"");
+        }
+        if !l.starts_with('#') && l.contains("$d/tmp") {
+            assert!(
+                ["mkdir ", "chown ", "chmod "].iter().any(|c| l.starts_with(c)),
+                "{l}"
+            );
+        }
+    }
+    assert!(!start_script().contains("tmp"));
+}

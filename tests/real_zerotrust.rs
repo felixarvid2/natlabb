@@ -309,6 +309,11 @@ fn zero_trust_behind_the_gateway() {
         "{workers}"
     );
 
+    // Arbetsprocessen äger bara underkatalogerna, inte det root skriver i.
+    let owner = |sub: &str| std::fs::metadata(format!("{}/{sub}", gw_dir())).unwrap().uid();
+    assert_eq!((owner(""), owner("tmp"), owner("zt")), (0, 0, 0));
+    assert_ne!(owner("tmp/body"), 0);
+
     // Kommandoraden.
     let file = std::env::temp_dir().join("zt-labb.json");
     std::fs::write(&file, serde_json::to_string(&t).unwrap()).unwrap();

@@ -905,18 +905,26 @@ pub fn setup_script() -> &'static str {
 set -e
 d="$1"
 umask 022
+# Root skriver bara i kataloger som root äger: en tagen arbetsprocess
+# (nobody) ska inte kunna lägga en länk där. Därför ägs `tmp` av root och
+# nginx får bara de färdiga underkatalogerna.
 mkdir -p "$d/tmp" "$d/zt"
-chown nobody "$d/tmp"
+chown root "$d" "$d/tmp" "$d/zt"
+chmod 755 "$d/tmp" "$d/zt"
+for x in body proxy fastcgi uwsgi scgi; do
+    mkdir -p "$d/tmp/$x"
+    chown -h nobody "$d/tmp/$x"
+done
 parts="$2"
 shift 2
-: > "$d/tmp/conf.b64"
+: > "$d/zt/conf.b64"
 while [ "$parts" -gt 0 ]; do
-    printf '%s' "$1" >> "$d/tmp/conf.b64"
+    printf '%s' "$1" >> "$d/zt/conf.b64"
     shift
     parts=$((parts - 1))
 done
-base64 -d < "$d/tmp/conf.b64" > "$d/service.conf"
-rm -f "$d/tmp/conf.b64"
+base64 -d < "$d/zt/conf.b64" > "$d/service.conf"
+rm -f "$d/zt/conf.b64"
 : > "$d/zt/crl.new"
 if [ -f /run/natlabb/ca/root.crl ]; then
     cat /run/natlabb/ca/root.crl >> "$d/zt/crl.new"
