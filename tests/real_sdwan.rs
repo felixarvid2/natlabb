@@ -107,8 +107,8 @@ fn dev(node: &str, class: usize, net: &str) -> String {
 }
 
 /// Tunneln (`internet` är färg 0, `mpls` färg 1) från `swk1` till navet.
-const K1_INTERNET: &str = "sdw00";
-const K1_MPLS: &str = "sdw01";
+const K1_INTERNET: &str = "sdw100";
+const K1_MPLS: &str = "sdw101";
 const HK_LAN: &str = "10.10.0.0/24";
 const SAMTAL: usize = 0;
 const VIDEO: usize = 1;

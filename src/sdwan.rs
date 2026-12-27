@@ -468,7 +468,9 @@ pub fn build(t: &Topology) -> Option<Built> {
                     office: me,
                     underlay: local,
                     inner: Ipv4Addr::new(100, 100, c as u8, pair * 2 + low),
-                    iface: format!("sdw{other}{c}"),
+                    // Eget kontor först: wireguard-go delar styrsocket
+                    // mellan namnrymderna, så namnet får inte finnas i två routrar.
+                    iface: format!("sdw{me}{other}{c}"),
                     port: PORT + 4 * other as u16 + c as u16,
                 };
                 tunnels.push(Tun {
@@ -868,10 +870,10 @@ pub fn dir_ok(d: &str) -> bool {
         .is_some_and(|node| iface_name_ok(node) && node != "." && node != "..")
 }
 
-/// Är `s` namnet på en tunnel (`sdwPC`)?
+/// Är `s` namnet på en tunnel (`sdwKMF`: kontor, motpart, färg)?
 pub fn iface_ok(s: &str) -> bool {
     s.strip_prefix("sdw")
-        .is_some_and(|r| r.len() == 2 && r.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|r| r.len() == 3 && r.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `$1` katalogen, `$2` konfigurationen (base64), `$3` gränssnittet, `$4` adressen.
@@ -882,6 +884,8 @@ set -e
 d="$1"
 mkdir -p "$d"
 chmod 755 "${d%/*/*}" "${d%/*}" "$d"
+# Filen har den privata nyckeln och behövs bara tills tunneln är inställd.
+trap 'r=$?; rm -f "$d/$3.conf"; [ "$r" = 0 ] || rmdir "$d" "${d%/*}" 2>/dev/null; exit "$r"' EXIT
 (umask 077; printf '%s' "$2" | base64 -d > "$d/$3.conf")
 ip link add dev "$3" type wireguard 2>/dev/null || wireguard-go "$3"
 wg setconf "$3" "$d/$3.conf"
@@ -939,7 +943,7 @@ done
 nft delete table inet natlabb_sdwan 2>/dev/null
 for l in $(ls /sys/class/net 2>/dev/null) $(ip -o link show type wireguard 2>/dev/null | cut -d: -f2); do
     case "$l" in
-        sdw[0-9][0-9]) ip link del dev "$l" 2>/dev/null ;;
+        sdw[0-9][0-9][0-9]) ip link del dev "$l" 2>/dev/null ;;
     esac
 done
 rm -rf "$d"

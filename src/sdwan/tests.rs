@@ -53,9 +53,23 @@ fn mallen_ger_nav_och_tva_tunnlar_per_filial() {
     assert_eq!(nets.len(), 2);
     assert_eq!(b.behind(0, 2), [(Ipv4Addr::new(10, 30, 0, 0), 24)]);
     // Samtal föredrar MPLS, video Internet.
-    assert_eq!(b.default_side(1, 0, 0).unwrap().own.iface, "sdw01");
-    assert_eq!(b.default_side(1, 0, 1).unwrap().own.iface, "sdw00");
+    assert_eq!(b.default_side(1, 0, 0).unwrap().own.iface, "sdw101");
+    assert_eq!(b.default_side(1, 0, 1).unwrap().own.iface, "sdw100");
     assert!(problems(&t).iter().all(|p| !p.0), "{:?}", problems(&t));
+}
+
+/// `wireguard-go` har sin styrsocket i en katalog som alla namnrymder delar.
+#[test]
+fn tunnlarna_har_egna_namn_i_hela_labbet() {
+    let b = build(&lab()).unwrap();
+    let names: Vec<&str> = b
+        .tunnels
+        .iter()
+        .flat_map(|t| [t.a.iface.as_str(), t.b.iface.as_str()])
+        .collect();
+    let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+    assert!(names.iter().all(|n| iface_ok(n)), "{names:?}");
 }
 
 #[test]
@@ -96,8 +110,8 @@ fn planen_har_regler_tabeller_och_agent() {
     let lines: Vec<String> = a.iter().map(|x| x.join(" ")).collect();
     for want in [
         "ip route replace 198.51.100.2/32 via 198.51.100.5 dev eth0",
-        "ip route replace 10.10.0.0/24 dev sdw01 table 5000",
-        "ip route replace 10.10.0.0/24 dev sdw00 table 5001",
+        "ip route replace 10.10.0.0/24 dev sdw101 table 5000",
+        "ip route replace 10.10.0.0/24 dev sdw100 table 5001",
         "ip rule add priority 900 fwmark 5000 table 5000",
         "ip rule add priority 903 fwmark 5003 table 5003",
     ] {
@@ -143,16 +157,16 @@ fn allow_nekar_andra_former() {
             WG_SETUP_NAME,
             &dir,
             "YQ==",
-            "sdw01",
+            "sdw101",
             "100.100.0.1/31"
         ])
         .is_ok()
     );
     for bad in [
-        ["/tmp/x", "YQ==", "sdw01", "100.100.0.1/31"],
-        [dir.as_str(), "a;b", "sdw01", "100.100.0.1/31"],
+        ["/tmp/x", "YQ==", "sdw101", "100.100.0.1/31"],
+        [dir.as_str(), "a;b", "sdw101", "100.100.0.1/31"],
         [dir.as_str(), "YQ==", "eth0", "100.100.0.1/31"],
-        [dir.as_str(), "YQ==", "sdw01", "10.0.0.1/24"],
+        [dir.as_str(), "YQ==", "sdw101", "10.0.0.1/24"],
     ] {
         let mut a = vec!["sh", "-c", setup, WG_SETUP_NAME];
         a.extend(bad);
@@ -227,12 +241,12 @@ fn rutterna_byggs_bara_ur_installningarna() {
     let b = build(&lab()).unwrap();
     let c = agent_config(&b, 1);
     let r = agent::route_argv(&c, 0, 0, &[1]).unwrap();
-    assert_eq!(r[0].join(" "), "route replace 10.10.0.0/24 table 5000 dev sdw01");
+    assert_eq!(r[0].join(" "), "route replace 10.10.0.0/24 table 5000 dev sdw101");
     let both = agent::route_argv(&c, 3, 0, &[0, 1]).unwrap();
     assert!(
         both[0]
             .join(" ")
-            .ends_with("table 5003 nexthop dev sdw00 nexthop dev sdw01")
+            .ends_with("table 5003 nexthop dev sdw100 nexthop dev sdw101")
     );
     assert!(agent::route_argv(&c, 9, 0, &[0]).is_none());
     assert!(agent::route_argv(&c, 0, 1, &[0]).is_none());
