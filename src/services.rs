@@ -44,7 +44,9 @@ pub const STOP_NAME: &str = "natlabb-stop";
 /// Skriptet som stoppar tjänsten och väntar tills processen har gått.
 /// Nginx och Apache tar bort sin pid-fil när de stänger ner. Startas en ny
 /// process direkt kan den gamla därför ta bort den nya pid-filen, och då går
-/// den nya processen inte att stoppa. Väntan gör en omstart säker.
+/// den nya processen inte att stoppa. Väntan gör en omstart säker. En process
+/// som inte har gått efter fem sekunder avslutas hårt: annars lever den kvar,
+/// håller nodens namnrymd vid liv och nästa bygge stannar.
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar tjänsten och väntar tills processen har gått.
@@ -54,7 +56,10 @@ pkill -F "$f" || true
 i=0
 while pkill -0 -F "$f" 2>/dev/null; do
     i=$((i + 1))
-    if [ "$i" -ge 100 ]; then
+    if [ "$i" -eq 100 ]; then
+        pkill -KILL -F "$f" || true
+    fi
+    if [ "$i" -ge 140 ]; then
         break
     fi
     sleep 0.05
@@ -1225,6 +1230,30 @@ mod tests {
         n.name = "pc1".into();
         n.ns.services = vec![Service::default()];
         n
+    }
+
+    /// En process som struntar i stoppsignalen får inte leva kvar.
+    #[test]
+    fn stoppskriptet_avslutar_en_envis_process() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; echo klar; while :; do sleep 0.2; done"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Signalen skickas först när processen ignorerar den.
+        let mut ready = [0u8; 4];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        let pid = std::env::temp_dir().join(format!("natlabb-envis-{}.pid", std::process::id()));
+        std::fs::write(&pid, format!("{}\n", child.id())).unwrap();
+        let mut stop = std::process::Command::new("sh")
+            .args(["-c", stop_script(), STOP_NAME, pid.to_str().unwrap()])
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(stop.wait().unwrap().success());
+        let _ = std::fs::remove_file(&pid);
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 
     #[test]
