@@ -8291,4 +8291,77 @@ mod tests {
         deny("ip netns exec r1 dnsmasq --dhcp-boot=tag:n0,/etc/passwd");
         deny("rm -rf /run/natlabb/dhcp/tftp/..");
     }
+
+    #[test]
+    fn matvarden_planen_och_argument() {
+        let t = (crate::templates::all()
+            .iter()
+            .find(|t| t.id == "matvarden")
+            .unwrap()
+            .build)();
+        let plan = crate::plan::build_plan(&t, &plan::PlanOptions::default());
+        let down = crate::plan::teardown_plan(&t);
+        let mut new = t.clone();
+        new.nodes.iter_mut().find(|n| n.name == "dator2").unwrap().metrics = None;
+        let diff = crate::plan::diff_plan(&t, &new, &plan::PlanOptions::default());
+        for c in plan.cmds().chain(down.cmds()).chain(diff.cmds()) {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            if let Some(u) = &c.undo {
+                check(u).unwrap_or_else(|e| panic!("ångra {u:?}: {e}"));
+            }
+        }
+        // Skripten tar bara nätlabbets egna kataloger och kodade innehåll.
+        let mut scripts = 0;
+        let names = [
+            crate::matvarden::SETUP_NAME,
+            crate::matvarden::FILES_NAME,
+            crate::matvarden::START_NAME,
+            crate::matvarden::EXPORTER_SETUP_NAME,
+        ];
+        for c in plan.cmds().chain(diff.cmds()) {
+            let Some(at) = c.argv.iter().position(|a| names.contains(&a.as_str())) else {
+                continue;
+            };
+            scripts += 1;
+            for bad in ["/etc", "/run/natlabb/svc/../../etc", "a b; reboot"] {
+                let mut argv = c.argv.clone();
+                argv[at + 1] = bad.into();
+                assert!(check(&argv).is_err(), "{argv:?}");
+            }
+            let mut argv = c.argv.clone();
+            argv.push("extra".into());
+            assert!(check(&argv).is_err(), "{argv:?}");
+        }
+        assert!(scripts >= 4, "{scripts}");
+        // Programmen: bara i en namnrymd respektive bara utanför.
+        let exe = crate::rstpd::exe();
+        let dir = crate::matvarden::exporter_dir("r1");
+        ok(&format!("ip netns exec r1 {exe} matvarden {dir}"));
+        deny(&format!("{exe} matvarden {dir}"));
+        deny(&format!("ip netns exec r1 {exe} matvarden /etc"));
+        ok(&format!(
+            "ip netns exec p {exe} matvarden-api 9090 /api/v1/alerts"
+        ));
+        deny(&format!(
+            "ip netns exec p {exe} matvarden-api 9090 /api/v1/admin/tsdb/snapshot"
+        ));
+        deny(&format!("{exe} matvarden-api 9090 /api/v1/alerts"));
+        ok(&format!("{exe} grafana-vidare grafana 10.1.0.6"));
+        deny(&format!("{exe} grafana-vidare grafana 0.0.0.0"));
+        deny(&format!("{exe} grafana-vidare 'a;b' 10.1.0.6"));
+        deny(&format!("ip netns exec r1 {exe} grafana-vidare grafana 10.1.0.6"));
+        deny(&format!("{exe} grafana-forbered /etc http://10.1.0.5:9090"));
+        // Containern startas bara på det sätt planen gör.
+        for engine in [crate::model::Engine::Docker, crate::model::Engine::Podman] {
+            let mut node = t.nodes.iter().find(|n| n.container.grafana).unwrap().clone();
+            node.container.engine = engine;
+            let run = crate::matvarden::grafana::run_for(&node, Some("natlabb"));
+            check(&run).unwrap_or_else(|e| panic!("{run:?}: {e}"));
+            for extra in ["--privileged", "-v=/:/host"] {
+                let mut bad = run.clone();
+                bad.insert(bad.len() - 1, extra.into());
+                assert!(check(&bad).is_err(), "{bad:?}");
+            }
+        }
+    }
 }

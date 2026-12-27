@@ -176,6 +176,8 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             n.switch.stp || n.switch.rstp || !n.switch.vxlans.is_empty(),
         ),
         ("containerns kommando", !n.container.command.is_empty()),
+        ("Mätvärden", n.metrics.is_some()),
+        ("Grafanas datakälla och paneler", n.container.grafana),
     ]
     .into_iter()
     .filter_map(|(what, has)| has.then_some(what))

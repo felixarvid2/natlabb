@@ -61,6 +61,18 @@ impl App {
             );
             return;
         };
+        let elsewhere = self.applied.as_ref().is_some_and(|t| {
+            t.nodes
+                .iter()
+                .any(|n| n.name == name && n.machine.is_some_and(|m| m != crate::machines::LOCAL))
+        });
+        if elsewhere {
+            self.message(
+                tr("Grafana"),
+                tr("Grafana körs på en annan dator. Öppna den därifrån."),
+            );
+            return;
+        }
         if let Some((_, node, port)) = &self.matt.forward
             && *node == name
         {

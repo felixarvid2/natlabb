@@ -1254,6 +1254,18 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Loggserver"), tr("Protokoll")], &logs);
+    let measured: Vec<Vec<String>> = crate::matvarden::measured(t)
+        .map(|n| {
+            let probes: Vec<String> = n
+                .metrics
+                .iter()
+                .flat_map(|m| &m.probes)
+                .map(|p| format!("{} {}", p.kind.name(), p.target))
+                .collect();
+            vec![n.name.clone(), probes.join(", ")]
+        })
+        .collect();
+    table(&mut b, &[tr("Mätt enhet"), tr("Prober")], &measured);
     let flows: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -1796,6 +1808,28 @@ fn service_details(s: &Service) -> Vec<String> {
         ServiceKind::Ntp => push(tr("tillåtna nät"), addrs(&s.allowed_networks)),
         // Communitysträngen är hemlig och visas inte.
         ServiceKind::Monitor => push(tr("mål"), addrs(&s.targets)),
+        ServiceKind::Prometheus => {
+            let p = &s.prometheus;
+            push(tr("sparar"), trf(format!("{} timmar", p.retention())));
+            let a = &p.alerts;
+            let mut rules = Vec::new();
+            for (on, name) in [
+                (a.device_down, tr("enhet nere")),
+                (a.link_down, tr("länk nere")),
+                (a.neighbour_down, tr("routinggranne nere")),
+            ] {
+                if on {
+                    rules.push(name.to_string());
+                }
+            }
+            if a.loss_percent > 0 {
+                rules.push(trf(format!("förlust över {} %", a.loss_percent)));
+            }
+            if a.latency_ms > 0 {
+                rules.push(trf(format!("svarstid över {} ms", a.latency_ms)));
+            }
+            push(tr("larm"), rules.join(", "));
+        }
         // Lösenorden skrivs aldrig ut, bara namnen.
         ServiceKind::Mail => {
             push(tr("domän"), name(&s.mail_domain).unwrap_or_default());

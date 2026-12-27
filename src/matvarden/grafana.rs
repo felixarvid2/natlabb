@@ -508,6 +508,12 @@ pub fn forward_main(args: &[String]) -> anyhow::Result<()> {
 
 /// Varningar för en Grafana-enhet.
 pub fn problems(t: &Topology, n: &Node, warn: &mut dyn FnMut(String)) {
+    if n.machine.is_some_and(|m| m != crate::machines::LOCAL) {
+        warn(format!(
+            "Grafana på {} körs på en annan dator. Knappen Öppna Grafana når bara den här datorn.",
+            n.name
+        ));
+    }
     if !engine_ok(n.container.engine) {
         warn(format!(
             "{}: {} finns inte på datorn, så Grafana startas inte. Allt annat fungerar.",

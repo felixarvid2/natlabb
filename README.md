@@ -151,6 +151,29 @@ Begränsningar:
 
 `tests/real_flode.rs` provar det på riktigt.
 
+## Mätvärden med Prometheus och Grafana
+
+Slå på **Mätvärden** på en enhet (egenskapspanelen) och lägg till **Prometheus** från paletten på en dator
+i samma nät. Vid bygget startar Nätlabb en egen liten exportör i varje mätt enhets namnrymd (port 9100, inte som
+root): byte, paket, fel och tapp per gränssnitt, om gränssnittet är uppe, antal rutter och grannar, TCP-uttag,
+om tjänsterna lyssnar, OSPF- och BGP-grannar och ping eller HTTP-prober till mål du väljer. `prometheus-node-exporter`
+används inte, eftersom den visar datorns egna värden i varje namnrymd.
+
+* Prometheus körs i enhetens namnrymd som användaren `prometheus`, med egna data under `/run/natlabb`. Hur länge
+  och hur mycket som sparas är begränsat. Mållistan följer ritningen utan omstart.
+* Larmregler (enhet nere, länk nere, routinggranne nere, förlust, svarstid) ställs in på tjänsten. Larmen syns på
+  enheterna och i fönstret **Mätvärden**. Ingenting skickas ut ur labbet.
+* Fönstret **Mätvärden** visar tidsserier med färdiga frågor och ett PromQL-fält.
+* `sudo natlabb matt labb.json --fraga 'natlabb_interface_up' [--minuter N] [--json]` frågar från terminalen, och
+  MCP-verktyget `natlabb_metrics` gör samma sak.
+* **Grafana** (kräver Docker eller Podman) är en container med en fast version av `grafana/grafana`, två färdiga
+  paneler (Nätöversikt och En enhet) och anonym läsåtkomst. Adminlösenordet slumpas vid bygget. **Öppna Grafana**
+  startar en vidarekoppling som bara lyssnar på 127.0.0.1 och slutar med programmet. Utan Docker eller Podman
+  fungerar allt annat. Det går bara när Grafana körs på samma dator.
+
+Mallen **Mätvärden med Prometheus och Grafana** visar allt. Exporten till Ansible och containerlab tar inte med
+mätvärdena eller Grafanas paneler och säger det.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:

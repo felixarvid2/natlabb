@@ -158,5 +158,19 @@
  "länken {i} på {d} är nere": "link {i} on {d} is down",
  "{d} har tappat grannen {n}": "{d} lost the neighbour {n}",
  "{d} tappar {v} % mot {m}": "{d} loses {v} % to {m}",
- "{d} har {v} ms till {m}": "{d} has {v} ms to {m}"
+ "{d} har {v} ms till {m}": "{d} has {v} ms to {m}",
+ "{}: mätvärdesexportören (körs bara i Nätlabb)": "{}: the metrics exporter (runs only in Nätlabb)",
+ "{}: Grafanas datakälla och paneler (körs bara i Nätlabb)": "{}: Grafana's data source and dashboards (runs only in Nätlabb)",
+ "Grafanas datakälla och paneler": "Grafana's data source and dashboards",
+ "sparar": "keeps",
+ "{} timmar": "{} hours",
+ "enhet nere": "device down",
+ "länk nere": "link down",
+ "routinggranne nere": "routing neighbour down",
+ "förlust över {} %": "loss above {} %",
+ "svarstid över {} ms": "response time above {} ms",
+ "Mätt enhet": "Measured device",
+ "Prober": "Probes",
+ "Grafana på {} körs på en annan dator. Knappen Öppna Grafana når bara den här datorn.": "Grafana on {} runs on another computer. The Open Grafana button only reaches this computer.",
+ "Grafana körs på en annan dator. Öppna den därifrån.": "Grafana runs on another computer. Open it from there."
 }
