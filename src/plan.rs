@@ -29,6 +29,7 @@ use crate::lldp;
 use crate::mail;
 use crate::mcast;
 use crate::mlag;
+use crate::zerotrust;
 use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
     VlanMode, Vxlan, is_v6,
@@ -2045,6 +2046,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Åtkomstgatewayen behöver ritningen: användarna och backenderna.
+            if zerotrust::is_gateway(&n.ns.services[i]) {
+                if services::installed(n.ns.services[i].engine) {
+                    c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), zerotrust::start_argv(n, i)));
+                }
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -2077,6 +2086,26 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             .flat_map(|(_, setup, start)| [setup, start]),
     );
     steps.extend(step("Tjänster", c));
+
+    // Bara gatewayen får nå skyddade backends (se `zerotrust`).
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.netns().is_some()) {
+        let wanted = sel.node(n.id) && !zerotrust::protection(t, n.id).is_empty();
+        if wanted || sel.zt_protect.contains(&n.id) {
+            c.push(in_ns_v(n.netns(), zerotrust::protect_argv(t, n.id)));
+        }
+    }
+    steps.extend(step("Skydd bakom gatewayen", c));
+
+    // En ändrad policy läses om utan att gatewayen startas om.
+    let mut c = Vec::new();
+    for (n, i) in zerotrust::gateways(t) {
+        if sel.zt_policy.contains(&n.id) && services::installed(n.ns.services[i].engine) {
+            c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
+            c.push(cmd_v(zerotrust::reload_argv(n, i)));
+        }
+    }
+    steps.extend(step("Åtkomstpolicy", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
@@ -2746,6 +2775,10 @@ struct Sel {
     lldp: HashSet<NodeId>,
     /// Orörda noder vars flödesexport ska startas om.
     flow: HashSet<NodeId>,
+    /// Gatewayer vars policy ska läsas om.
+    zt_policy: HashSet<NodeId>,
+    /// Noder vars skydd bakom en gateway ska skrivas om.
+    zt_protect: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2781,6 +2814,8 @@ impl Sel {
             rstp: HashSet::new(),
             lldp: HashSet::new(),
             flow: HashSet::new(),
+            zt_policy: HashSet::new(),
+            zt_protect: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2829,6 +2864,8 @@ impl Sel {
             frr: nodes(&self.frr),
             lldp: nodes(&self.lldp),
             flow: nodes(&self.flow),
+            zt_policy: nodes(&self.zt_policy),
+            zt_protect: nodes(&self.zt_protect),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -2898,7 +2935,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
-                if o.ns.services != n.ns.services
+                // Gatewayens policy läses om för sig (se nedan).
+                let plain = |s: &[crate::model::Service]| -> Vec<crate::model::Service> {
+                    s.iter()
+                        .cloned()
+                        .map(|mut x| {
+                            x.zt = None;
+                            x
+                        })
+                        .collect()
+                };
+                if plain(&o.ns.services) != plain(&n.ns.services)
                     || o.ns.ntp_servers != n.ns.ntp_servers
                     || o.ns.syslog_server != n.ns.syslog_server
                     || o.ns.syslog_tcp != n.ns.syslog_tcp
@@ -3337,6 +3384,27 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // Åtkomstgatewayer vars filer ändrats men som inte startas om: policyn
+    // läses om. Skydden på backends skrivs om när de ändrats.
+    let zt_policy: HashSet<NodeId> = zerotrust::gateways(new)
+        .into_iter()
+        .filter(|(n, _)| !dn.contains(&n.id) && !svc_changed.contains(&n.id))
+        .filter(|(n, i)| {
+            old.node(n.id).is_some_and(|o| {
+                o.ns.services.get(*i).is_some_and(zerotrust::is_gateway)
+                    && zerotrust::setup_argv(old, o, *i) != zerotrust::setup_argv(new, n, *i)
+            })
+        })
+        .map(|(n, _)| n.id)
+        .collect();
+    let zt_protect: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+        .filter(|n| zerotrust::protect_argv(old, n.id) != zerotrust::protect_argv(new, n.id))
+        .map(|n| n.id)
+        .collect();
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3351,6 +3419,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             lldp: lldp.clone(),
             flow: flow.clone(),
+            zt_policy: zt_policy.clone(),
+            zt_protect: zt_protect.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3415,6 +3485,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             lldp: lldp.clone(),
             flow: flow.clone(),
+            zt_policy: zt_policy.clone(),
+            zt_protect: zt_protect.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3459,6 +3531,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp,
             lldp,
             flow,
+            zt_policy,
+            zt_protect,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3741,6 +3815,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
         {
             c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
+            if !zerotrust::gateways(t).is_empty() {
+                c.push(ign(cmd(&["rm", "-rf", zerotrust::CLIENT_DIR])));
+            }
             c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
         }
     }

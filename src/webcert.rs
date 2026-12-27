@@ -45,6 +45,7 @@ pub fn supported(s: &Service) -> bool {
     matches!(
         (s.kind, s.engine),
         (ServiceKind::Web, ServiceEngine::Nginx | ServiceEngine::Apache)
+            | (ServiceKind::AccessGateway, ServiceEngine::Nginx)
             | (
                 ServiceKind::Balancer,
                 ServiceEngine::Nginx | ServiceEngine::Haproxy
@@ -52,9 +53,9 @@ pub fn supported(s: &Service) -> bool {
     )
 }
 
-/// Svarar tjänsten på HTTPS?
+/// Svarar tjänsten på HTTPS? En åtkomstgateway gör det alltid.
 pub fn enabled(s: &Service) -> bool {
-    s.https && supported(s)
+    (s.https || crate::zerotrust::is_gateway(s)) && supported(s)
 }
 
 /// Har ritningen någon HTTPS-tjänst?
@@ -72,7 +73,10 @@ pub fn trusts(n: &Node) -> bool {
         && n.ns.services.iter().all(|s| {
             matches!(
                 s.kind,
-                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::Dns
+                ServiceKind::Web
+                    | ServiceKind::Balancer
+                    | ServiceKind::Dns
+                    | ServiceKind::AccessGateway
             )
         })
 }
@@ -159,6 +163,15 @@ pub fn sans(t: &Topology, n: &Node, s: &Service) -> String {
     let addrs = node_addrs(t, n);
     let mut out = vec![format!("DNS:{label}.{DOMAIN}")];
     out.extend(dns_names(t, &addrs).into_iter().map(|d| format!("DNS:{d}")));
+    // Gatewayen ska ha programmens namn även innan DNS-posterna finns.
+    if crate::zerotrust::is_gateway(s) {
+        let c = crate::zerotrust::config_of(s);
+        for d in crate::zerotrust::apps(&c).iter().filter_map(|a| crate::zerotrust::dns_of(a)) {
+            out.push(format!("DNS:{d}"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|x| seen.insert(x.clone()));
+    }
     out.extend(addrs.iter().map(|a| format!("IP:{a}")));
     out.dedup();
     out.truncate(MAX_SANS);
@@ -192,6 +205,11 @@ pub fn state_ok(s: &str) -> bool {
     matches!(s, "normal" | "expired" | "unknownca")
 }
 
+/// Är `s` ordet för en åtkomstgateways klientcertifikat (se `crate::zerotrust`)?
+pub fn client_state_ok(s: &str) -> bool {
+    matches!(s, "klient" | "klient-kort")
+}
+
 /// En HTTPS-tjänst: nodens id, tjänstekatalogen, tillståndet och namnen.
 pub type Consumer = (NodeId, String, &'static str, String);
 
@@ -203,6 +221,14 @@ pub fn consumers(t: &Topology, wanted: &dyn Fn(NodeId) -> bool) -> Vec<Consumer>
             if enabled(s) {
                 let dir = crate::services::paths_of(&n.name, s, i).dir;
                 out.push((n.id, dir, state_word(s.web_cert), sans(t, n, s)));
+                // Och klientcertifikaten för gatewayns användare.
+                if crate::zerotrust::is_gateway(s) {
+                    for (dir, word, ident) in crate::zerotrust::clients(t, s) {
+                        if !out.iter().any(|o: &Consumer| o.1 == dir) {
+                            out.push((n.id, dir, word, ident));
+                        }
+                    }
+                }
             }
         }
     }
@@ -236,7 +262,9 @@ while [ "$#" -ge 3 ]; do
     state="$2"
     san="$3"
     shift 3
-    (umask 022; mkdir -p "$d")
+"#,
+        crate::zerotrust::issue_client!(),
+        r#"    (umask 022; mkdir -p "$d")
     mkdir -p "$d/tls"
     chmod 700 "$d/tls"
     genkey "$d/tls/web.key"
@@ -258,7 +286,9 @@ while [ "$#" -ge 3 ]; do
     cat "$d/tls/web.pem" "$d/tls/web.key" >"$d/tls/bundle.pem"
     openssl x509 -in "$d/tls/web.pem" -noout -subject -issuer -enddate -ext subjectAltName >"$d/tls/info.txt"
 done
-(umask 022; mkdir -p /run/natlabb/ca; cp "$t/ca/ca.pem" /run/natlabb/ca/ca.pem; chmod 644 /run/natlabb/ca/ca.pem)
+"#,
+        crate::zerotrust::root_crl!(),
+        r#"(umask 022; mkdir -p /run/natlabb/ca; cp "$t/ca/ca.pem" /run/natlabb/ca/ca.pem; chmod 644 /run/natlabb/ca/ca.pem)
 "#
     )
 }
@@ -354,7 +384,7 @@ pub fn signature(t: &Topology) -> Vec<Consumer> {
 /// Varningar om HTTPS för tjänsten `s`.
 pub fn problems(s: &Service) -> Vec<String> {
     let mut out = Vec::new();
-    if !s.https {
+    if !s.https || crate::zerotrust::is_gateway(s) {
         return out;
     }
     if !supported(s) {

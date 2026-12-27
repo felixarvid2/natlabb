@@ -267,7 +267,7 @@ pub struct Line {
 }
 
 /// Tar bort styrtecken och kortar raden.
-fn clean(line: &str) -> String {
+pub(crate) fn clean(line: &str) -> String {
     line.chars().filter(|c| !c.is_control()).take(LINE_MAX).collect()
 }
 

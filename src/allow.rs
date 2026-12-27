@@ -564,6 +564,10 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
             [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
             [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
+            // Åtkomstgatewayen läser om sin policy (se `crate::zerotrust`).
+            [h, f, p] if h == "-HUP" && f == "-F" && crate::services::path_ok(p) && p.ends_with("/service.pid") => {
+                Ok(())
+            }
             // dnsmasq avslutas genast vid rivning (se `dhcp::kill_argv`).
             [k, f, p] if k == "-9" && f == "-F" && run_path_ok(p) && p.ends_with(".pid") => Ok(()),
             // Feltestet stoppar en routingdemon i en nods namnrymd.
@@ -2353,9 +2357,13 @@ fn lab_pki(rest: &[String]) -> R {
         }
     }
     for w in web.chunks(3) {
-        if !crate::services::dir_ok(&w[0])
-            || !crate::webcert::state_ok(&w[1])
-            || !crate::webcert::sans_ok(&w[2])
+        let client = crate::webcert::client_state_ok(&w[1])
+            && crate::zerotrust::store_ok(&w[0])
+            && crate::zerotrust::ident_ok(&w[2]);
+        if !client
+            && (!crate::services::dir_ok(&w[0])
+                || !crate::webcert::state_ok(&w[1])
+                || !crate::webcert::sans_ok(&w[2]))
         {
             return Err(bad());
         }
@@ -2427,6 +2435,7 @@ fn rm(args: &[String]) -> R {
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || d == crate::webcert::CA_DIR
+                    || d == crate::zerotrust::CLIENT_DIR
                     || crate::pxe::node_dir_ok(d)
                     || netns_ssl_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2846,6 +2855,9 @@ enum Script {
     NtpSetup,
     NtpStart,
     NtpShow,
+    ZtSetup,
+    ZtStart,
+    ZtProtect,
     SyslogSetup,
     SyslogStart,
     SnmpSetup,
@@ -3103,6 +3115,24 @@ fn scripts() -> &'static [(String, Script)] {
         add(
             ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
             Script::NtpShow,
+        );
+        add(
+            ["sh", "-c", crate::zerotrust::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ZtSetup,
+        );
+        add(
+            ["sh", "-c", crate::zerotrust::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ZtStart,
+        );
+        add(
+            ["sh", "-c", crate::zerotrust::protect_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ZtProtect,
         );
         add(
             ["sh", "-c", crate::syslog::setup_script()]
@@ -4224,6 +4254,26 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
+        },
+        Script::ZtSetup => match rest {
+            [n, args @ ..]
+                if n == crate::zerotrust::SETUP_NAME && crate::zerotrust::setup_args_ok(args) =>
+            {
+                Ok(())
+            }
+            _ => Err("åtkomstgatewayens skript tar tjänstekatalogen, konfigurationen och certifikaten".into()),
+        },
+        Script::ZtStart => match rest {
+            [n, dir] if n == crate::zerotrust::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("åtkomstgatewayens startskript tar tjänstekatalogen".into()),
+        },
+        Script::ZtProtect => match rest {
+            [n, args @ ..]
+                if n == crate::zerotrust::PROTECT_NAME && crate::zerotrust::protect_args_ok(args) =>
+            {
+                Ok(())
+            }
+            _ => Err("skyddsskriptet tar portar och adresser".into()),
         },
         Script::SyslogSetup => match rest {
             [n, dir, conf] if n == crate::syslog::SETUP_NAME && crate::syslog::node_of(dir).is_some() => {
