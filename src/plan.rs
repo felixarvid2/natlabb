@@ -2138,7 +2138,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             // MQTT-mäklaren behöver ritningen: användarna och reglerna.
             if n.ns.services[i].kind == crate::model::ServiceKind::Mqtt {
-                if crate::iot::broker::installed() {
+                if can_run(crate::iot::broker::installed()) {
                     c.push(cmd_v(crate::iot::broker::setup_argv(t, n, i)));
                     c.push(in_ns_v(n.netns(), crate::iot::broker::start_argv(n, i)));
                 }

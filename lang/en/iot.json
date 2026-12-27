@@ -1,4 +1,9 @@
 {
+ "Läser av IoT-enheterna": "Reading the IoT devices",
+ "Skickar ett kommando till ett styrdon": "Sending a command to an actuator",
+ "IoT: sensorer och styrdon i det byggda nätet, deras värden, eller ett kommando till ett styrdon (kräver root för kommandon)": "IoT: sensors and actuators in the built network, their values, or a command to an actuator (commands need root)",
+ "Styrdonet som får kommandot": "The actuator that gets the command",
+ "Kommandot: on, off, lock, unlock, open eller close": "The command: on, off, lock, unlock, open or close",
  "iot-agent tar device, motor eller send med ett ämne och ett kommando": "iot-agent takes device, motor or send with a topic and a command",
  "MQTT-skriptet tar en tjänstekatalog och fyra filer": "the MQTT script takes a service directory and four files",
  "MQTT-startskriptet tar en tjänstekatalog, programmet och en port": "the MQTT start script takes a service directory, the program and a port",
