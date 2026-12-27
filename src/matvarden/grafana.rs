@@ -516,7 +516,7 @@ pub fn problems(t: &Topology, n: &Node, warn: &mut dyn FnMut(String)) {
     }
     if !engine_ok(n.container.engine) {
         warn(format!(
-            "{}: {} finns inte på datorn, så Grafana startas inte. Allt annat fungerar.",
+            "{}: {} är inte installerat, så Grafana startas inte. Allt annat fungerar.",
             n.name,
             n.container.engine.label()
         ));

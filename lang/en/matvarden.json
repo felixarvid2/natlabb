@@ -97,7 +97,7 @@
  "kunde inte ge Grafana lösenordet": "could not give Grafana the password",
  "användning: grafana-vidare NAMNRYMD ADRESS": "usage: grafana-vidare NAMESPACE ADDRESS",
  "kunde inte öppna en port": "could not open a port",
- "{}: {} finns inte på datorn, så Grafana startas inte. Allt annat fungerar.": "{}: {} is not on the computer, so Grafana is not started. Everything else works.",
+ "{}: {} är inte installerat, så Grafana startas inte. Allt annat fungerar.": "{}: {} is not installed, so Grafana is not started. Everything else works.",
  "Grafana på {} har ingen Prometheus att läsa. Lägg till en.": "Grafana on {} has no Prometheus to read. Add one.",
  "Grafana på {} når inte Prometheus: kontrollera adresserna.": "Grafana on {} cannot reach Prometheus: check the addresses.",
  "Grafana på {} behöver en IPv4-adress.": "Grafana on {} needs an IPv4 address.",
