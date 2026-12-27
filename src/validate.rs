@@ -2106,7 +2106,7 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 Some(n.id),
                 None,
                 format!(
-                    "FRR:s modul för RPKI saknas, så {} kontrollerar inte rutterna. Installera paketet frr-rpki-rtrlib.",
+                    "Paketet frr-rpki-rtrlib är inte installerat, så {} kontrollerar inte rutterna med RPKI.",
                     n.name
                 ),
             );
