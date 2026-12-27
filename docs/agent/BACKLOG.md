@@ -1383,7 +1383,7 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   telefonen, DSCP EF/CS3, fönstret Telefoni, `natlabb ring`, MCP `natlabb_call_start`/`natlabb_get_calls`, förlust, jitter, tur och
   retur, MOS och inspelning, mallen `telefoni`. Begränsningar: bara IPv4 och en dator, ingen LLDP-MED, ingen DHCP på röst-VLAN, samtal
   högst 60 s, ingen röstbrevlåda, NAT mellan telefon och växel är inte provat, vägspårningen visar datorn bakom en telefon som
-  ansluten till switchen. Det riktiga testet `tests/real_telefoni.rs` har körts i VM med kärna 6.8.
+  ansluten till switchen. Det riktiga testet `tests/real_telefoni.rs` har körts i VM med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
