@@ -265,6 +265,7 @@ fn acl6_lab(p: &str) -> Topology {
         }
     }
     for n in &mut t.nodes {
+        n.ns.disable_ipv6 = false;
         if !n.ns.gateway.is_empty() {
             let net: u8 = n.ns.gateway.split('.').nth(2).unwrap().parse().unwrap();
             n.ns.gateway6 = format!("2001:db8:{net}::1");
