@@ -106,7 +106,7 @@
  "Näten i {} överlappar tunnlarnas adresser 100.100.0.0/16.": "The networks in {} overlap the tunnel addresses 100.100.0.0/16.",
  "Underlagets adress {} i {} ligger i ett nät bakom {}: tunneln skulle gå genom sig själv.": "The underlay address {} in {} is in a network behind {}: the tunnel would go through itself.",
  "{} når inte {} i underlaget {}. Ange en gateway för underlaget eller en rutt.": "{} cannot reach {} in the underlay {}. Set a gateway for the underlay or a route.",
- "wireguard-tools saknas på den här datorn, så inga SD-WAN-tunnlar kan byggas.": "wireguard-tools is missing on this computer, so no SD-WAN tunnels can be built.",
+ "wireguard-tools är inte installerat på den här datorn, så inga SD-WAN-tunnlar kan byggas.": "wireguard-tools is not installed on this computer, so no SD-WAN tunnels can be built.",
  "SD-WAN-agenten startade inte": "the SD-WAN agent did not start",
  "startar SD-WAN-agenten på {ns}": "starts the SD-WAN agent on {ns}",
  "{} mot {}: {}": "{} to {}: {}",
