@@ -1,5 +1,9 @@
 # Ändringslogg
 
+## Kommande
+
+- **Import från Juniper och MikroTik:** `show configuration` från Junos och `/export` från RouterOS blir en ritning, även blandat med Cisco i samma nät. Rapporten visar vad som inte följde med. Lösenord och nycklar tas aldrig med. Arkiv-menyn, `natlabb import` eller genom en AI.
+
 ## 0.12.0
 
 - **Kubernetes (k3s):** Kubernetes-noder i Docker eller Podman blir ett kluster i ritningens nät, med appar, repliker och NodePort. Tunnlarna mellan noderna syns i ritningen, och paketflödet visar vägen genom VXLAN till podden. Labbet behöver inget internet när avbilderna är hämtade. Noderna kör med full tillgång till datorn (`--privileged`), och det godkänner du när du bygger. Ny mall: `kubernetes`. `natlabb kubectl`.
