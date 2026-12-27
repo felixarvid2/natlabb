@@ -450,10 +450,11 @@ fn tre_servrar_startar_etcd_och_ansluter() {
     let r = runs(&p);
     assert_eq!(r.len(), 4);
     assert!(r[0].init && r[0].peer.is_none());
+    assert!(r[0].argv().iter().any(|a| a == BOOT_HA_SCRIPT));
     for s in &r[1..3] {
         assert!(!s.init);
         assert_eq!(s.peer.unwrap().to_string(), "10.60.0.11");
-        assert!(s.argv().iter().any(|a| a == BOOT_JOIN_SCRIPT));
+        assert!(s.argv().iter().any(|a| a == BOOT_HA_SCRIPT));
     }
     assert_eq!(r[3].join.unwrap().to_string(), "10.60.0.11");
     for a in &argvs(&p) {
@@ -467,8 +468,8 @@ fn tre_servrar_startar_etcd_och_ansluter() {
         r[0].argv()
             .iter()
             .map(|a| {
-                if a == BOOT_SCRIPT {
-                    BOOT_JOIN_SCRIPT.to_string()
+                if a == BOOT_HA_SCRIPT {
+                    BOOT_SCRIPT.to_string()
                 } else {
                     a.clone()
                 }

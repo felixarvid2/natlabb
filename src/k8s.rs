@@ -567,9 +567,10 @@ printf 'nameserver %s\n' "$dns" > /var/lib/rancher/k3s/natlabb-resolv.conf
 /// kärninställningar: `/proc/sys/kernel` och `vm` blir skrivskyddade, och de
 /// värden kubelet vill ha läggs som filer ovanpå, så att den inte skriver. `$0` = [`BOOT_NAME`], sedan gränssnitt, namnserver och k3s argument.
 pub const BOOT_SCRIPT: &str = concat!(boot_head!(), "exec /bin/k3s \"$@\"\n");
-/// Samma, för en server som ansluter till en annan: k3s avslutas om den första
-/// servern inte är redo, eller om en annan just går med i etcd, och startas då om.
-pub const BOOT_JOIN_SCRIPT: &str = concat!(boot_head!(), "while :; do /bin/k3s \"$@\"; sleep 10; done\n");
+/// Samma, för servrar i ett kluster med flera: k3s avslutas om den första inte
+/// är redo, om en annan just går med i etcd eller om den tappar ledarskapet när
+/// datorn är långsam, och startas då om.
+pub const BOOT_HA_SCRIPT: &str = concat!(boot_head!(), "while :; do /bin/k3s \"$@\"; sleep 10; done\n");
 pub const BOOT_NAME: &str = "natlabb-k3s";
 
 /// Allt som avgör hur en nod startas.
@@ -637,8 +638,8 @@ impl RunSpec {
             "/bin/sh",
             self.image,
             "-c",
-            if self.peer.is_some() {
-                BOOT_JOIN_SCRIPT
+            if self.init || self.peer.is_some() {
+                BOOT_HA_SCRIPT
             } else {
                 BOOT_SCRIPT
             },
