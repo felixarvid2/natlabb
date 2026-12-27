@@ -139,6 +139,9 @@ pub struct Topology {
     /// Kubernetes-klustrens inställningar och appar, se `crate::k8s`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clusters: Vec<crate::k8s::Cluster>,
+    /// SD-WAN-nätet, se `crate::sdwan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdwan: Option<Box<crate::sdwan::Sdwan>>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -160,6 +163,7 @@ impl Default for Topology {
             local_address: String::new(),
             traffic: Default::default(),
             clusters: Vec::new(),
+            sdwan: None,
             here: None,
         }
     }
@@ -2884,6 +2888,9 @@ impl Topology {
     pub fn remove_node(&mut self, id: NodeId) {
         self.nodes.retain(|n| n.id != id);
         self.links.retain(|l| l.a.node != id && l.b.node != id);
+        if let Some(s) = &mut self.sdwan {
+            s.forget(id);
+        }
     }
 
     pub fn remove_link(&mut self, id: LinkId) {

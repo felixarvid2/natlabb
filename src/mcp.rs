@@ -351,6 +351,24 @@ fn edit_schema() -> Value {
                     "node_port": {"type": "integer", "description": "30000-32767; 0 = chosen (30080 + position)"}
                 }, "required": ["name", "image"], "additionalProperties": false}}
             }), &["cluster"]),
+            op("set_sdwan", "SD-WAN between routers: WireGuard tunnels over each underlay colour (e.g. internet, mpls) that both ends have, measured by an agent that picks the path per application class. Replaces the whole SD-WAN; sdwan null removes it. Each member needs forwarding and 1-4 underlays (its WAN interfaces); prefixes default to the router's other connected networks. With hub all tunnels go to it. classes empty gives Samtal (DSCP 46), Video (34), Affärssystem (18) and Övrigt.", json!({
+                "sdwan": {"type": ["object", "null"], "properties": {
+                    "members": {"type": "array", "items": {"type": "object", "properties": {
+                        "device": {"type": "string"},
+                        "underlays": {"type": "array", "items": {"type": "object", "properties": {
+                            "colour": {"type": "string"}, "iface": {"type": "string"}, "gateway": {"type": "string"}},
+                            "required": ["colour", "iface"]}},
+                        "prefixes": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["device", "underlays"]}},
+                    "hub": {"type": "string"},
+                    "classes": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"}, "dscp": {"type": "integer"}, "proto": {"type": "string"},
+                        "port": {"type": "integer"}, "port_to": {"type": "integer"}, "net": {"type": "string"},
+                        "loss": {"type": "integer"}, "latency": {"type": "integer"}, "jitter": {"type": "integer"},
+                        "prefer": {"type": "string"}, "share": {"type": "boolean"}},
+                        "required": ["name", "loss", "latency", "jitter"]}}},
+                    "required": ["members"]}
+            }), &["sdwan"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
                 "kubernetes": {"type": "string", "enum": ["server", "agent", "off"], "description": "Container only: make it a k3s node (runs --privileged, full access to the computer: tell the user). One server per cluster; every node needs a static address and a gateway"},
@@ -521,7 +539,7 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 19] = [
+const READ_ONLY: [&str; 20] = [
     "natlabb_export",
     "natlabb_snapshot_list",
     "natlabb_list_machines",
@@ -532,6 +550,7 @@ const READ_ONLY: [&str; 19] = [
     "natlabb_list_vm_images",
     "natlabb_list_containers",
     "natlabb_kubernetes",
+    "natlabb_sdwan",
     "natlabb_routes",
     "natlabb_mac_table",
     "natlabb_neighbors",
@@ -783,6 +802,12 @@ fn tool_list() -> Vec<Value> {
             "natlabb_kubernetes",
             "Read the built Kubernetes (k3s) clusters: nodes (ready, pod subnet), pods (node, address, state, restarts), services with NodePort and warnings in plain Swedish. Change clusters with natlabb_edit (set_device kubernetes, set_cluster).",
             json!({"cluster": {"type": "string", "description": "Only this cluster; default all"}}),
+            &[],
+        ),
+        tool(
+            "natlabb_sdwan",
+            "Read the built SD-WAN: per office and tunnel the latency (one way), jitter, loss and MOS, the path each application class uses now and the log of path switches with reasons. Change the SD-WAN with natlabb_edit set_sdwan.",
+            json!({}),
             &[],
         ),
         tool(
@@ -1120,6 +1145,7 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .filter(|v| !v.is_empty())
                 .map(String::from),
         },
+        "natlabb_sdwan" => Request::Sdwan,
         "natlabb_list_containers" => Request::ListContainers {
             engine: match args
                 .get("engine")
@@ -1395,6 +1421,7 @@ mod tests {
                 "natlabb_azure_power",
                 "natlabb_list_containers",
                 "natlabb_kubernetes",
+                "natlabb_sdwan",
                 "natlabb_list_vm_images",
                 "natlabb_export",
                 "natlabb_snapshot_save",
@@ -1422,7 +1449,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 24);
+        assert_eq!(ops.len(), 25);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops

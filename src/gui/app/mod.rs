@@ -50,6 +50,8 @@ mod kommandorad_feat;
 mod live_feat;
 #[path = "../mcast_win.rs"]
 mod mcast_win;
+#[path = "../sdwan_feat.rs"]
+mod sdwan_feat;
 #[path = "../speedtest_feat.rs"]
 mod speedtest_feat;
 #[path = "../trace_feat.rs"]
@@ -275,6 +277,7 @@ impl eframe::App for App {
         self.ct_windows(&ctx);
         self.k8s_tick(&ctx);
         self.k8s_window(&ctx);
+        self.sdwan_window(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);

@@ -602,6 +602,39 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Delete;
             }
         }
+        ["sh", "-c", script, _, _, _, iface, _] if *script == crate::sdwan::wg_setup_script() => {
+            i.res = Some(Resource::new(ResKind::Link, iface, ns));
+            i.effect = Effect::Create;
+            if !in_created {
+                i.undo = Some(in_ns(ns, &["ip", "link", "del", "dev", iface]));
+            }
+        }
+        ["sh", "-c", script, _, dir, ..] if *script == crate::sdwan::start_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("sdwan-agent {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(in_ns(
+                ns,
+                &[
+                    "sh",
+                    "-c",
+                    crate::sdwan::down_script(),
+                    crate::sdwan::DOWN_NAME,
+                    dir,
+                ],
+            ));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::sdwan::down_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("sdwan-agent {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, ..] if *script == crate::portsecurity::guard_script() => {
             // Vakten skriver pid-filen och stängs av med stoppskriptet.
             let pid = a.get(7).copied().unwrap_or(crate::portsecurity::RUN_DIR);

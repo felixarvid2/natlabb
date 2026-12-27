@@ -108,6 +108,65 @@ pub enum IsisSet {
     Config(Box<crate::isis::Isis>),
 }
 
+/// Ett kontor i [`Edit::SetSdwan`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SdwanMemberSpec {
+    pub device: String,
+    pub underlays: Vec<crate::sdwan::Underlay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefixes: Vec<String>,
+}
+
+/// SD-WAN-nätet i [`Edit::SetSdwan`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SdwanSpec {
+    pub members: Vec<SdwanMemberSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<String>,
+    /// Tom lista: standardklasserna.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<crate::sdwan::Class>,
+}
+
+fn set_sdwan(t: &mut Topology, spec: Option<&SdwanSpec>) -> anyhow::Result<String> {
+    use anyhow::bail;
+
+    let Some(spec) = spec else {
+        t.sdwan = None;
+        return Ok("Tog bort SD-WAN.".into());
+    };
+    let mut members = Vec::new();
+    for m in &spec.members {
+        let id = find_node(t, &m.device)?;
+        if !t.node(id).is_some_and(crate::sdwan::capable) {
+            bail!("SD-WAN gäller en router, inte {}.", m.device);
+        }
+        members.push(crate::sdwan::Member {
+            node: id,
+            underlays: m.underlays.clone(),
+            prefixes: m.prefixes.clone(),
+        });
+    }
+    let hub = spec.hub.as_deref().map(|h| find_node(t, h)).transpose()?;
+    if hub.is_some_and(|h| !members.iter().any(|m| m.node == h)) {
+        bail!("Navet måste vara med i SD-WAN.");
+    }
+    for m in &members {
+        if let Some(n) = t.node_mut(m.node) {
+            n.ns.forwarding = true;
+        }
+    }
+    let n = members.len();
+    t.sdwan = Some(Box::new(crate::sdwan::Sdwan {
+        members,
+        hub,
+        classes: spec.classes.clone(),
+    }));
+    Ok(format!("SD-WAN med {n} kontor."))
+}
+
 /// En ändring av ritningen. Enheter anges med namn, så att en AI kan använda dem.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -264,6 +323,10 @@ pub enum Edit {
         priority: Option<u16>,
         /// Sekunder, 4-30. 0 = standard (15).
         forward_delay: Option<u8>,
+    },
+    /// SD-WAN: ersätter hela nätet (`null` tar bort det). Enheterna anges med namn.
+    SetSdwan {
+        sdwan: Option<SdwanSpec>,
     },
     /// Ändra ett Kubernetes-klusters inställningar (fält som är `None` lämnas).
     SetCluster {
@@ -866,6 +929,8 @@ pub enum Request {
         #[serde(default)]
         engine: Option<Engine>,
     },
+    /// SD-WAN-tunnlarnas mätvärden, vald väg per klass och byten (`data`).
+    Sdwan,
     /// Noder, poddar och tjänster i det byggda Kubernetes-klustren (`data`).
     Kubernetes {
         #[serde(default)]
@@ -1063,6 +1128,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Ändrade Kubernetes-klustret \"{cluster}\"."))
         }
+        Edit::SetSdwan { sdwan } => set_sdwan(t, sdwan.as_ref()),
         Edit::RemoveDevice { name } => {
             let id = find_node(t, name)?;
             t.remove_node(id);

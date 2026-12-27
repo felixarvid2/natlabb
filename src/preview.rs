@@ -201,6 +201,7 @@ pub fn preview_with(
                 .or_else(|| crate::nat64::start_line(&c.argv))
                 .or_else(|| crate::wifi::start_line(&c.argv))
                 .or_else(|| crate::k8s::start_line(&c.argv))
+                .or_else(|| crate::sdwan::start_line(&c.argv))
         })
         .collect();
 

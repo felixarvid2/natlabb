@@ -4,6 +4,7 @@
 
 - **Flöden över tid (NetFlow och sFlow):** routrar, datorer och Linuxbryggor skickar NetFlow v9 eller IPFIX, och Open vSwitch sFlow, till en insamlare i labbet. Fönstret Flöden visar vem som pratar med vem, topplistor och takt över tid. `natlabb flode`, `show ip cache flow` och ny mall: `flode`.
 - **Import från Juniper och MikroTik:** `show configuration` från Junos och `/export` från RouterOS blir en ritning, även blandat med Cisco i samma nät. Rapporten visar vad som inte följde med. Lösenord och nycklar tas aldrig med. Arkiv-menyn, `natlabb import` eller genom en AI.
+- **SD-WAN:** krypterade tunnlar (WireGuard) mellan upp till åtta routrar med flera förbindelser. Varje programklass får den väg som håller dess krav på förlust, fördröjning och jitter, och byter själv när en förbindelse blir dålig. Fönstret SD-WAN, `show sdwan`, `natlabb sdwan` och ny mall: `sdwan`.
 
 ## 0.12.0
 
