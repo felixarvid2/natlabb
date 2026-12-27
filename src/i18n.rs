@@ -140,6 +140,7 @@ catalog![
     "flode",
     "gre",
     "kubernetes",
+    "k8smer",
     "sr",
     "import",
     "sdwan",

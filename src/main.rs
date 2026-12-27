@@ -100,6 +100,18 @@ enum Command {
         #[arg(last = true, required = true)]
         args: Vec<String>,
     },
+    /// Provar på riktigt om en app i ett byggt Kubernetes-kluster når en annan,
+    /// och säger vad ritningen säger. Kräver root.
+    K8sProva {
+        /// Labbfilen.
+        file: PathBuf,
+        /// Klustrets namn (oftast `k3s`).
+        cluster: String,
+        /// Appen försöket görs från (avbilden behöver wget).
+        from: String,
+        /// Appen försöket går till.
+        to: String,
+    },
     /// Filer och brev som filservrar och e-postservrar har sparat (kräver root).
     Data {
         #[command(subcommand)]
@@ -1092,6 +1104,37 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn k8s_prova(file: &std::path::Path, cluster: &str, from: &str, to: &str) -> anyhow::Result<()> {
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb k8s-prova FIL KLUSTER FRÅN TILL");
+        }
+        let t = Topology::load(file)?;
+        let run = |argv: Vec<String>| {
+            if let Err(e) = natlabb::allow::check(&argv) {
+                return natlabb::exec::Output {
+                    code: None,
+                    stdout: String::new(),
+                    stderr: e,
+                };
+            }
+            match std::process::Command::new(&argv[0]).args(&argv[1..]).output() {
+                Ok(o) => natlabb::exec::Output {
+                    code: o.status.code(),
+                    stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                },
+                Err(e) => natlabb::exec::Output {
+                    code: None,
+                    stdout: String::new(),
+                    stderr: e.to_string(),
+                },
+            }
+        };
+        let p = natlabb::k8s::probe(&t, cluster, from, to, &run).map_err(|e| anyhow::anyhow!(trl(&e).into_owned()))?;
+        println!("{}", trl(&p.message));
+        Ok(())
+    }
+
     fn container(cmd: ContainerCmd) -> anyhow::Result<()> {
         use natlabb::model::Engine;
         match cmd {
@@ -1521,6 +1564,7 @@ mod natlabb_cli {
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
             Command::Kubectl { file, cluster, args } => kubectl(&file, &cluster, args),
+            Command::K8sProva { file, cluster, from, to } => k8s_prova(&file, &cluster, &from, &to),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),

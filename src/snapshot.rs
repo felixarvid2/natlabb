@@ -670,6 +670,7 @@ fn k8s_state(t: &Topology, run: &Runner, st: &mut NetState) {
                 .pods
                 .iter()
                 .filter(|p| p.node == name && p.namespace == "default" && p.status == "Running")
+                .filter(|p| p.app != crate::k8s::INGRESS_NAME)
             {
                 *apps.entry(&p.app).or_default() += 1;
             }

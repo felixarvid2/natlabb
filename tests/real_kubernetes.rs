@@ -84,6 +84,7 @@ fn lab(e: Engine) -> Topology {
         port: 80,
         expose: Expose::NodePort,
         node_port: 30080,
+        ..Default::default()
     }];
     t
 }

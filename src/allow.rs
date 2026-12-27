@@ -2959,6 +2959,7 @@ enum Script {
     CtRm,
     K8sImages,
     K8sApply,
+    K8sApplyMore,
     K8sImport,
     K8sForget,
     K8sClean,
@@ -3009,8 +3010,12 @@ fn scripts() -> &'static [(String, Script)] {
             Script::K8sImages,
         );
         add(
-            crate::k8s::apply_argv(crate::model::Engine::Docker, "c", 1, "{}"),
+            crate::k8s::apply_argv(crate::model::Engine::Docker, "c", 1, "{}", false),
             Script::K8sApply,
+        );
+        add(
+            crate::k8s::apply_argv(crate::model::Engine::Docker, "c", 1, "{}", true),
+            Script::K8sApplyMore,
         );
         add(
             crate::k8s::import_argv(crate::model::Engine::Docker, "c"),
@@ -3462,7 +3467,10 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
             // Vaktens argument är hela kommandon (skripten har radbrytningar); de
             // kontrolleras ett och ett.
             // Manifestet är ett långt argument; `k8s::manifest_ok` kontrollerar det.
-            if !matches!(*kind, Script::FaultGuard | Script::K8sApply) {
+            if !matches!(
+                *kind,
+                Script::FaultGuard | Script::K8sApply | Script::K8sApplyMore
+            ) {
                 plain_all(rest)?;
             }
             script_args(ctx, *kind, rest)
@@ -4922,9 +4930,13 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("avbildsskriptet för Kubernetes tar motor, katalog, MB och avbilder".into()),
         },
-        Script::K8sApply => match rest {
+        Script::K8sApply | Script::K8sApplyMore => match rest {
             [n, e, name, dir, nodes, manifest]
-                if n == crate::k8s::APPLY_NAME && *dir == crate::k8s::data_dir(name) =>
+                if (if matches!(kind, Script::K8sApply) {
+                    n == crate::k8s::APPLY_NAME
+                } else {
+                    n == crate::k8s::APPLY_MORE_NAME
+                }) && *dir == crate::k8s::data_dir(name) =>
             {
                 need_engine(e)?;
                 need_container("Containern", name)?;
@@ -5061,7 +5073,7 @@ fn engine(ctx: Ctx, prog: &str, args: &[String]) -> R {
     }
     plain_all(args)?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    if crate::k8s::read_kubectl_ok(&a) {
+    if crate::k8s::read_kubectl_ok(&a) || crate::k8s::probe_ok(&a) {
         return Ok(());
     }
     match a.as_slice() {

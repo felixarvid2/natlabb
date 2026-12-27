@@ -2020,12 +2020,30 @@ fn kubernetes(o: &mut String, t: &Topology) {
                     a.replicas.to_string(),
                     a.port.to_string(),
                     crate::k8s::node_port(&c, i).map_or(String::new(), |p| p.to_string()),
+                    if a.host.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", a.host, if a.path.is_empty() { "/" } else { &a.path })
+                    },
+                    crate::k8s::access_text(a),
+                    a.volume
+                        .as_ref()
+                        .map_or(String::new(), |v| format!("{} ({} MB)", v.path, v.size_mb)),
                 ]
             })
             .collect();
         table(
             &mut b,
-            &[tr("App"), tr("Avbild"), tr("Repliker"), tr("Port"), "NodePort"],
+            &[
+                tr("App"),
+                tr("Avbild"),
+                tr("Repliker"),
+                tr("Port"),
+                "NodePort",
+                "Ingress",
+                tr("Får nås av"),
+                tr("Volym"),
+            ],
             &apps,
         );
     }
