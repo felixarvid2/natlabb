@@ -52,13 +52,23 @@ pub fn check(t: &Topology, out: &mut Vec<Problem>) {
                 format!("Operatörsswitchen `{name}` (QinQ) stöder inte RSTP. Använd STP eller stäng av det."),
             );
         }
-        if sw.snooping.is_some() {
+        if sw.snooping.as_ref().is_some_and(|s| s.ipv4) {
             push(
                 Severity::Error,
                 Some(n.id),
                 None,
                 format!(
                     "DHCP snooping på `{name}` går inte ihop med QinQ: den ser inte in i kundens taggade ramar."
+                ),
+            );
+        }
+        if sw.snooping.as_ref().is_some_and(|s| s.ra_guard || s.dhcp6_guard) {
+            push(
+                Severity::Error,
+                Some(n.id),
+                None,
+                format!(
+                    "RA Guard och DHCPv6 Guard på `{name}` går inte ihop med QinQ: de ser inte in i kundens taggade ramar."
                 ),
             );
         }

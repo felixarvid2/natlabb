@@ -573,7 +573,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         [
             _,
-            crate::flode::COLLECTOR_COMMAND | crate::flode::EXPORT_COMMAND | crate::flode::RELAY_COMMAND,
+            crate::flode::COLLECTOR_COMMAND
+            | crate::flode::EXPORT_COMMAND
+            | crate::flode::RELAY_COMMAND
+            | crate::siem::COLLECTOR_COMMAND
+            | crate::siem::SOURCE_COMMAND
+            | crate::siem::SWITCH_COMMAND
+            | crate::matvarden::EXPORTER_COMMAND,
             dir,
             ..,
         ] => {
@@ -917,7 +923,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             if *script == crate::ntp::setup_script()
                 || *script == crate::syslog::setup_script()
                 || *script == crate::monitor::setup_script()
-                || *script == crate::monitor::agent_setup_script() =>
+                || *script == crate::monitor::agent_setup_script()
+                || *script == crate::zerotrust::setup_script() =>
         {
             // Skriptet skriver chronyds eller rsyslogs konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -929,7 +936,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             if *script == crate::ntp::start_script()
                 || *script == crate::syslog::start_script()
                 || *script == crate::monitor::start_script()
-                || *script == crate::monitor::agent_start_script() =>
+                || *script == crate::monitor::agent_start_script()
+                || *script == crate::zerotrust::start_script() =>
         {
             // Startskriptet startar chronyd eller rsyslogd och skriver pid-filen.
             let pid = a
@@ -939,6 +947,16 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::zerotrust::protect_script() => {
+            // Skyddet bakom en åtkomstgateway. Utan portar tas det bort.
+            i.res = Some(Resource::new(ResKind::Nft, crate::zerotrust::TABLE, ns));
+            if a.len() > 4 {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &a[..4]));
+            } else {
+                i.effect = Effect::Delete;
+            }
         }
         ["sh", "-c", script, ..] if *script == crate::vpn::openvpn_setup_script() => {
             // Skriptet skriver VPN-gatewayns OpenVPN-nyckel och konfiguration.

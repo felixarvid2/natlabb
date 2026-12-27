@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,11 @@ pub struct Mpls {
     /// Loopback-adressen: LDP:s och BGP:s router-id, t.ex. `10.255.0.1`.
     #[serde(default)]
     pub loopback: String,
+    /// IPv6 på loopbacken, t.ex. `2001:db8:ff::1`. Med den får IPv6 etiketter
+    /// (IPv6-SID med Segment Routing och IS-IS, annars LDP för IPv6) och PE-routrarna
+    /// byter även kundernas IPv6-rutter (6VPE).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub loopback6: String,
     /// Gränssnitten mot andra MPLS-routrar (kärnnätet).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ifaces: Vec<String>,
@@ -93,6 +98,20 @@ pub fn loopback(m: &Mpls) -> Option<Ipv4Addr> {
         .parse::<Ipv4Addr>()
         .ok()
         .filter(|a| !a.is_unspecified() && !a.is_multicast() && !a.is_loopback())
+}
+
+/// IPv6-loopbacken, när den går att använda. Den kräver IS-IS som underlag
+/// (OSPFv3 delar inte ut etiketter i FRR).
+pub fn loopback6(n: &Node) -> Option<Ipv6Addr> {
+    let m = of(n)?;
+    loopback6_text(&m.loopback6).filter(|_| crate::isis::of(n).is_some() && !n.ns.disable_ipv6)
+}
+
+/// Texten som IPv6-loopback.
+pub fn loopback6_text(s: &str) -> Option<Ipv6Addr> {
+    s.trim().parse::<Ipv6Addr>().ok().filter(|a| {
+        !a.is_unspecified() && !a.is_multicast() && !a.is_loopback() && !a.is_unicast_link_local()
+    })
 }
 
 fn asn(m: &Mpls) -> u32 {
@@ -213,6 +232,11 @@ impl Lsp {
 
 /// Ligger `ip` på nätet `a` (`10.1.2.1/24`)? Ger prefixlängden.
 fn covers(a: &str, ip: IpAddr) -> Option<u8> {
+    if let IpAddr::V6(ip) = ip {
+        let (net, len) = frr::prefix6_of(a)?;
+        let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+        return (u128::from(ip) & mask == u128::from(net) & mask).then_some(len);
+    }
     let (IpAddr::V4(ip), Some((net, len))) = (ip, frr::prefix_of(a)) else {
         return None;
     };
@@ -243,6 +267,10 @@ pub fn vpn_route(t: &Topology, pe: NodeId, vrf: &str, dst: IpAddr) -> Option<Lsp
         if !peers.contains(&olo) || !back {
             continue;
         }
+        let six = dst.is_ipv6();
+        if six && (loopback6(n).is_none() || loopback6(o).is_none()) {
+            continue;
+        }
         let core = core_ifaces(t, o);
         let Some(target) = frr::interfaces_in(t, o, "")
             .into_iter()
@@ -264,7 +292,7 @@ pub fn vpn_route(t: &Topology, pe: NodeId, vrf: &str, dst: IpAddr) -> Option<Lsp
                     .map(|r| r.dest.clone());
             for len in connected.chain(routed).filter_map(|a| covers(&a, dst)) {
                 if best.as_ref().is_none_or(|b| len > b.0) {
-                    let (stack, policy) = crate::sr::stack(t, n, o.id, vrf);
+                    let (stack, policy) = crate::sr::stack(t, n, o.id, vrf, dst.is_ipv6());
                     let lsp = Lsp {
                         egress: o.id,
                         vrf: v.vrf.clone(),
@@ -313,6 +341,18 @@ pub fn plan_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
         words(&["ip", "addr", "replace", &format!("{lo}/32"), "dev", "lo"]),
         words(&["sysctl", "-w", &labels]),
     ];
+    if let Some(lo6) = loopback6(n) {
+        out.push(words(&[
+            "ip",
+            "-6",
+            "addr",
+            "replace",
+            &format!("{lo6}/128"),
+            "dev",
+            "lo",
+            "nodad",
+        ]));
+    }
     for i in core_ifaces(t, n) {
         // Med snedstreck, för namn som `eth0.10` har en punkt.
         out.push(words(&["sysctl", "-w", &format!("net/mpls/conf/{i}/input=1")]));
@@ -350,10 +390,20 @@ pub fn ldpd_conf(t: &Topology, n: &Node) -> Option<String> {
     out.push_str(&format!(
         " address-family ipv4\n  discovery transport-address {lo}\n"
     ));
-    for i in ifaces {
+    for i in &ifaces {
         out.push_str(&format!("  interface {i}\n  exit\n"));
     }
-    out.push_str(" exit-address-family\nexit\n");
+    out.push_str(" exit-address-family\n");
+    if let Some(lo6) = loopback6(n) {
+        out.push_str(&format!(
+            " address-family ipv6\n  discovery transport-address {lo6}\n"
+        ));
+        for i in core_ifaces(t, n) {
+            out.push_str(&format!("  interface {i}\n  exit\n"));
+        }
+        out.push_str(" exit-address-family\n");
+    }
+    out.push_str("exit\n");
     Some(out)
 }
 
@@ -412,7 +462,25 @@ pub fn bgpd_conf(t: &Topology, n: &Node) -> Option<String> {
             ));
         }
     }
-    out.push_str(" exit-address-family\nexit\n");
+    out.push_str(" exit-address-family\n");
+    // 6VPE: kundernas IPv6-rutter (VPNv6) över samma sessioner.
+    let six = loopback6(n).is_some();
+    if six {
+        out.push_str(" address-family ipv6 vpn\n");
+        for p in &peers {
+            out.push_str(&format!(
+                "  neighbor {p} activate\n  neighbor {p} send-community extended\n"
+            ));
+            if color.peers.contains(p) {
+                out.push_str(&format!(
+                    "  neighbor {p} route-map {} in\n",
+                    crate::sr::BgpColor::map(*p)
+                ));
+            }
+        }
+        out.push_str(" exit-address-family\n");
+    }
+    out.push_str("exit\n");
     for (v, rd) in &vrfs {
         let targets = |list: &[String]| {
             let ok: Vec<&str> = list.iter().map(|x| x.trim()).filter(|x| rd_ok(x)).collect();
@@ -422,31 +490,45 @@ pub fn bgpd_conf(t: &Topology, n: &Node) -> Option<String> {
                 ok.join(" ")
             }
         };
-        out.push_str(&format!(
-            "router bgp {asn} vrf {}\n bgp router-id {lo}\n address-family ipv4 unicast\n  \
-             redistribute connected\n  redistribute kernel route-map {KERNEL_MAP}\n",
-            v.vrf
-        ));
-        if n.ns
-            .routing
-            .vrfs
-            .iter()
-            .any(|r| r.vrf == v.vrf && r.ospf.is_some())
-        {
-            out.push_str("  redistribute ospf\n");
+        out.push_str(&format!("router bgp {asn} vrf {}\n bgp router-id {lo}\n", v.vrf));
+        let ospf =
+            n.ns.routing
+                .vrfs
+                .iter()
+                .any(|r| r.vrf == v.vrf && r.ospf.is_some());
+        for family in [Some("ipv4"), six.then_some("ipv6")].into_iter().flatten() {
+            out.push_str(&format!(
+                " address-family {family} unicast\n  redistribute connected\n  \
+                 redistribute kernel route-map {KERNEL_MAP}{}\n",
+                if family == "ipv6" { "6" } else { "" }
+            ));
+            if ospf {
+                out.push_str(if family == "ipv6" {
+                    "  redistribute ospf6\n"
+                } else {
+                    "  redistribute ospf\n"
+                });
+            }
+            out.push_str(&format!(
+                "  label vpn export auto\n  rd vpn export {rd}\n  rt vpn import {}\n  rt vpn export {}\n  \
+                 export vpn\n  import vpn\n exit-address-family\n",
+                targets(&v.import),
+                targets(&v.export)
+            ));
         }
-        out.push_str(&format!(
-            "  label vpn export auto\n  rd vpn export {rd}\n  rt vpn import {}\n  rt vpn export {}\n  \
-             export vpn\n  import vpn\n exit-address-family\nexit\n",
-            targets(&v.import),
-            targets(&v.export)
-        ));
+        out.push_str("exit\n");
     }
     if !vrfs.is_empty() {
         out.push_str(&format!(
             "route-map {KERNEL_MAP} deny 10\n match ip next-hop type blackhole\nexit\n\
              route-map {KERNEL_MAP} permit 20\nexit\n"
         ));
+        if six {
+            out.push_str(&format!(
+                "route-map {KERNEL_MAP}6 deny 10\n match ipv6 next-hop type blackhole\nexit\n\
+                 route-map {KERNEL_MAP}6 permit 20\nexit\n"
+            ));
+        }
     }
     out.push_str(&color.global);
     Some(out)
@@ -482,6 +564,7 @@ echo "--- lfib ---"
 show "$1" "show mpls table json"
 echo "--- vpn ---"
 show "$1" "show bgp ipv4 vpn json"
+show "$1" "show bgp ipv6 vpn json"
 true
 "#
 }
@@ -588,15 +671,23 @@ pub fn parse_show(out: &str) -> Live {
             });
         }
     }
-    let rds = object(vpn)["routes"]["routeDistinguishers"].clone();
-    for (rd, prefixes) in rds.as_object().into_iter().flatten() {
-        for (prefix, paths) in prefixes.as_object().into_iter().flatten() {
-            let ip = paths[0]["nexthops"][0]["ip"].as_str().unwrap_or_default();
-            live.routes.push(VpnRoute {
-                rd: rd.clone(),
-                prefix: prefix.clone(),
-                next_hop: if ip == "0.0.0.0" { String::new() } else { ip.into() },
-            });
+    // Ett JSON-svar för IPv4 och ett för IPv6.
+    let answers = vpn.match_indices("\n{").map(|(at, _)| &vpn[at..]);
+    for answer in answers {
+        let rds = object(answer)["routes"]["routeDistinguishers"].clone();
+        for (rd, prefixes) in rds.as_object().into_iter().flatten() {
+            for (prefix, paths) in prefixes.as_object().into_iter().flatten() {
+                let ip = paths[0]["nexthops"][0]["ip"].as_str().unwrap_or_default();
+                live.routes.push(VpnRoute {
+                    rd: rd.clone(),
+                    prefix: prefix.clone(),
+                    next_hop: if ip == "0.0.0.0" || ip == "::" {
+                        String::new()
+                    } else {
+                        ip.into()
+                    },
+                });
+            }
         }
     }
     live.neighbors.sort_by(|a, b| a.router_id.cmp(&b.router_id));
@@ -612,6 +703,7 @@ pub fn parse_show(out: &str) -> Live {
 pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
     let mut out = Vec::new();
     let mut loopbacks: BTreeMap<Ipv4Addr, &str> = BTreeMap::new();
+    let mut loopbacks6: BTreeMap<Ipv6Addr, &str> = BTreeMap::new();
     let owned: BTreeSet<Ipv4Addr> = t.nodes.iter().filter_map(of).filter_map(loopback).collect();
     for n in &t.nodes {
         let Some(m) = &n.ns.routing.mpls else { continue };
@@ -651,6 +743,36 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
                 false,
                 format!("`{name}` kör MPLS men vidarebefordrar inte trafik."),
             );
+        }
+        if !m.loopback6.trim().is_empty() {
+            match loopback6_text(&m.loopback6) {
+                None => push(
+                    true,
+                    format!("MPLS i `{name}`: IPv6-loopbacken ska vara en adress som 2001:db8:ff::1."),
+                ),
+                Some(a) => {
+                    if let Some(other) = loopbacks6.insert(a, name) {
+                        push(
+                            true,
+                            format!("`{name}` och `{other}` har samma IPv6-loopback ({a})."),
+                        );
+                    }
+                }
+            }
+            if crate::isis::of(n).is_none() {
+                push(
+                    true,
+                    format!(
+                        "IPv6 med etiketter i `{name}` kräver IS-IS: OSPFv3 delar inte ut etiketter i FRR. Byt till IS-IS eller töm IPv6-loopbacken."
+                    ),
+                );
+            }
+            if n.ns.disable_ipv6 {
+                push(
+                    true,
+                    format!("`{name}` har en IPv6-loopback men IPv6 är avstängt i enheten."),
+                );
+            }
         }
         if !password_ok(&m.password) {
             push(

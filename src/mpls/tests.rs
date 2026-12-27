@@ -174,6 +174,9 @@ fn liveinfon_tolkas() {
 {"routes":{"routeDistinguishers":{"65000:1":{
  "10.1.1.0/24":[{"nexthops":[{"ip":"0.0.0.0"}]}],
  "10.1.2.0/24":[{"nexthops":[{"ip":"10.255.0.3"}]}]}}}}
+{"routes":{"routeDistinguishers":{"65000:1":{
+ "fd00:1::/64":[{"nexthops":[{"ip":"::"}]}],
+ "fd00:2::/64":[{"nexthops":[{"ip":"2001:db8:ff::3"}]}]}}}}
 "#;
     let live = parse_show(out);
     assert_eq!(live.neighbors[0].state, "OPERATIONAL");
@@ -188,5 +191,7 @@ fn liveinfon_tolkas() {
     );
     assert_eq!(live.routes[1].next_hop, "10.255.0.3");
     assert_eq!(live.routes[0].next_hop, "");
+    assert_eq!(live.routes[2].next_hop, "");
+    assert_eq!(live.routes[3].next_hop, "2001:db8:ff::3");
     assert_eq!(parse_show(""), Live::default());
 }

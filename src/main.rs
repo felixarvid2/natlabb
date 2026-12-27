@@ -377,6 +377,12 @@ enum Command {
         args: Vec<String>,
     },
     /// Intern: flödesinsamlaren (NetFlow, IPFIX, sFlow) i en nods namnrymd.
+    #[command(hide = true, name = "siem-samlare")]
+    SiemSamlare { args: Vec<String> },
+    #[command(hide = true, name = "siem-kalla")]
+    SiemKalla { args: Vec<String> },
+    #[command(hide = true, name = "siem-switch")]
+    SiemSwitch { args: Vec<String> },
     #[command(hide = true, name = "flode-insamlare")]
     FlodeInsamlare {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -482,6 +488,74 @@ enum Command {
         /// Skriv resultatet som JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Mätvärden ur Prometheus i det byggda nätet (kräver root). Utan --fraga
+    /// visas larmen och de färdiga frågorna.
+    Matt {
+        file: PathBuf,
+        /// En fråga i PromQL, t.ex. natlabb_interface_up.
+        #[arg(long = "fraga")]
+        query: Option<String>,
+        /// Tidsserie så många minuter bakåt (1-1440) i stället för värdet nu.
+        #[arg(long = "minuter")]
+        minutes: Option<u32>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Zero trust: vem får öppna vad genom åtkomstgatewayen, och vad den har
+    /// beslutat i det byggda nätet (kräver root).
+    Zerotrust {
+        file: PathBuf,
+        /// Prova en användares åtkomst till ett program.
+        #[arg(long = "prova", num_args = 2, value_names = ["ANVANDARE", "PROGRAM"])]
+        probe: Vec<String>,
+        /// Datorn att prova från, när användaren har flera.
+        #[arg(long = "dator", requires = "probe")]
+        device: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// SIEM: händelser och larm i det byggda nätet.
+    Siem {
+        file: PathBuf,
+        /// Visa larmen med händelserna bakom dem.
+        #[arg(long = "larm")]
+        alarms: bool,
+        /// Bara händelser med den här texten.
+        #[arg(long = "sok")]
+        search: Option<String>,
+        /// Bara de senaste minuterna.
+        #[arg(long = "minuter", default_value_t = 0)]
+        minutes: u32,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Intern: mätexportören i en nods namnrymd.
+    #[command(hide = true, name = "matvarden")]
+    Matvarden {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: frågar Prometheus i en namnrymd.
+    #[command(hide = true, name = "matvarden-api")]
+    MatvardenApi {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skriver Grafanas datakälla, paneler och lösenord.
+    #[command(hide = true, name = "grafana-forbered")]
+    GrafanaForbered {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: vidarekopplar 127.0.0.1 till Grafana i labbet.
+    #[command(hide = true, name = "grafana-vidare")]
+    GrafanaVidare {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
     Sdwan {
@@ -1799,20 +1873,46 @@ mod natlabb_cli {
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
+            Command::SiemSamlare { args } => natlabb::siem::collector::main(&args),
+            Command::SiemKalla { args } => natlabb::siem::source::main(&args),
+            Command::SiemSwitch { args } => natlabb::siem::source::switch_main(&args),
             Command::FlodeInsamlare { args } => natlabb::flode::collector::main(&args),
             Command::FlodeExport { args } => natlabb::flode::export::main(&args),
             Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Matt {
+                file,
+                query,
+                minutes,
+                json,
+            } => matt(&file, query.as_deref(), minutes, json),
+            Command::Matvarden { args } => natlabb::matvarden::exporter::main(&args),
+            Command::MatvardenApi { args } => natlabb::matvarden::api::main(&args),
+            Command::GrafanaForbered { args } => natlabb::matvarden::grafana::prepare_main(&args),
+            Command::GrafanaVidare { args } => natlabb::matvarden::grafana::forward_main(&args),
             Command::Flode {
                 file,
                 minutes,
                 node,
                 json,
             } => flode(&file, minutes, node.as_deref(), json),
+            Command::Siem {
+                file,
+                alarms,
+                search,
+                minutes,
+                json,
+            } => siem(&file, alarms, search, minutes, json),
             Command::Sdwan { file, json } => sdwan(&file, json),
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
             Command::TelefonLjud { dir, number } => natlabb::voip::phone::write_sound(&dir, &number),
+            Command::Zerotrust {
+                file,
+                probe,
+                device,
+                json,
+            } => zerotrust(&file, &probe, device.as_deref(), json),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1914,6 +2014,81 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn siem(
+        file: &std::path::Path,
+        only_alarms: bool,
+        search: Option<String>,
+        minutes: u32,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::siem::{self, view};
+        let t = load_checked(file)?;
+        only_here(&t, "SIEM")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb siem FIL");
+        }
+        let (state, name) = siem::read(&t, &natlabb::speedtest::run_local).map_err(anyhow::Error::msg)?;
+        let filter = view::Filter {
+            minutes,
+            text: search.unwrap_or_default(),
+            ..Default::default()
+        };
+        let report = view::report(
+            &t,
+            &state,
+            &name,
+            &filter,
+            if json { siem::collector::EVENTS_MAX } else { 100 },
+        );
+        if json {
+            say!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            say!("{}", trf(format!("SIEM: {name}")));
+            for line in view::lines(&report, only_alarms) {
+                say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn matt(
+        file: &std::path::Path,
+        query: Option<&str>,
+        minutes: Option<u32>,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::matvarden::view;
+        let t = load_checked(file)?;
+        only_here(&t, "Mätvärdena")?;
+        if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
+            bail!("--minuter ska vara 1-1440");
+        }
+        if natlabb::matvarden::servers(&t).is_empty() {
+            bail!("Det finns ingen Prometheus i ritningen.");
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb matt FIL");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let run = |argv: Vec<String>| {
+            let o = natlabb::speedtest::run_local(&argv, std::time::Duration::from_secs(20), &never);
+            if o.code == Some(0) {
+                Ok(o.stdout)
+            } else {
+                Err(o.stderr.trim().to_string())
+            }
+        };
+        let answer = view::read(&t, query, minutes, &run).map_err(anyhow::Error::msg)?;
+        if json {
+            say!("{}", serde_json::to_string_pretty(&answer)?);
+        } else {
+            for line in view::lines(&answer) {
+                say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
     fn sdwan(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
         use natlabb::sdwan::{self, show};
         let t = load_checked(file)?;
@@ -1943,6 +2118,43 @@ mod natlabb_cli {
         } else {
             for l in &all {
                 println!("{}", show::text(l));
+            }
+        }
+        Ok(())
+    }
+    fn zerotrust(
+        file: &std::path::Path,
+        probe: &[String],
+        device: Option<&str>,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::zerotrust;
+        let t = load_checked(file)?;
+        only_here(&t, "Åtkomstgatewayen")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb zerotrust FIL");
+        }
+        let hour = Some(zerotrust::hour_now());
+        if let [user, app] = probe {
+            let p = zerotrust::probe(&t, user, device, app, hour, &natlabb::speedtest::run_local)
+                .map_err(anyhow::Error::msg)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&p)?);
+            } else {
+                say!("{}", trl(&p.line()));
+            }
+            if p.allowed != p.expected {
+                bail!("Resultatet stämmer inte med ritningen.");
+            }
+            return Ok(());
+        }
+        let log = zerotrust::read_log(&t, 500, &natlabb::speedtest::run_local);
+        let o = zerotrust::overview(&t, Some(log), hour).map_err(anyhow::Error::msg)?;
+        if json {
+            say!("{}", serde_json::to_string_pretty(&o)?);
+        } else {
+            for line in o.lines() {
+                say!("{}", trl(&line));
             }
         }
         Ok(())

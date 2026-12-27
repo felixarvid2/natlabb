@@ -82,12 +82,18 @@ pub struct NodeState {
     /// `"VNI 110: VTEP 10.255.0.12"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub evpn: BTreeSet<String>,
+    /// RPKI: kontakten med servern, antalet ROA:er och rutternas läge.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rpki: BTreeSet<String>,
     /// NAT64: om översättaren kör och vilka IPv6-datorer som har en adress.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub nat64: BTreeSet<String>,
     /// SD-WAN: `"klass mot motpart: underlag"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sdwan: BTreeSet<String>,
+    /// SIEM: larmen som `"regel: källa"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub siem: BTreeSet<String>,
     /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -462,6 +468,28 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             for p in &live.state.paths {
                 s.sdwan
                     .insert(format!("{} mot {}: {}", p.class, p.peer, p.colours.join(" + ")));
+            }
+        }
+        if !s.missing
+            && n.ns.routing.bgp.as_ref().is_some_and(|b| b.rpki.on())
+            && let Ok(out) = run(&crate::rpki::show_argv(&n.name))
+        {
+            let x = crate::rpki::parse_status(&out);
+            s.rpki.insert(format!(
+                "server {}",
+                if x.connected { "nådd" } else { "inte nådd" }
+            ));
+            s.rpki.insert(format!("{} ROA:er", x.roas));
+            s.rpki
+                .extend(x.routes.iter().map(|(st, net)| format!("{net}: {}", st.label())));
+        }
+        if !s.missing
+            && let Some(index) = n.ns.services.iter().position(crate::siem::is_siem)
+            && let Ok(out) = run(&["cat".to_string(), crate::siem::data_file(&n.name, index)])
+            && let Ok(state) = serde_json::from_str::<crate::siem::State>(&out)
+        {
+            for a in &state.alarms {
+                s.siem.insert(format!("{}: {}", a.rule, a.who));
             }
         }
         if !s.missing
@@ -1263,11 +1291,23 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         for new in y.sdwan.difference(&x.sdwan) {
             d.add(name, format!("SD-WAN ny: {new}"));
         }
+        for gone in x.rpki.difference(&y.rpki) {
+            d.add(name, format!("RPKI förut: {gone}"));
+        }
+        for new in y.rpki.difference(&x.rpki) {
+            d.add(name, format!("RPKI nu: {new}"));
+        }
         for gone in x.evpn.difference(&y.evpn) {
             d.add(name, format!("EVPN borta: {gone}"));
         }
         for new in y.evpn.difference(&x.evpn) {
             d.add(name, format!("EVPN ny: {new}"));
+        }
+        for gone in x.siem.difference(&y.siem) {
+            d.add(name, format!("SIEM-larm borta: {gone}"));
+        }
+        for new in y.siem.difference(&x.siem) {
+            d.add(name, format!("SIEM-larm nytt: {new}"));
         }
         for gone in x.multicast.difference(&y.multicast) {
             d.add(name, format!("Multicast borta: {gone}"));

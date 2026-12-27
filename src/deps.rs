@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 65] = [
+static TOOLS: [Tool; 68] = [
     tool(
         "ip",
         "iproute2",
@@ -184,6 +184,12 @@ static TOOLS: [Tool; 65] = [
     ),
     tool("snmpd", "snmpd", "kör SNMP-agenterna i labben", false),
     tool(
+        "prometheus",
+        "prometheus",
+        "samlar labbets mätvärden (Prometheus)",
+        false,
+    ),
+    tool(
         "snmpget",
         "snmp",
         "frågar SNMP-agenterna för övervakningen",
@@ -205,6 +211,18 @@ static TOOLS: [Tool; 65] = [
         "zebra",
         "frr",
         "dynamisk routing (OSPF, BGP, RIP, PIM) på labbets routrar, med FRR",
+        false,
+    ),
+    tool(
+        "stayrtr",
+        "stayrtr",
+        "kör RPKI-server-tjänsten (StayRTR) i labben",
+        false,
+    ),
+    tool(
+        "bgpd_rpki.so",
+        "frr-rpki-rtrlib",
+        "ursprungskontroll av BGP-rutter med RPKI i FRR",
         false,
     ),
     tool(
@@ -442,6 +460,8 @@ pub fn missing() -> Vec<&'static Tool> {
     tools()
         .iter()
         .filter(|t| find_in_path(t.cmd).is_none())
+        // FRR:s RPKI-modul är en fil i FRR:s modulkatalog, inget program.
+        .filter(|t| t.cmd != crate::rpki::MODULE || !crate::rpki::module_installed())
         // wireguard-go behövs bara om kärnan saknar WireGuard.
         .filter(|t| t.cmd != "wireguard-go" || !kernel_wg)
         .filter(|t| !engine || crate::model::Engine::from_program(t.cmd).is_none())
@@ -518,6 +538,11 @@ pub fn install_argv(packages: &[&str]) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    // stayrtr rekommenderar rpki-client, som med en tidtagare hämtar data från
+    // internet. RPKI-servern i labbet använder bara ritningens ROA:er.
+    if packages.contains(&"stayrtr") {
+        v.push("--no-install-recommends".into());
+    }
     // Program utan vanligt paket (az) har tomt paketnamn och hoppas över.
     v.extend(packages.iter().filter(|p| !p.is_empty()).map(|p| p.to_string()));
     v
@@ -639,5 +664,9 @@ mod tests {
         );
         assert_eq!(v[0], "env");
         assert_eq!(install_argv(&["curl", ""]).last().unwrap(), "curl");
+        assert!(!v.contains(&"--no-install-recommends".to_string()));
+        let v = install_argv(&["stayrtr"]);
+        assert!(v.contains(&"--no-install-recommends".to_string()));
+        assert_eq!(crate::allow::check(&v), Ok(()));
     }
 }

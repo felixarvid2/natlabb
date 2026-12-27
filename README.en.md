@@ -70,10 +70,12 @@ The network stays when you close the program. Tear it down to remove it.
 - **Cables:** delay, jitter, packet loss and bandwidth limit (netem), QoS, link aggregation (bonding and LACP), MLAG toward two switches.
 - **Traffic generator:** web, calls, video, downloads, DNS and backups at the same time between the lab's own devices, with rate, response time, loss, jitter and an estimated MOS per stream, to show what QoS does. Plain sockets only, with hard limits.
 - **Flow analysis:** routers and Linux bridges export NetFlow v9 or IPFIX and Open vSwitch sFlow to a collector in the lab; the Flows window shows who talks to whom over time, with top lists and `show ip cache flow`.
+- **Metrics:** turn on Metrics on devices and add Prometheus; Nätlabb runs its own exporter in every measured namespace, alert rules come from the drawing, the Metrics window plots them, `natlabb matt FILE --fraga PROMQL` queries them, and Grafana (Docker or Podman) gets two ready dashboards on 127.0.0.1.
 - **Switching:** VLAN and trunks, QinQ, STP, RSTP and MSTP, LLDP, port security, port mirroring (SPAN), DHCP snooping and ARP inspection, 802.1X with RADIUS.
 - **Routing:** static routes, OSPF, BGP and RIP with FRR, BFD, IS-IS, MPLS with L3VPN, VRF, EVPN with VXLAN, multicast, VRRP, two internet providers with policy-based routing.
 - **Addressing and access:** DHCP, network boot (PXE), IPv6, NAT64 and DNS64, PPPoE, wireless, NAT and firewall with zones and rules.
 - **Services:** web (with HTTPS), DNS (with DNSSEC), load balancer, database, mail, directory (LDAP), file server (Samba and NFS), proxy, VPN (WireGuard, OpenVPN, IPsec), IDS/IPS, NTP, syslog, SNMP monitoring.
+- **Zero trust:** an access gateway (nginx with client certificates from the lab CA) that lets users into published web applications by group, revocation and conditions; a decision log, a users by applications matrix and a test of real access. Template `zerotrust`.
 - **Troubleshooting:** trace the path between two devices, search the whole network for faults, packet flow animation, speed test (iperf3), fault test of the built network, routing, ARP and MAC tables.
 - **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults, and a classroom mode where the teacher makes assignments and grades a folder of hand-ins (files only, nothing is sent).
 - **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of configuration from Cisco, Juniper (Junos) and MikroTik (RouterOS), not tested with configuration from a real device.
@@ -93,6 +95,7 @@ sudo natlabb apply FILE [--dry-run] [--keep-on-error] [--resume] [--from OLD] [-
 sudo natlabb teardown FILE [--force] [--dry-run]
 natlabb script FILE [--teardown] [--sudo]
 natlabb journal FILE [-n N] [--details]   # what was done, what failed and was undone
+sudo natlabb zerotrust FILE [--prova USER APP] [--dator DEVICE] [--json]   # access gateway
 natlabb report FILE [--ut OUTFILE]   # lab report as HTML
 natlabb trace FILE FROM TO [--live]  # follow the path between two devices or IP addresses
 natlabb troubleshoot FILE [--live]   # look for faults (changes nothing)

@@ -14,7 +14,7 @@
 //! saknas, går trafiken den vanliga vägen.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,8 @@ pub const DEFAULT_PREFERENCE: u32 = 100;
 const MAX_LABEL: u32 = 99_999;
 const MAX_NAME: usize = 32;
 const MAX_SEGMENTS: usize = 8;
+/// IPv6-SID:ets index är IPv4-indexet plus detta.
+pub const INDEX6: u32 = 1000;
 
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -162,6 +164,11 @@ fn loopback_of(n: &Node) -> Option<Ipv4Addr> {
     mpls::of(n).and_then(mpls::loopback)
 }
 
+/// Nodens IPv6-loopback, när den får ett SID (IS-IS).
+fn loopback6_of(n: &Node) -> Option<Ipv6Addr> {
+    of(n).and_then(|_| mpls::loopback6(n))
+}
+
 /// Ett steg i en segmentlista: etiketten och, när den är ett nod-SID, routern.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Segment {
@@ -171,8 +178,8 @@ pub struct Segment {
 
 /// Segmentlistan som etiketter, sett från routern `head`. `Err` är det steg som
 /// inte går att tolka.
-pub fn segments(t: &Topology, head: &Node, p: &SrPolicy) -> Result<Vec<Segment>, String> {
-    let base = of(head).map_or(DEFAULT_SRGB.0, |s| s.srgb().0);
+pub fn segments(t: &Topology, head: &Node, p: &SrPolicy, six: bool) -> Result<Vec<Segment>, String> {
+    let base = of(head).map_or(DEFAULT_SRGB.0, |s| s.srgb().0) + if six { INDEX6 } else { 0 };
     let index = indices(t);
     let by_label = |label: u32| index.iter().find(|x| base + *x.1 == label).map(|x| *x.0);
     if p.segments.is_empty() || p.segments.len() > MAX_SEGMENTS {
@@ -191,7 +198,7 @@ pub fn segments(t: &Topology, head: &Node, p: &SrPolicy) -> Result<Vec<Segment>,
                     })
                     .ok_or_else(|| s.to_string());
             }
-            let n = named(t, s).filter(|n| loopback_of(n).is_some());
+            let n = named(t, s).filter(|n| loopback_of(n).is_some() && (!six || loopback6_of(n).is_some()));
             n.and_then(|n| {
                 Some(Segment {
                     node: Some(n.id),
@@ -217,11 +224,25 @@ fn prefix_of(s: &str) -> Option<(Ipv4Addr, u8)> {
     Some((Ipv4Addr::from(u32::from(net) & mask), len))
 }
 
+fn prefix6_of(s: &str) -> Option<(Ipv6Addr, u8)> {
+    let (net, len) = frr::prefix6_of(s)?;
+    let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+    Some((Ipv6Addr::from(u128::from(net) & mask), len))
+}
+
+/// Nätet i en policy, av någondera familjen.
+fn any_prefix(s: &str) -> Option<(IpAddr, u8)> {
+    prefix_of(s)
+        .map(|(a, l)| (IpAddr::V4(a), l))
+        .or_else(|| prefix6_of(s).map(|(a, l)| (IpAddr::V6(a), l)))
+}
+
 /// En policy som går att skriva.
 pub struct Candidate<'a> {
     pub policy: &'a SrPolicy,
     pub endpoint: NodeId,
-    pub address: Ipv4Addr,
+    /// Målets loopback: IPv4, eller IPv6 för IPv6-nät och IPv6-rutter i VRF.
+    pub address: IpAddr,
     pub segments: Vec<Segment>,
 }
 
@@ -235,10 +256,18 @@ pub fn candidates<'a>(t: &Topology, n: &'a Node) -> Vec<Candidate<'a>> {
     let mut out: Vec<Candidate<'a>> = sr
         .policies
         .iter()
-        .filter_map(|p| {
+        .flat_map(|p| [false, true].map(|six| (p, six)))
+        .filter_map(|(p, six)| {
             let end = named(t, &p.endpoint).filter(|e| e.id != n.id && of(e).is_some())?;
-            let address = loopback_of(end)?;
-            let segments = segments(t, n, p).ok()?;
+            let address = if six {
+                // IPv6 bara för det som behöver det.
+                let wanted = p.prefixes.iter().any(|x| prefix6_of(x).is_some()) || !p.vrfs.is_empty();
+                loopback6_of(n)?;
+                IpAddr::V6(loopback6_of(end).filter(|_| wanted)?)
+            } else {
+                IpAddr::V4(loopback_of(end)?)
+            };
+            let segments = segments(t, n, p, six).ok()?;
             (name_ok(&p.name) && p.color != 0 && segments[0].node != Some(n.id)).then_some(())?;
             seen.insert((address, p.color, p.preference()))
                 .then_some(Candidate {
@@ -285,12 +314,23 @@ pub fn pathd_conf(t: &Topology, n: &Node) -> Option<String> {
             .iter()
             .take_while(|c| (c.address, c.policy.color) == key)
             .count();
-        let first = &all[k];
+        // pathd kräver att namnen på policyerna är olika: IPv6-målets policy
+        // får ett eget, annars förkastas hela inställningen.
+        let mut name = all[k].policy.name.clone();
+        if key.0.is_ipv6() {
+            name.truncate(MAX_NAME - 3);
+            name.push_str("-v6");
+        }
         out.push_str(&format!(
-            "  policy color {} endpoint {}\n   name {}\n",
-            key.1, key.0, first.policy.name
+            "  policy color {} endpoint {}\n   name {name}\n",
+            key.1, key.0
         ));
-        if let Some(b) = all[k..k + group].iter().map(|c| c.policy.bsid).find(|b| *b != 0) {
+        if let Some(b) = all[k..k + group]
+            .iter()
+            .filter(|c| c.address.is_ipv4())
+            .map(|c| c.policy.bsid)
+            .find(|b| *b != 0)
+        {
             out.push_str(&format!("   binding-sid {b}\n"));
         }
         for (j, c) in all[k..k + group].iter().enumerate() {
@@ -312,9 +352,16 @@ pub fn pathd_conf(t: &Topology, n: &Node) -> Option<String> {
 pub fn staticd_conf(t: &Topology, n: &Node) -> Option<String> {
     let mut lines = BTreeSet::new();
     for c in candidates(t, n) {
-        for (net, len) in c.policy.prefixes.iter().filter_map(|p| prefix_of(p)) {
+        for (net, len) in c
+            .policy
+            .prefixes
+            .iter()
+            .filter_map(|p| any_prefix(p))
+            .filter(|p| p.0.is_ipv6() == c.address.is_ipv6())
+        {
+            let ip = if net.is_ipv6() { "ipv6" } else { "ip" };
             lines.insert(format!(
-                "ip route {net}/{len} {} color {}\n",
+                "{ip} route {net}/{len} {} color {}\n",
                 c.address, c.policy.color
             ));
         }
@@ -347,9 +394,11 @@ impl BgpColor {
 pub fn bgp_color(t: &Topology, n: &Node, imports: &[(String, Vec<String>)]) -> BgpColor {
     let mut maps: BTreeMap<Ipv4Addr, BTreeMap<&str, u32>> = BTreeMap::new();
     for c in candidates(t, n) {
+        // Kartan hänger på grannen (IPv4); IPv6-rutterna går genom samma.
+        let IpAddr::V4(address) = c.address else { continue };
         for v in &c.policy.vrfs {
             if let Some((name, _)) = imports.iter().find(|i| i.0 == *v) {
-                maps.entry(c.address)
+                maps.entry(address)
                     .or_default()
                     .entry(name)
                     .or_insert(c.policy.color);
@@ -405,9 +454,13 @@ pub fn isis_lines(t: &Topology, n: &Node) -> String {
         return String::new();
     }
     let (a, b) = sr.srgb();
+    let six = match mpls::loopback6(n) {
+        Some(lo6) => format!(" segment-routing prefix {lo6}/128 index {}\n", INDEX6 + index),
+        None => String::new(),
+    };
     format!(
         " segment-routing on\n segment-routing global-block {a} {b}\n segment-routing node-msd 8\n \
-         segment-routing prefix {lo}/32 index {index}\n"
+         segment-routing prefix {lo}/32 index {index}\n{six}"
     )
 }
 
@@ -415,17 +468,16 @@ pub fn isis_lines(t: &Topology, n: &Node) -> String {
 
 /// Segmentlistan för paket från `head` till `endpoint`: en policys, om VRF:en
 /// eller nätet går genom en, annars bara målets nod-SID. Tom utan SR.
-pub fn stack(t: &Topology, head: &Node, endpoint: NodeId, vrf: &str) -> (Vec<Segment>, String) {
+pub fn stack(t: &Topology, head: &Node, endpoint: NodeId, vrf: &str, six: bool) -> (Vec<Segment>, String) {
     if of(head).is_none() {
         return (Vec::new(), String::new());
     }
-    if let Some(c) = candidates(t, head)
-        .into_iter()
-        .find(|c| c.endpoint == endpoint && c.policy.vrfs.iter().any(|v| v == vrf))
-    {
+    if let Some(c) = candidates(t, head).into_iter().find(|c| {
+        c.endpoint == endpoint && c.address.is_ipv6() == six && c.policy.vrfs.iter().any(|v| v == vrf)
+    }) {
         return (c.segments, c.policy.name.clone());
     }
-    let base = of(head).map_or(DEFAULT_SRGB.0, |s| s.srgb().0);
+    let base = of(head).map_or(DEFAULT_SRGB.0, |s| s.srgb().0) + if six { INDEX6 } else { 0 };
     match indices(t).get(&endpoint) {
         Some(i) => (
             vec![Segment {
@@ -441,16 +493,22 @@ pub fn stack(t: &Topology, head: &Node, endpoint: NodeId, vrf: &str) -> (Vec<Seg
 /// Går `dst` genom en policy i `head` som ett statiskt nät?
 pub fn prefix_lsp(t: &Topology, head: NodeId, dst: IpAddr) -> Option<Lsp> {
     let n = t.node(head)?;
-    let IpAddr::V4(d) = dst else { return None };
     let fits = |p: &String| {
-        prefix_of(p).is_some_and(|(net, len)| {
-            let mask = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
-            u32::from(d) & mask == u32::from(net)
+        any_prefix(p).is_some_and(|(net, len)| match (net, dst) {
+            (IpAddr::V4(net), IpAddr::V4(d)) => {
+                let mask = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
+                u32::from(d) & mask == u32::from(net)
+            }
+            (IpAddr::V6(net), IpAddr::V6(d)) => {
+                let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+                u128::from(d) & mask == u128::from(net)
+            }
+            _ => false,
         })
     };
     let c = candidates(t, n)
         .into_iter()
-        .find(|c| c.policy.prefixes.iter().any(fits))?;
+        .find(|c| c.address.is_ipv6() == dst.is_ipv6() && c.policy.prefixes.iter().any(fits))?;
     let target = core_address(t, c.endpoint, None)?;
     Some(Lsp {
         egress: c.endpoint,
@@ -527,6 +585,7 @@ echo "--- lfib ---"
 show "$1" "show mpls table json"
 echo "--- vpn ---"
 show "$1" "show bgp ipv4 vpn json"
+show "$1" "show bgp ipv6 vpn json"
 echo "--- policy ---"
 show "$1" "show sr-te policy detail"
 true
@@ -619,6 +678,26 @@ pub fn explain(t: &Topology, n: &Node, live: &mut mpls::Live) {
             label,
             next,
         });
+        if mpls::loopback6(o).is_some() && mpls::loopback6(n).is_some() {
+            let label6 = label + INDEX6;
+            let next = if *id == n.id {
+                "egen".to_string()
+            } else {
+                let hops: Vec<&str> = live
+                    .lfib
+                    .iter()
+                    .filter(|l| l.in_label == u64::from(label6))
+                    .map(|l| l.next.as_str())
+                    .collect();
+                hops.join(", ")
+            };
+            live.sids.push(Sid {
+                router: format!("{} (IPv6)", o.name),
+                index: *i + INDEX6,
+                label: label6,
+                next,
+            });
+        }
     }
     live.sids.sort_by_key(|s| s.index);
     let labels: BTreeSet<u64> = live.lfib.iter().map(|l| l.in_label).collect();
@@ -695,6 +774,23 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
             if let Some(other) = seen.insert(*i, name) {
                 push(true, format!("`{name}` och `{other}` har samma nod-index ({i})."));
             }
+            if mpls::loopback6(n).is_some() {
+                if a.checked_add(*i + INDEX6).is_none_or(|l| l > b) {
+                    push(
+                        true,
+                        format!(
+                            "IPv6-indexet {} i `{name}` (nod-indexet + {INDEX6}) ligger utanför SRGB {a}-{b}.",
+                            *i + INDEX6
+                        ),
+                    );
+                }
+                if index.iter().any(|(other, x)| *other != n.id && *x == *i + INDEX6) {
+                    push(
+                        true,
+                        format!("Nod-indexet {} används redan för IPv6 i `{name}`.", *i + INDEX6),
+                    );
+                }
+            }
             if a.checked_add(*i).is_none_or(|l| l > b) {
                 push(
                     true,
@@ -769,7 +865,7 @@ fn policy_problems(t: &Topology, n: &Node, m: &Mpls, sr: &Sr, push: &mut impl Fn
                 format!("SR-policyn {pn} i `{name}` har samma mål, färg och preferens som en annan."),
             );
         }
-        match segments(t, n, p) {
+        match segments(t, n, p, false) {
             Err(s) if s.is_empty() => push(
                 true,
                 format!("SR-policyn {pn} i `{name}` behöver 1-{MAX_SEGMENTS} steg i segmentlistan."),
@@ -821,16 +917,28 @@ fn policy_problems(t: &Topology, n: &Node, m: &Mpls, sr: &Sr, push: &mut impl Fn
             }
         }
         for x in &p.prefixes {
-            match prefix_of(x) {
+            match any_prefix(x) {
                 None => push(
                     true,
-                    format!("SR-policyn {pn} i `{name}`: \"{x}\" är inget IPv4-nät som 10.9.0.0/24."),
+                    format!(
+                        "SR-policyn {pn} i `{name}`: \"{x}\" är inget nät som 10.9.0.0/24 eller 2001:db8:9::/64."
+                    ),
                 ),
                 Some(net) => {
+                    if net.0.is_ipv6()
+                        && (mpls::loopback6(n).is_none() || end.is_some_and(|e| mpls::loopback6(e).is_none()))
+                    {
+                        push(
+                            true,
+                            format!(
+                                "SR-policyn {pn} i `{name}`: IPv6-nätet {x} kräver IPv6-loopback och IS-IS både här och i målet."
+                            ),
+                        );
+                    }
                     let taken =
                         n.ns.routes
                             .iter()
-                            .any(|r| r.vrf.is_empty() && prefix_of(&r.dest) == Some(net));
+                            .any(|r| r.vrf.is_empty() && any_prefix(&r.dest) == Some(net));
                     if taken {
                         push(
                             true,

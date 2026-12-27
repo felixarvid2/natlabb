@@ -519,6 +519,11 @@ pub enum Edit {
         /// Växelns namn eller adress (tomt = ritningens växel).
         #[serde(default)]
         phone_pbx: Option<String>,
+        /// Bara för en RPKI-server: ROA:erna (nät, maxlängd och AS). Ersätter listan.
+        service_roas: Option<Vec<crate::rpki::Roa>>,
+        /// Bara för en RPKI-server: true ersätter ROA:erna med förslag ur
+        /// ritningens BGP-routrar.
+        suggest_roas: Option<bool>,
         /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
@@ -538,6 +543,10 @@ pub enum Edit {
         /// Bara för en switch: högsta antal ARP- och DHCP-paket per sekund från
         /// en obetrodd port (0 = ingen gräns). Slår på snoopingen.
         snooping_rate_limit: Option<u32>,
+        /// Bara för en switch: RA Guard på eller av. Delar de betrodda portarna.
+        ra_guard: Option<bool>,
+        /// Bara för en switch: DHCPv6 Guard på eller av. Delar de betrodda portarna.
+        dhcp6_guard: Option<bool>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -625,6 +634,10 @@ pub enum Edit {
         bgp_networks: Option<Vec<String>>,
         bgp_redistribute_connected: Option<bool>,
         bgp_redistribute_ospf: Option<bool>,
+        /// Ursprungskontroll med RPKI: off, mark, reject eller prefer.
+        bgp_rpki: Option<crate::rpki::Mode>,
+        /// RPKI-servrarna i turordning (nodnamn eller IPv4-adress).
+        bgp_rpki_servers: Option<Vec<String>>,
         /// RIP (version 2, och RIPng för gränssnitt med IPv6) på eller av. `rip_ifaces` och `rip_update` slår också på RIP.
         rip: Option<bool>,
         /// Gränssnitten som deltar i RIP. Ersätter listan.
@@ -647,6 +660,10 @@ pub enum Edit {
         /// flödesinsamlare. Tom `collector` stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flow_export: Option<FlowSettings>,
+        /// Gör nodens första tjänst till en åtkomstgateway (zero trust) och
+        /// ersätter dess användare och program.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_zero_trust: Option<Box<crate::zerotrust::ZtSpec>>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -654,6 +671,21 @@ pub enum Edit {
         /// Ersätter listan. Gör nodens första tjänst till en övervakare om
         /// ingen motor angavs.
         service_targets: Option<Vec<String>>,
+        /// SIEM:ets regler (ersätter listan, tom = de förvalda).
+        #[serde(default)]
+        service_siem_rules: Option<Vec<crate::siem::Rule>>,
+        /// Mätvärden på eller av (för en nod med egen namnrymd), se `crate::matvarden`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics: Option<bool>,
+        /// Ping och HTTP-prober från noden. Ersätter listan och slår på Mätvärden.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics_probes: Option<Vec<crate::matvarden::Probe>>,
+        /// Prometheus inställningar och larmregler. Skapar tjänsten om den saknas.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prometheus: Option<PromChange>,
+        /// Gör containern till Grafana eller tillbaka.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grafana: Option<bool>,
     },
     /// Statiska rutter i den vanliga tabellen i en nod med egen namnrymd.
     /// Ersätter dem; rutterna i VRF:er lämnas.
@@ -691,6 +723,9 @@ pub enum Edit {
         extended: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entries: Option<Vec<String>>,
+        /// IPv6-lista (`ipv6 access-list`): alltid namngiven.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ipv6: bool,
     },
     /// `ip access-group`: listan på ett gränssnitt i riktningen `in` eller
     /// `out`. Tom `acl` tar bort den.
@@ -699,6 +734,9 @@ pub enum Edit {
         iface: String,
         direction: String,
         acl: String,
+        /// `ipv6 traffic-filter` i stället för `ip access-group`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ipv6: bool,
     },
     /// `ip nat inside source list`: listan som säger vad NAT översätter.
     /// Tom = allt.
@@ -719,6 +757,42 @@ pub enum Edit {
     },
     /// Töm ritningen.
     Clear,
+}
+
+/// Prometheus inställningar i `Edit::SetDevice`. Fält som saknas lämnas.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PromChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrape_secs: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_hours: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mb: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbour_down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_secs: Option<u16>,
+}
+
+impl PromChange {
+    fn apply(&self, s: &mut crate::matvarden::PromSettings) {
+        macro_rules! set {
+            ($($from:ident => $to:expr),*) => {$(if let Some(v) = self.$from { $to = v; })*};
+        }
+        set!(scrape_secs => s.scrape_secs, retention_hours => s.retention_hours, max_mb => s.max_mb,
+             device_down => s.alerts.device_down, link_down => s.alerts.link_down,
+             neighbour_down => s.alerts.neighbour_down, loss_percent => s.alerts.loss_percent,
+             latency_ms => s.alerts.latency_ms, for_secs => s.alerts.for_secs);
+    }
 }
 
 /// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
@@ -887,12 +961,38 @@ pub enum Request {
     TrafficStop,
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
+    /// Händelser och larm ur SIEM:et i det byggda nätet (`data` = `siem::view::Report`).
+    Siem {
+        #[serde(default)]
+        search: Option<String>,
+        #[serde(default)]
+        minutes: Option<u32>,
+        #[serde(default)]
+        device: Option<String>,
+    },
+    /// Mätvärden ur Prometheus i det byggda nätet (`data` = `matvarden::view::Answer`).
+    Metrics {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        minutes: Option<u32>,
+    },
     /// Flöden ur insamlaren i det byggda nätet (`data` = `flode::view::Summary`).
     Flows {
         #[serde(default)]
         node: Option<String>,
         #[serde(default)]
         minutes: Option<u32>,
+    },
+    /// Åtkomstgatewayens matris, beslut och statistik (`data`).
+    ZeroTrust {},
+    /// Prova en användares åtkomst till ett program i det byggda nätet
+    /// (`data` = `zerotrust::Probe`).
+    ZeroTrustProbe {
+        user: String,
+        app: String,
+        #[serde(default)]
+        device: Option<String>,
     },
     /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
     Multicast {
@@ -1541,8 +1641,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetAcl {
             device,
             name,
+            entries,
+            ipv6: true,
+            ..
+        } => set_acl6(t, device, name, entries.as_deref()),
+        Edit::SetAcl {
+            device,
+            name,
             extended,
             entries,
+            ipv6: false,
         } => {
             let id = find_ns_node(t, device)?;
             let name = name.trim();
@@ -1592,6 +1700,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             iface,
             direction,
             acl,
+            ipv6,
         } => {
             let id = find_ns_node(t, device)?;
             let out = match direction.as_str() {
@@ -1607,16 +1716,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
             }
             let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
-            n.ns.acl_bind.retain(|b| !(b.iface == iface && b.out == out));
+            let (binds, what) = if *ipv6 {
+                (&mut n.ns.acl6_bind, "IPv6-access-listan")
+            } else {
+                (&mut n.ns.acl_bind, "access-listan")
+            };
+            binds.retain(|b| !(b.iface == iface && b.out == out));
             if acl.is_empty() {
-                return Ok(format!("access-listan {direction} på {iface} borttagen"));
+                return Ok(format!("{what} {direction} på {iface} borttagen"));
             }
-            n.ns.acl_bind.push(crate::acl::AclBind {
+            binds.push(crate::acl::AclBind {
                 iface: iface.to_string(),
                 out,
                 acl: acl.to_string(),
             });
-            Ok(format!("access-listan {acl} {direction} på {iface}"))
+            Ok(format!("{what} {acl} {direction} på {iface}"))
         }
         Edit::SetNatList { device, acl } => {
             let id = find_ns_node(t, device)?;
@@ -2179,6 +2293,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             phone_name,
             phone_password,
             phone_pbx,
+            service_roas,
+            suggest_roas,
             dot1x_address,
             dot1x_server,
             dot1x_secret,
@@ -2187,6 +2303,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             snooping,
             snooping_trusted,
             snooping_rate_limit,
+            ra_guard,
+            dhcp6_guard,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -2221,6 +2339,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             bgp_networks,
             bgp_redistribute_connected,
             bgp_redistribute_ospf,
+            bgp_rpki,
+            bgp_rpki_servers,
             rip,
             rip_ifaces,
             rip_update,
@@ -2229,14 +2349,51 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             syslog_server,
             syslog_tcp,
             flow_export,
+            service_zero_trust,
             service_community,
             service_targets,
+            service_siem_rules,
+            metrics,
+            metrics_probes,
+            prometheus,
+            grafana,
         } => {
             let id = find_node(t, name)?;
+            let zero_trust = service_zero_trust
+                .as_ref()
+                .map(|s| crate::zerotrust::from_spec(t, s).map_err(anyhow::Error::msg))
+                .transpose()?;
+            if zero_trust.is_some() && !t.node(id).is_some_and(crate::model::Node::creates_netns) {
+                anyhow::bail!("En åtkomstgateway kräver en dator, server eller router.");
+            }
             let flow = flow_export
                 .as_ref()
                 .map(|s| flow_settings(t, id, s))
                 .transpose()?;
+            let measuring = metrics == &Some(true) || metrics_probes.is_some();
+            if (measuring || prometheus.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!("Mätvärden och Prometheus gäller en nod med egen namnrymd.");
+            }
+            if let Some(list) = &metrics_probes {
+                if metrics == &Some(false) {
+                    bail!("metrics_probes kan inte anges när metrics stängs av.");
+                }
+                if list.len() > crate::matvarden::PROBES_MAX {
+                    bail!("Högst {} prober per enhet.", crate::matvarden::PROBES_MAX);
+                }
+                if list
+                    .iter()
+                    .any(|p| p.target.trim().is_empty() || p.target.len() > 100)
+                {
+                    bail!("Varje prob behöver ett mål: en enhets namn eller en IPv4-adress.");
+                }
+            }
+            if prometheus.is_some() && service_engine.is_some_and(|e| e != ServiceEngine::Prometheus) {
+                bail!("prometheus gäller en Prometheus-tjänst, men service_engine är en annan.");
+            }
+            if grafana.is_some() && t.node(id).unwrap().kind != NodeKind::Container {
+                bail!("grafana gäller en container.");
+            }
             let ipsec_fields = ipsec_psk.is_some()
                 || ipsec_proposal.is_some()
                 || ipsec_auth.is_some()
@@ -2277,6 +2434,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let radius_fields =
                 service_radius_secret.is_some() || (radius_service && service_accounts.is_some());
+            let rpki_fields = service_roas.is_some() || *suggest_roas == Some(true);
+            // Utan engine gör ROA-fälten den första tjänsten till en RPKI-server.
+            let suggested_roas = if *suggest_roas == Some(true) {
+                crate::rpki::suggest(t).0
+            } else {
+                Vec::new()
+            };
             let switch_fields = dot1x_address.is_some()
                 || dot1x_server.is_some()
                 || dot1x_secret.is_some()
@@ -2287,8 +2451,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     kind.label()
                 );
             }
-            let snoop_fields =
-                snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            let snoop_fields = snooping.is_some()
+                || snooping_trusted.is_some()
+                || snooping_rate_limit.is_some()
+                || ra_guard.is_some()
+                || dhcp6_guard.is_some();
             if snoop_fields && !kind.is_switch() {
                 bail!(
                     "snooping gäller en switch (typ Switch eller OvsSwitch), inte {}.",
@@ -2509,6 +2676,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             for secret in [service_radius_secret, dot1x_secret].into_iter().flatten() {
                 if !secret.trim().is_empty() && !crate::radius::secret_ok(secret.trim()) {
                     bail!("Den delade hemligheten får bara ha bokstäver, siffror och . _ - (högst 64).");
+                }
+            }
+            if rpki_fields && service_engine.is_some_and(|e| e.kind() != ServiceKind::Rpki) {
+                bail!("service_roas gäller en RPKI-server (service_engine stayrtr).");
+            }
+            for r in service_roas.iter().flatten() {
+                if crate::rpki::parsed(r).is_none() {
+                    bail!(
+                        "ROA:n \"{}\" behöver ett nät (t.ex. 10.1.0.0/24), ett AS-nummer från 1 och en maxlängd som inte är kortare än nätets.",
+                        r.prefix.trim()
+                    );
                 }
             }
             if radius_fields {
@@ -2733,6 +2911,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(g) = list.iter().find(|g| !crate::gre::name_ok(g.name.trim())) {
                     bail!("Tunnelnamnet \"{}\" går inte att använda.", g.name.trim());
                 }
+                if list
+                    .iter()
+                    .any(|g| !g.address6.is_empty() && crate::gre::parse_cidr6(&g.address6).is_none())
+                {
+                    bail!("En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.");
+                }
                 if list.iter().any(|g| g.ipsec && !crate::ipsec::psk_ok(&g.psk)) {
                     bail!("IPsec kräver en förhandsdelad nyckel med 8-64 tecken (a-z, 0-9, . _ -).");
                 }
@@ -2746,6 +2930,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 if !crate::gre::name_ok(d.tunnel.trim()) {
                     bail!("Tunnelnamnet \"{}\" går inte att använda.", d.tunnel.trim());
+                }
+                if !d.address6.is_empty() && crate::gre::parse_cidr6(&d.address6).is_none() {
+                    bail!("En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.");
                 }
                 if !crate::dmvpn::password_ok(&d.password) {
                     bail!("NHRP-lösenordet får ha högst 8 tecken (a-z, 0-9, . _ -).");
@@ -2780,7 +2967,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || bgp_neighbors.is_some()
                 || bgp_networks.is_some()
                 || bgp_redistribute_connected.is_some()
-                || bgp_redistribute_ospf.is_some();
+                || bgp_redistribute_ospf.is_some()
+                || bgp_rpki.is_some()
+                || bgp_rpki_servers.is_some();
             let rip_fields = rip_ifaces.is_some() || rip_update.is_some();
             if (bgp.is_some() || bgp_fields || rip.is_some() || rip_fields)
                 && !t.node(id).unwrap().creates_netns()
@@ -2851,6 +3040,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 if crate::mpls::loopback(m).is_none() {
                     bail!("mpls.loopback ska vara en IPv4-adress.");
+                }
+                if !m.loopback6.is_empty() && crate::mpls::loopback6_text(&m.loopback6).is_none() {
+                    bail!("mpls.loopback6 ska vara en IPv6-adress.");
                 }
                 if m.peers.iter().any(|p| p.parse::<std::net::Ipv4Addr>().is_err()) {
                     bail!("mpls.peers ska vara IPv4-adresser.");
@@ -3049,6 +3241,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     bail!(
                         "Communitysträngen får bara ha 1-32 bokstäver, siffror, punkt, understreck och bindestreck."
                     );
+                }
+            }
+            if let Some(list) = &service_siem_rules {
+                let kind = service_engine.map(|e| e.kind()).or(existing_kind);
+                if kind != Some(ServiceKind::Siem) {
+                    bail!("service_siem_rules gäller ett SIEM (service_engine siem).");
+                }
+                if list.len() > crate::siem::rules::RULES_MAX {
+                    bail!("Ett SIEM har högst {} regler.", crate::siem::rules::RULES_MAX);
+                }
+                for r in list {
+                    if let Some(why) = crate::siem::rules::problem(r) {
+                        bail!("Regeln \"{}\": {why}.", r.name);
+                    }
                 }
             }
             if let Some(list) = &service_targets {
@@ -3445,28 +3651,62 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.switch.mirrors = list.clone();
                 parts.push(format!("{} portspeglingar", list.len()));
             }
-            if *snooping == Some(false) {
-                n.switch.snooping = None;
-                parts.push("DHCP snooping av".into());
-            } else if snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some() {
-                let s = n.switch.snooping.get_or_insert(Snooping {
+            let guard_fields = ra_guard.is_some() || dhcp6_guard.is_some();
+            let turns_on = *snooping == Some(true) || *ra_guard == Some(true) || *dhcp6_guard == Some(true);
+            let ports = snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            if n.switch.snooping.is_some() || turns_on || ports {
+                let fresh = n.switch.snooping.is_none();
+                let mut s = n.switch.snooping.take().unwrap_or_else(|| Snooping {
+                    ipv4: false,
                     trusted: suggested,
-                    rate_limit: None,
+                    ..Snooping::default()
                 });
+                // Bara portar eller takt slår på snoopingen, som förut.
+                match snooping {
+                    Some(on) => s.ipv4 = *on,
+                    None if ports && fresh && !guard_fields => s.ipv4 = true,
+                    None => {}
+                }
+                if let Some(on) = ra_guard {
+                    s.ra_guard = *on;
+                }
+                if let Some(on) = dhcp6_guard {
+                    s.dhcp6_guard = *on;
+                }
                 if let Some(list) = snooping_trusted {
                     s.trusted = list.iter().map(|p| p.trim().to_string()).collect();
                 }
                 if let Some(r) = snooping_rate_limit {
                     s.rate_limit = (*r != 0).then_some(*r);
                 }
-                parts.push(format!(
-                    "DHCP snooping med betrodda portar: {}",
-                    if s.trusted.is_empty() {
-                        "inga".to_string()
-                    } else {
-                        s.trusted.join(", ")
+                if snooping.is_some() || guard_fields || ports {
+                    let mut on = Vec::new();
+                    if s.ipv4 {
+                        on.push("DHCP snooping");
                     }
-                ));
+                    if s.ra_guard {
+                        on.push("RA Guard");
+                    }
+                    if s.dhcp6_guard {
+                        on.push("DHCPv6 Guard");
+                    }
+                    parts.push(if on.is_empty() {
+                        "portskyddet av".to_string()
+                    } else {
+                        format!(
+                            "{} med betrodda portar: {}",
+                            on.join(", "),
+                            if s.trusted.is_empty() {
+                                "inga".to_string()
+                            } else {
+                                s.trusted.join(", ")
+                            }
+                        )
+                    });
+                }
+                n.switch.snooping = (!s.is_off()).then_some(s);
+            } else if *snooping == Some(false) || guard_fields {
+                parts.push("portskyddet av".into());
             }
             if let Some(g) = gateway6 {
                 n.ns.gateway6 = g.trim().to_string();
@@ -3807,6 +4047,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     b.redistribute_ospf = *v;
                     parts.push("omfördelning av OSPF".into());
                 }
+                if let Some(v) = bgp_rpki {
+                    b.rpki.mode = *v;
+                    parts.push(format!("RPKI: {}", v.label()));
+                }
+                if let Some(list) = bgp_rpki_servers {
+                    b.rpki.servers = list
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("RPKI-servrar".into());
+                }
             }
             if *rip == Some(false) {
                 n.ns.routing.rip = None;
@@ -4006,6 +4258,51 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 });
                 n.flow_export = f;
             }
+            if metrics == &Some(false) {
+                n.metrics = None;
+                parts.push("mätvärden av".into());
+            }
+            if measuring {
+                let m = n.metrics.get_or_insert_with(Default::default);
+                if let Some(list) = metrics_probes {
+                    m.probes = list
+                        .iter()
+                        .map(|p| crate::matvarden::Probe {
+                            kind: p.kind,
+                            target: p.target.trim().to_string(),
+                        })
+                        .collect();
+                }
+                parts.push("mätvärden".into());
+            }
+            if let Some(on) = grafana {
+                n.container.grafana = *on;
+                if *on {
+                    n.container.image = crate::matvarden::grafana::IMAGE.into();
+                }
+                parts.push(if *on {
+                    "Grafana".into()
+                } else {
+                    "inte längre Grafana".into()
+                });
+            }
+            if let Some(change) = prometheus {
+                if !n.ns.services.iter().any(crate::matvarden::is_prometheus) {
+                    n.ns.services.push(Service {
+                        kind: ServiceKind::Prometheus,
+                        engine: ServiceEngine::Prometheus,
+                        ..Service::default()
+                    });
+                }
+                if let Some(s) =
+                    n.ns.services
+                        .iter_mut()
+                        .find(|s| crate::matvarden::is_prometheus(s))
+                {
+                    change.apply(&mut s.prometheus);
+                }
+                parts.push("Prometheus".into());
+            }
             if let Some(tcp) = syslog_tcp {
                 n.ns.syslog_tcp = *tcp;
                 parts.push(if *tcp { "loggar med TCP" } else { "loggar med UDP" }.into());
@@ -4013,7 +4310,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if ntp_nets
                 || service_community.is_some()
                 || service_targets.is_some()
+                || service_siem_rules.is_some()
                 || service_engine.is_some()
+                || zero_trust.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
                 || service_https.is_some()
@@ -4032,6 +4331,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ldap_fields
                 || files_fields
                 || radius_fields
+                || rpki_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -4161,6 +4461,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         .collect();
                     parts.push("övervakningens mål".into());
                 }
+                if let Some(r) = service_siem_rules {
+                    s.siem_rules = r.clone();
+                    parts.push("SIEM-reglerna".into());
+                }
                 if let Some(c) = service_community {
                     s.community = c.trim().to_string();
                     parts.push("communitysträngen".into());
@@ -4225,6 +4529,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     s.dns64 = a.trim().to_string();
                     parts.push("DNS64".into());
                 }
+                if let Some(z) = zero_trust {
+                    s.kind = ServiceKind::AccessGateway;
+                    s.engine = ServiceEngine::Nginx;
+                    s.zt = Some(Box::new(z));
+                    parts.push("åtkomstgateway".into());
+                }
                 if balancer_fields {
                     if s.kind != ServiceKind::Balancer {
                         // Lastbalanserarfälten gör tjänsten till en lastbalanserare.
@@ -4279,6 +4589,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Some(g) = service_vpn_gateway {
                         s.vpn_gateway = g.trim().to_string();
                         parts.push("VPN-gatewayn".into());
+                    }
+                }
+                if rpki_fields {
+                    if s.kind != ServiceKind::Rpki {
+                        s.kind = ServiceKind::Rpki;
+                        s.engine = ServiceEngine::Stayrtr;
+                        parts.push("tjänsten blir en RPKI-server".into());
+                    }
+                    if let Some(list) = service_roas {
+                        s.roas = list.clone();
+                        parts.push(format!("{} ROA:er", list.len()));
+                    }
+                    if *suggest_roas == Some(true) {
+                        s.roas = suggested_roas.clone();
+                        parts.push(format!("{} föreslagna ROA:er", suggested_roas.len()));
                     }
                 }
                 if radius_fields {
@@ -4772,6 +5097,46 @@ fn check_cidr(s: &str) -> anyhow::Result<()> {
         return Err(bad());
     }
     Ok(())
+}
+
+/// `set_acl` med `ipv6`: en IPv6-lista.
+fn set_acl6(
+    t: &mut Topology,
+    device: &str,
+    name: &str,
+    entries: Option<&[String]>,
+) -> anyhow::Result<String> {
+    use anyhow::{anyhow, bail};
+    let id = find_ns_node(t, device)?;
+    let name = name.trim();
+    if !crate::acl::name_ok(name) || crate::acl::number_kind(name).is_some() {
+        bail!(
+            "\"{name}\" är inget giltigt namn på en IPv6-access-lista (bokstäver, siffror, _ - ., inte bara siffror)."
+        );
+    }
+    let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+    let at = n.ns.acls6.iter().position(|a| a.name == name);
+    let Some(lines) = entries else {
+        let Some(at) = at else {
+            bail!("Det finns ingen IPv6-access-lista som heter {name}.");
+        };
+        n.ns.acls6.remove(at);
+        return Ok(format!("IPv6-access-listan {name} borttagen"));
+    };
+    let mut list = crate::acl::v6::Acl6 {
+        name: name.to_string(),
+        entries: Vec::new(),
+    };
+    for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+        let entry = crate::acl::v6::parse_entry(line).map_err(|e| anyhow!("{}: {e}", line.trim()))?;
+        list.insert(entry).map_err(anyhow::Error::msg)?;
+    }
+    let rows = list.entries.len();
+    match at {
+        Some(at) => n.ns.acls6[at] = list,
+        None => n.ns.acls6.push(list),
+    }
+    Ok(format!("IPv6-access-listan {name} har {rows} rader"))
 }
 
 /// En nod som har en egen namnrymd (och därmed rutter och tjänster).

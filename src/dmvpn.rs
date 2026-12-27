@@ -12,7 +12,7 @@
 //! med en fälla mot vilken adress som helst, så att kontoren kan förhandla
 //! direkt med varandra.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,10 @@ pub struct Dmvpn {
     /// Den inre adressen med nätets prefix, t.ex. `10.255.0.2/24`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub address: String,
+    /// Inre IPv6-adress med nätets prefix, t.ex. `fd00:ff::2/64`. Tom = bara
+    /// IPv4. IPv6 går genom tunneln över samma IPv4-underlag.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address6: String,
     /// Gränssnittet mot underlaget, med en fast adress.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub local: String,
@@ -129,6 +133,9 @@ pub struct Built {
     pub tunnel: String,
     /// Den inre adressen och nätets prefixlängd.
     pub address: (Ipv4Addr, u8),
+    pub address6: Option<(Ipv6Addr, u8)>,
+    /// Navets inre IPv6-adress (kontor), ur navet i ritningen.
+    pub hub_address6: Option<Ipv6Addr>,
     /// Gränssnittet och adressen i underlaget.
     pub iface: String,
     pub local: Ipv4Addr,
@@ -155,10 +162,19 @@ pub fn built(t: &Topology, n: &Node) -> Option<Built> {
     if d.role == Role::Spoke && hub_underlay.is_none() {
         return None;
     }
+    let address6 = gre::inner6(n, &d.address6);
+    let hub_address6 = hub_underlay
+        .filter(|_| d.role == Role::Spoke && address6.is_some())
+        .and_then(|ip| gre::owner_of(t, ip))
+        .and_then(|id| t.node(id))
+        .and_then(|h| gre::inner6(h, &h.ns.dmvpn.as_ref()?.address6))
+        .map(|a| a.0);
     Some(Built {
         role: d.role,
         tunnel: tunnel.to_string(),
         address,
+        address6,
+        hub_address6,
         iface,
         local,
         hub_underlay: hub_underlay.filter(|_| d.role == Role::Spoke),
@@ -180,8 +196,13 @@ pub fn built(t: &Topology, n: &Node) -> Option<Built> {
 pub fn tunnel_iface(n: &Node) -> Option<(String, Vec<String>)> {
     let d = n.ns.dmvpn.as_ref().filter(|_| gre::capable(n))?;
     let tunnel = d.tunnel.trim();
-    (gre::name_ok(tunnel) && parse_cidr(&d.address).is_some())
-        .then(|| (tunnel.to_string(), vec![d.address.trim().to_string()]))
+    (gre::name_ok(tunnel) && parse_cidr(&d.address).is_some()).then(|| {
+        let mut addrs = vec![d.address.trim().to_string()];
+        if gre::inner6(n, &d.address6).is_some() {
+            addrs.push(d.address6.trim().to_string());
+        }
+        (tunnel.to_string(), addrs)
+    })
 }
 
 /// nftables i nodens namnrymd: MSS genom tunneln, multicast till `nhrpd` och
@@ -195,9 +216,15 @@ fn nft_script(b: &Built) -> String {
     } else {
         String::new()
     };
-    format!(
+    let mut script = format!(
         "table ip {TABLE} {{\n  chain forward {{\n    type filter hook forward priority mangle; policy accept;\n    oifname \"{t}\" tcp flags syn tcp option maxseg size set rt mtu\n{redirect}  }}\n  chain output {{\n    type filter hook output priority filter; policy accept;\n    oifname \"{t}\" ip daddr 224.0.0.0/24 log group {MULTICAST_GROUP} drop\n  }}\n}}\n"
-    )
+    );
+    if b.address6.is_some() {
+        script += &format!(
+            "table ip6 {TABLE} {{\n  chain forward {{\n    type filter hook forward priority mangle; policy accept;\n    oifname \"{t}\" tcp flags syn tcp option maxseg size set rt mtu\n  }}\n}}\n"
+        );
+    }
+    script
 }
 
 /// Kommandona i nodens namnrymd, efter adresserna på kablarna och före rutterna.
@@ -219,11 +246,40 @@ pub fn plan_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
     let (a, len) = b.address;
     let mask = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
     let net = format!("{}/{len}", Ipv4Addr::from(u32::from(a) & mask));
-    let mut out = vec![
-        add,
-        strs(&["ip", "addr", "add", &format!("{a}/32"), "dev", &b.tunnel]),
-        strs(&["ip", "link", "set", &b.tunnel, "mtu", &b.mtu.to_string(), "up"]),
-    ];
+    let mut out = vec![add];
+    if b.address6.is_some() {
+        // Ingen länklokal adress: med en egen sådan registrerar nhrpd i FRR 8
+        // inte den globala adressen (mätt).
+        let gen_off = format!("net.ipv6.conf.{}.addr_gen_mode=1", b.tunnel);
+        out.push(strs(&["sysctl", "-qw", &gen_off]));
+    }
+    out.push(strs(&["ip", "addr", "add", &format!("{a}/32"), "dev", &b.tunnel]));
+    out.push(strs(&[
+        "ip",
+        "link",
+        "set",
+        &b.tunnel,
+        "mtu",
+        &b.mtu.to_string(),
+        "up",
+    ]));
+    if let Some((a6, len6)) = b.address6 {
+        out.push(strs(&[
+            "ip",
+            "-6",
+            "addr",
+            "add",
+            &format!("{a6}/128"),
+            "dev",
+            &b.tunnel,
+            "nodad",
+        ]));
+        if len6 < 128 {
+            let mask = u128::MAX.checked_shl(128 - u32::from(len6)).unwrap_or(0);
+            let net = format!("{}/{len6}", Ipv6Addr::from(u128::from(a6) & mask));
+            out.push(strs(&["ip", "-6", "route", "add", &net, "dev", &b.tunnel]));
+        }
+    }
     if len < 32 {
         out.push(strs(&["ip", "route", "add", &net, "dev", &b.tunnel]));
     }
@@ -260,6 +316,25 @@ pub fn nhrpd_conf(t: &Topology, n: &Node) -> Option<String> {
             lines.push(format!("ip nhrp nhs {inner} nbma {hub}"));
             lines.push(format!("ip nhrp map multicast {hub}"));
         }
+    }
+    // Samma inställningar för IPv6, med navets IPv6-adress. Utan redirect och
+    // shortcut: genvägar för IPv6 bildas inte i FRR 8.4 eller 10.7 (svaret på
+    // frågan når aldrig kontoret som frågade), så IPv6 går via navet.
+    if b.address6.is_some() {
+        let six: Vec<String> = lines
+            .iter()
+            .filter(|l| !l.ends_with("nhrp redirect") && !l.ends_with("nhrp shortcut"))
+            .filter_map(|l| {
+                let l = l.replacen("ip nhrp ", "ipv6 nhrp ", 1);
+                if !l.contains(" nhs ") {
+                    return Some(l);
+                }
+                let hub = b.hub_underlay?;
+                let inner = b.hub_address6.map_or_else(|| "dynamic".into(), |a| a.to_string());
+                Some(format!("ipv6 nhrp nhs {inner} nbma {hub}"))
+            })
+            .collect();
+        lines.extend(six);
     }
     lines.push(format!("tunnel source {}", b.iface));
     let body: String = lines.iter().map(|l| format!(" {l}\n")).collect();
@@ -311,6 +386,14 @@ VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show dmvpn"
 "#
 }
 
+/// Samma för IPv6.
+pub fn nhrp6_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser NHRP-cachen för IPv6 från nodens nhrpd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ipv6 nhrp cache" -c "show ipv6 nhrp shortcut"
+"#
+}
+
 fn show(script: &str, node: &str) -> Vec<String> {
     [
         "sh",
@@ -326,6 +409,11 @@ fn show(script: &str, node: &str) -> Vec<String> {
 /// argv som visar NHRP-cachen och genvägarna.
 pub fn nhrp_argv(node: &str) -> Vec<String> {
     show(nhrp_script(), node)
+}
+
+/// argv som visar NHRP-cachen och genvägarna för IPv6.
+pub fn nhrp6_argv(node: &str) -> Vec<String> {
+    show(nhrp6_script(), node)
 }
 
 /// argv som visar DMVPN-grannarna.
@@ -387,6 +475,29 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String, bool)> {
         if d.role == Role::Spoke && d.hub_underlay.trim().parse::<Ipv4Addr>().is_err() {
             err(format!("DMVPN i {name}: ange navets IPv4-adress i underlaget."));
         }
+        if !d.address6.trim().is_empty() {
+            if gre::parse_cidr6(&d.address6).is_none() {
+                err(format!(
+                    "DMVPN i {name}: den inre IPv6-adressen ska skrivas med nätets prefix, t.ex. fd00:ff::2/64."
+                ));
+            } else if n.ns.disable_ipv6 {
+                err(format!(
+                    "DMVPN i {name} har en IPv6-adress men IPv6 är avstängt i enheten."
+                ));
+            }
+            if n.ns
+                .routing
+                .ospf
+                .as_ref()
+                .is_some_and(|o| o.ifaces.iter().any(|i| i.iface.trim() == tun))
+            {
+                out.push((
+                    n.id,
+                    format!("DMVPN i {name}: OSPFv3 får inga grannar genom tunneln. Använd statiska rutter eller BGP för IPv6."),
+                    false,
+                ));
+            }
+        }
         let Some(b) = built(t, n) else { continue };
         if !d.password.is_empty() {
             out.push((
@@ -440,8 +551,35 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String, bool)> {
                 "DMVPN i {name}: den inre adressen ligger inte i navets nät."
             ));
         }
+        if let Some((a6, len6)) = b.address6 {
+            let mask = u128::MAX.checked_shl(128 - u32::from(len6)).unwrap_or(0);
+            if !h
+                .address6
+                .is_some_and(|(x, l)| l == len6 && u128::from(x) & mask == u128::from(a6) & mask)
+            {
+                bad(format!(
+                    "DMVPN i {name}: navet {hn} ska ha en IPv6-adress i samma nät i tunneln."
+                ));
+            }
+        }
         if b.hub_address.is_some_and(|a| a != h.address.0) {
             bad(format!("DMVPN i {name}: navets inre adress är {}.", h.address.0));
+        }
+    }
+    // Två kontor får inte ha samma inre IPv6-adress.
+    let six: Vec<(NodeId, Ipv6Addr)> = t
+        .nodes
+        .iter()
+        .filter_map(|n| built(t, n).and_then(|b| Some((n.id, b.address6?.0))))
+        .collect();
+    for (i, (id, a)) in six.iter().enumerate() {
+        if six[..i].iter().any(|(_, o)| o == a) {
+            let name = t.node(*id).map_or("?", |n| n.name.as_str());
+            out.push((
+                *id,
+                format!("DMVPN i {name}: den inre adressen {a} används redan."),
+                true,
+            ));
         }
     }
     // Två kontor får inte ha samma inre adress.
@@ -547,5 +685,80 @@ pub(crate) mod tests {
         t.node_mut(b).unwrap().ns.dmvpn.as_mut().unwrap().address = "10.255.0.2/24".into();
         let e = errors(&t).join("\n");
         assert!(e.contains("högst 8 tecken") && e.contains("används redan"), "{e}");
+    }
+
+    /// Samma labb med IPv6 i tunneln.
+    fn lab6() -> (Topology, [NodeId; 3]) {
+        let (mut t, ids) = lab();
+        for (i, id) in ids.iter().enumerate() {
+            let n = t.node_mut(*id).unwrap();
+            n.ns.disable_ipv6 = false;
+            n.ns.dmvpn.as_mut().unwrap().address6 = format!("fd00:ff::{}/64", i + 1);
+        }
+        (t, ids)
+    }
+
+    #[test]
+    fn ipv6_i_tunneln_far_nhrp_adress_och_egna_regler() {
+        let (t, [hub, spoke, _]) = lab6();
+        assert!(problems(&t).iter().all(|p| !p.2), "{:?}", problems(&t));
+        let conf = |id| nhrpd_conf(&t, t.node(id).unwrap()).unwrap();
+        assert!(!conf(hub).contains("ipv6 nhrp redirect"), "{}", conf(hub));
+        assert!(!conf(spoke).contains("ipv6 nhrp shortcut"), "{}", conf(spoke));
+        for line in [" ipv6 nhrp network-id ", " ipv6 nhrp map multicast dynamic\n"] {
+            assert!(conf(hub).contains(line), "{line}\n{}", conf(hub));
+        }
+        for line in [
+            " ip nhrp nhs 10.255.0.1 nbma 192.0.2.1\n",
+            " ipv6 nhrp nhs fd00:ff::1 nbma 192.0.2.1\n",
+            " ipv6 nhrp map multicast 192.0.2.1\n",
+        ] {
+            assert!(conf(spoke).contains(line), "{line}\n{}", conf(spoke));
+        }
+        let plan: Vec<String> = plan_argv(&t, t.node(hub).unwrap())
+            .iter()
+            .map(|a| a.join(" "))
+            .collect();
+        for line in [
+            "sysctl -qw net.ipv6.conf.dmvpn0.addr_gen_mode=1",
+            "ip -6 addr add fd00:ff::1/128 dev dmvpn0 nodad",
+            "ip -6 route add fd00:ff::/64 dev dmvpn0",
+        ] {
+            assert!(plan.iter().any(|x| x == line), "{line}\n{plan:#?}");
+        }
+        assert!(plan.last().unwrap().contains("table ip6 natlabb_dmvpn"));
+        assert_eq!(tunnel_iface(t.node(hub).unwrap()).unwrap().1.len(), 2);
+        // Utan IPv6-adress: ingenting nytt.
+        let (t, [hub, ..]) = lab();
+        assert!(!nhrpd_conf(&t, t.node(hub).unwrap()).unwrap().contains("ipv6"));
+        assert!(
+            plan_argv(&t, t.node(hub).unwrap())
+                .iter()
+                .all(|a| !a.join(" ").contains("ip6"))
+        );
+    }
+
+    #[test]
+    fn ipv6_fel_sags() {
+        let (mut t, [hub, spoke, _]) = lab6();
+        t.node_mut(hub)
+            .unwrap()
+            .ns
+            .dmvpn
+            .as_mut()
+            .unwrap()
+            .address6
+            .clear();
+        assert!(
+            problems(&t)
+                .iter()
+                .any(|p| p.0 == spoke && p.2 && p.1.contains("IPv6"))
+        );
+        t.node_mut(spoke).unwrap().ns.dmvpn.as_mut().unwrap().address6 = "fe80::1/64".into();
+        assert!(
+            problems(&t)
+                .iter()
+                .any(|p| p.0 == spoke && p.1.contains("fd00:ff::2/64"))
+        );
     }
 }

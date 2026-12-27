@@ -587,6 +587,20 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
         .filter(|n| n.creates_netns() && n.ns.services.iter().any(crate::webcert::enabled))
         .map(|n| n.machine.unwrap_or(LOCAL))
         .collect();
+    if used(t)
+        && let Some((gw, _)) = crate::zerotrust::gateways(t).first()
+    {
+        problem(
+            out,
+            Error,
+            Some(gw.id),
+            None,
+            format!(
+                "{}: en åtkomstgateway fungerar inte i ett labb som är delat på flera datorer.",
+                gw.name
+            ),
+        );
+    }
     let distrust = |n: &&Node| crate::webcert::trusts(n) && !https.contains(&n.machine.unwrap_or(LOCAL));
     if !https.is_empty()
         && let Some(n) = t.nodes.iter().find(distrust)

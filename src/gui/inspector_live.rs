@@ -1252,6 +1252,7 @@ pub(super) fn services_section(
     n: &mut Node,
     id: NodeId,
     candidates: &[balance::Candidate],
+    roa_hints: &(Vec<crate::rpki::Roa>, Vec<String>),
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
@@ -1310,7 +1311,7 @@ pub(super) fn services_section(
                     });
                     ui.end_row();
                 });
-            if crate::webcert::supported(s) {
+            if crate::webcert::supported(s) && s.kind != ServiceKind::AccessGateway {
                 https_fields(ui, s, &node, id, i, info, actions);
             }
             match s.kind {
@@ -1345,6 +1346,17 @@ pub(super) fn services_section(
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
                 ServiceKind::Pbx => super::voip_section::pbx_fields(ui, s),
+                ServiceKind::Rpki => rpki_fields(ui, s, id, i, roa_hints),
+                ServiceKind::AccessGateway => {
+                    ui.weak(tr("Släpper in efter certifikat och grupp på port 443."));
+                    if ui.button(tr("Öppna Zero trust")).clicked() {
+                        actions.push(InspectorAction::OpenZeroTrust);
+                    }
+                }
+                ServiceKind::Siem => {
+                    ui.weak(tr("Tar emot syslog på UDP och TCP 514."));
+                }
+                ServiceKind::Prometheus => super::mat_ui::prom_fields(ui, &mut s.prometheus, actions),
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1574,6 +1586,20 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
+            if ui
+                .button(tr("RPKI-server"))
+                .on_hover_text(tr(
+                    "Svarar routrarna vilket AS som får annonsera vilka nät (stayrtr).",
+                ))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Rpki,
+                    engine: ServiceEngine::Stayrtr,
+                    ..Service::default()
+                });
+            }
             if ui.button(tr("Proxyserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
@@ -1607,6 +1633,18 @@ pub(super) fn services_section(
                 });
             }
             if ui
+                .button("SIEM")
+                .on_hover_text(tr("Samlar loggar, kör regler och larmar"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Siem,
+                    engine: ServiceEngine::Siem,
+                    ..Service::default()
+                });
+            }
+            if ui
                 .button(tr("Flödesinsamlare"))
                 .on_hover_text(tr("Tar emot NetFlow, IPFIX och sFlow"))
                 .clicked()
@@ -1615,6 +1653,31 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::FlowCollector,
                     engine: ServiceEngine::Flowcollector,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button(tr("Åtkomstgateway"))
+                .on_hover_text(tr("Zero trust: nginx med klientcertifikat och grupper"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::AccessGateway,
+                    engine: ServiceEngine::Nginx,
+                    zt: Some(Default::default()),
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Prometheus")
+                .on_hover_text(tr("Samlar mätvärden från enheterna och larmar"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Prometheus,
+                    engine: ServiceEngine::Prometheus,
                     ..Service::default()
                 });
             }
@@ -1929,6 +1992,67 @@ fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.weak(tr(
         "Slå på 802.1X på switchens portar och logga in på datorns ände av kabeln.",
     ));
+}
+
+/// ROA:erna för en RPKI-server.
+fn rpki_fields(
+    ui: &mut egui::Ui,
+    s: &mut Service,
+    id: NodeId,
+    i: usize,
+    hints: &(Vec<crate::rpki::Roa>, Vec<String>),
+) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(tr("ROA:er")).strong());
+    ui.weak(tr(
+        "Vilket AS som får annonsera ett nät. Max 0 = bara nätets längd.",
+    ));
+    let mut del = None;
+    egui::Grid::new(("roa_grid", id, i))
+        .num_columns(4)
+        .spacing([4.0, 4.0])
+        .show(ui, |ui| {
+            ui.weak(tr("Nät"));
+            ui.weak(tr("Max"));
+            ui.weak(tr("AS"));
+            ui.end_row();
+            for (j, r) in s.roas.iter_mut().enumerate() {
+                ui.add(
+                    egui::TextEdit::singleline(&mut r.prefix)
+                        .desired_width(110.0)
+                        .hint_text("203.0.113.0/24"),
+                );
+                ui.add(egui::DragValue::new(&mut r.max_length).range(0..=128));
+                ui.add(egui::DragValue::new(&mut r.asn).range(1..=u32::MAX - 1));
+                if ui.small_button("×").on_hover_text(tr("Ta bort ROA:n")).clicked() {
+                    del = Some(j);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(j) = del {
+        s.roas.remove(j);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr("+ Lägg till ROA")).clicked() {
+            s.roas.push(crate::rpki::Roa {
+                asn: 65001,
+                ..Default::default()
+            });
+        }
+        if ui
+            .button(tr("Föreslå ROA:er"))
+            .on_hover_text(tr(
+                "Ersätter listan med en ROA för varje nät som BGP-routrarna annonserar.",
+            ))
+            .clicked()
+        {
+            s.roas = hints.0.clone();
+        }
+    });
+    for h in &hints.1 {
+        ui.weak(trf(format!("Föreslås inte: {h}.")));
+    }
 }
 
 /// Lägesraderna för 802.1X på en kabelände: portens läge på switchen, eller

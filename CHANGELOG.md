@@ -8,6 +8,12 @@
 - **Klassrumsläge:** läraren gör uppdrag och prov med facit, poäng, ledtrådar och frågor. Eleverna lämnar in en `.natsvar`-fil, och Nätlabb rättar en hel mapp med översikt, vanliga fel och export till CSV och HTML. Inget skickas över nätet. `natlabb klassrum`.
 - **IP-telefoni:** en telefonväxel (Asterisk) och IP-telefoner (baresip) som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Fönstret Telefoni ringer, mäter förlust, jitter och MOS och spelar upp ljudet som kom fram. Nytt kommando: `natlabb ring`. Ny mall: `telefoni`.
 - **Trådlöst:** upp till fyra nätnamn (SSID) per accesspunkt med egna VLAN, roaming mellan accesspunkter med Flytta till och 802.11r, feltest för accesspunkter och `show wlan summary`. Ny mall: `tradlost-kontor`.
+- **RPKI:** en RPKI-server i labbet talar om vilket AS som får annonsera vilket nät, och BGP-routrarna markerar, nekar eller prioriterar efter det. Ny mall: `rpki`.
+- **RA Guard och DHCPv6 Guard** på switchar: portar som inte är betrodda får inte skicka routerannonser eller DHCPv6-svar. Ny mall: `raguard`.
+- **Zero trust:** en åtkomstgateway släpper in användare till varje program efter certifikat och grupp, inte efter var i nätet de sitter. Certifikat går att dra in, och varje beslut loggas. `natlabb zerotrust` och mallen `zerotrust`.
+- **SIEM:** loggar från brandväggar, IDS, servrar och switchar samlas och tolkas till händelser i samma fönster, med regler som larmar och en utredning per larm. `natlabb siem` och en mall.
+- **Mätvärden:** Prometheus samlar värden från alla enheter och larmar, och Grafana visar dem i två färdiga paneler. Fönstret Mätvärden, `natlabb matt` och mallen `matvarden`.
+- **IPv6 i fler funktioner:** access-listor för IPv6 (`ipv6 access-list` och `ipv6 traffic-filter`), IPv6 genom GRE- och DMVPN-tunnlar, och IPv6 över MPLS (6VPE) och Segment Routing.
 
 ## 0.12.0
 

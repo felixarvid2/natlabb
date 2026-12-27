@@ -27,6 +27,7 @@ use crate::k8s;
 use crate::ldap;
 use crate::lldp;
 use crate::mail;
+use crate::matvarden::{self, grafana};
 use crate::mcast;
 use crate::mlag;
 use crate::model::{
@@ -56,6 +57,7 @@ use crate::wan;
 use crate::webcert;
 use crate::wifi;
 use crate::wifi_roam;
+use crate::zerotrust;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -745,6 +747,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .iter()
         .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id) && k8s::of(n).is_none())
     {
+        if n.container.grafana {
+            // Utan motor byggs noden som en tom namnrymd (validate säger till).
+            if grafana::engine_ok(n.container.engine) {
+                let url = grafana::data_source(t, n).unwrap_or_else(|| "http://127.0.0.1:9090".into());
+                c.push(cmd_v(grafana::prepare_argv(&n.name, &url)));
+                c.push(cmd_v(container::pull_argv(n.container.engine, grafana::IMAGE)));
+                c.push(cmd_v(grafana::run_for(n, opts.mark.as_deref())));
+            }
+            continue;
+        }
         c.push(cmd_v(container::pull_argv(
             n.container.engine,
             n.container.image.trim(),
@@ -757,7 +769,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Namnrymder
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        if n.attaches_netns() {
+        if n.attaches_netns() && (!n.container.grafana || grafana::engine_ok(n.container.engine)) {
             // Containerns egen namnrymd får nodens namn.
             c.push(cmd_v(container::attach_argv(n)));
         } else {
@@ -1470,7 +1482,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if n.kind == NodeKind::OvsSwitch {
             c.extend(snoop::ovs_argv(phys, n).into_iter().map(cmd_v));
         }
-        c.push(cmd_v(snoop::start_argv(&snoop::config(phys, n))));
+        if snoop::guard(n).ipv4 {
+            c.push(cmd_v(snoop::start_argv(&snoop::config(phys, n))));
+        }
     }
     steps.extend(step(SNOOP_STEP, c));
 
@@ -1775,19 +1789,34 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
         let mut scripts = vec![
             crate::nat::script(n),
-            crate::firewall::script(n),
+            crate::firewall::script_with(n, crate::siem::logs_packets(t, n)),
             pppoe::nft_script(n),
             nat64::nft_script(n),
         ];
         // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
         if t.ipv6_on(n.id) {
             scripts.push(crate::nat::script6(n));
-            scripts.push(crate::firewall::script6(n));
+            scripts.push(crate::firewall::script6_with(n, crate::siem::logs_packets(t, n)));
         }
         for rules in scripts {
             if !rules.trim().is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
             }
+        }
+    }
+    // Orörda brandväggar som börjar eller slutar logga till SIEM.
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| sel.fw.contains(&n.id) && !sel.node(n.id))
+    {
+        let siem = crate::siem::logs_packets(t, n);
+        let mut scripts = vec![crate::firewall::script_with(n, siem)];
+        if t.ipv6_on(n.id) {
+            scripts.push(crate::firewall::script6_with(n, siem));
+        }
+        for rules in scripts.iter().filter(|s| !s.is_empty()) {
+            c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
@@ -1801,9 +1830,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         let mut script = crate::acl::script(t, n);
         if changed {
-            if script.is_empty() {
-                script = crate::acl::delete_script();
-            }
+            // Båda familjernas tabeller tas bort först, så att en tömd familj inte blir kvar.
+            script = crate::acl::delete_script(t.ipv6_on(n.id) || !n.ns.acls6.is_empty()) + &script;
             let nat = crate::nat::table_script(n);
             if !nat.is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", &nat]));
@@ -2029,6 +2057,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
     });
     let mut dnssec_starts: Vec<Cmd> = Vec::new();
+    // Prometheus mål och regler skrivs före starten; en server som redan kör
+    // läser om dem.
+    for (id, index) in matvarden::servers(t) {
+        let listed = sel.node(id) || sel.svc.contains(&id) || sel.metrics_files.contains(&id);
+        if let Some(n) = t.node(id).filter(|_| listed && t.is_here(id)) {
+            c.push(cmd_v(matvarden::files_argv(t, n, index)));
+        }
+    }
     for n in t
         .nodes
         .iter()
@@ -2108,6 +2144,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Åtkomstgatewayen behöver ritningen: användarna och backenderna.
+            if zerotrust::is_gateway(&n.ns.services[i]) {
+                if can_run(services::installed(n.ns.services[i].engine)) {
+                    c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), zerotrust::start_argv(n, i)));
+                }
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -2156,6 +2200,25 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("IP-telefoner", c));
+    // Bara gatewayen får nå skyddade backends (se `zerotrust`).
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.netns().is_some()) {
+        let wanted = sel.node(n.id) && !zerotrust::protection(t, n.id).is_empty();
+        if wanted || sel.zt_protect.contains(&n.id) {
+            c.push(in_ns_v(n.netns(), zerotrust::protect_argv(t, n.id)));
+        }
+    }
+    steps.extend(step("Skydd bakom gatewayen", c));
+
+    // En ändrad policy läses om utan att gatewayen startas om.
+    let mut c = Vec::new();
+    for (n, i) in zerotrust::gateways(t) {
+        if sel.zt_policy.contains(&n.id) && can_run(services::installed(n.ns.services[i].engine)) {
+            c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
+            c.push(cmd_v(zerotrust::reload_argv(n, i)));
+        }
+    }
+    steps.extend(step("Åtkomstpolicy", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
@@ -2194,7 +2257,25 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggsändare", c));
+    let mut c = Vec::new();
+    for s in crate::siem::setups(t) {
+        if sel.node(s.node) || sel.siem.contains(&s.node) {
+            match &s.netns {
+                Some(ns) => c.push(in_ns_v(Some(ns), s.start)),
+                None => c.push(cmd_v(s.start)),
+            }
+        }
+    }
+    steps.extend(step("Loggkällor till SIEM", c));
     steps.extend(step("Flödesexport", flow_up(t, sel)));
+    let mut c = Vec::new();
+    for s in matvarden::setups(t) {
+        if sel.node(s.node) || sel.metrics.contains(&s.node) {
+            c.push(cmd_v(s.setup));
+            c.push(in_ns_v(Some(&s.name), s.start));
+        }
+    }
+    steps.extend(step("Mätvärden", c));
     steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
     Plan {
@@ -2825,6 +2906,18 @@ struct Sel {
     lldp: HashSet<NodeId>,
     /// Orörda noder vars flödesexport ska startas om.
     flow: HashSet<NodeId>,
+    /// Gatewayer vars policy ska läsas om.
+    zt_policy: HashSet<NodeId>,
+    /// Noder vars skydd bakom en gateway ska skrivas om.
+    zt_protect: HashSet<NodeId>,
+    /// Noder vars loggkälla till SIEM ska startas om.
+    siem: HashSet<NodeId>,
+    /// Orörda noder vars brandvägg ska skrivas om (loggen till SIEM).
+    fw: HashSet<NodeId>,
+    /// Orörda noder vars mätvärdesexportör ska startas om.
+    metrics: HashSet<NodeId>,
+    /// Prometheus-servrar vars mål eller regler ska skrivas om.
+    metrics_files: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2862,6 +2955,12 @@ impl Sel {
             rstp: HashSet::new(),
             lldp: HashSet::new(),
             flow: HashSet::new(),
+            zt_policy: HashSet::new(),
+            zt_protect: HashSet::new(),
+            siem: HashSet::new(),
+            fw: HashSet::new(),
+            metrics: HashSet::new(),
+            metrics_files: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2912,6 +3011,12 @@ impl Sel {
             frr: nodes(&self.frr),
             lldp: nodes(&self.lldp),
             flow: nodes(&self.flow),
+            zt_policy: nodes(&self.zt_policy),
+            zt_protect: nodes(&self.zt_protect),
+            siem: nodes(&self.siem),
+            fw: nodes(&self.fw),
+            metrics: nodes(&self.metrics),
+            metrics_files: nodes(&self.metrics_files),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -2950,6 +3055,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
+    let mut roas_changed: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
@@ -2964,6 +3070,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.lldp = n.lldp;
                 // Flödesexporten startas om för sig.
                 o2.flow_export = n.flow_export.clone();
+                // Grafanas filer och monteringar ligger fast: byt ut noden.
+                if n.container.grafana
+                    && crate::matvarden::grafana::data_source(old, o)
+                        != crate::matvarden::grafana::data_source(new, n)
+                {
+                    dn.insert(o.id);
+                }
+                // Exportören också.
+                o2.metrics = n.metrics.clone();
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -2983,12 +3098,31 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
-                if o.ns.services != n.ns.services
+                // Gatewayens policy läses om för sig (se nedan).
+                let plain = |s: &[crate::model::Service]| -> Vec<crate::model::Service> {
+                    without_roas(s)
+                        .into_iter()
+                        .map(|mut x| {
+                            x.zt = None;
+                            x
+                        })
+                        .collect()
+                };
+                if plain(&o.ns.services) != plain(&n.ns.services)
                     || o.ns.ntp_servers != n.ns.ntp_servers
                     || o.ns.syslog_server != n.ns.syslog_server
                     || o.ns.syslog_tcp != n.ns.syslog_tcp
                 {
                     svc_changed.insert(o.id);
+                } else if !o
+                    .ns
+                    .services
+                    .iter()
+                    .map(|s| &s.roas)
+                    .eq(n.ns.services.iter().map(|s| &s.roas))
+                {
+                    // Nya ROA:er läser RPKI-servern in utan att startas om.
+                    roas_changed.push(o.id);
                 }
                 // 802.1X byggs om för sig nedan, inte switchen.
                 o2.switch.dot1x = n.switch.dot1x.clone();
@@ -3003,7 +3137,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Utom EVPN, vars bryggor och loopback byggs med noden.
                 o2.ns.routing.evpn = o.ns.routing.evpn.clone();
                 // Och MPLS-loopbacken, när den byts (annars blir den gamla kvar).
-                let loopback = |n: &Node| crate::mpls::underlay_loopback(n);
+                let loopback = |n: &Node| (crate::mpls::underlay_loopback(n), crate::mpls::loopback6(n));
                 if loopback(o) != loopback(n) {
                     o2.ns.routing.mpls = o.ns.routing.mpls.clone();
                 }
@@ -3208,6 +3342,34 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|(_, n)| n.id)
         .collect();
 
+    // Loggkällorna till SIEM startas om när de ändras, när DHCP-servern har
+    // startats om och när SIEM:ets namnrymd byggts om.
+    let siem_rebuilt = crate::siem::servers(new).iter().any(|s| dn.contains(&s.0));
+    let siem: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let (a, b) = (crate::siem::setup(old, o), crate::siem::setup(new, n));
+            a != b
+                || (b.is_some()
+                    && (dhcp_changed.contains(&n.id) || (n.kind == NodeKind::Switch && siem_rebuilt)))
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    let fw: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id) && n.creates_netns())
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            crate::siem::logs_packets(old, o) != crate::siem::logs_packets(new, n)
+                && !crate::firewall::table(n).is_empty()
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+
     // Flödesexporten startas om när den, insamlaren eller kablarna ändras.
     let flow: HashSet<NodeId> = new
         .nodes
@@ -3226,6 +3388,38 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                             .any(|l| dl.contains(&l.id) && l.ends_for(n.id).is_some())))
         })
         .map(|(_, n)| n.id)
+        .collect();
+
+    // Exportörerna startas om när det de mäter ändras.
+    let metrics: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let new_setup = crate::matvarden::exporter_setup(new, n);
+            crate::matvarden::exporter_setup(old, o) != new_setup
+                || (new_setup.is_some()
+                    && old
+                        .links
+                        .iter()
+                        .chain(new.links.iter())
+                        .any(|l| dl.contains(&l.id) && l.ends_for(n.id).is_some()))
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    // Målen och reglerna skrivs om när de ändras, utan omstart.
+    let metrics_files: HashSet<NodeId> = matvarden::servers(new)
+        .into_iter()
+        .filter(|(id, index)| {
+            let files = |t: &Topology| t.node(*id).map(|n| matvarden::files_argv(t, n, *index));
+            old.node(*id).is_none_or(|o| {
+                o.ns.services
+                    .get(*index)
+                    .is_none_or(|s| !matvarden::is_prometheus(s))
+            }) || files(old) != files(new)
+        })
+        .map(|(id, _)| id)
         .collect();
 
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
@@ -3460,6 +3654,27 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 .filter(|l| dl.contains(&l.id))
                 .any(|l| either(l.a.node) || either(l.b.node))
     };
+    // Åtkomstgatewayer vars filer ändrats men som inte startas om: policyn
+    // läses om. Skydden på backends skrivs om när de ändrats.
+    let zt_policy: HashSet<NodeId> = zerotrust::gateways(new)
+        .into_iter()
+        .filter(|(n, _)| !dn.contains(&n.id) && !svc_changed.contains(&n.id))
+        .filter(|(n, i)| {
+            old.node(n.id).is_some_and(|o| {
+                o.ns.services.get(*i).is_some_and(zerotrust::is_gateway)
+                    && zerotrust::setup_argv(old, o, *i) != zerotrust::setup_argv(new, n, *i)
+            })
+        })
+        .map(|(n, _)| n.id)
+        .collect();
+    let zt_protect: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+        .filter(|n| zerotrust::protect_argv(old, n.id) != zerotrust::protect_argv(new, n.id))
+        .map(|n| n.id)
+        .collect();
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3474,6 +3689,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             lldp: lldp.clone(),
             flow: flow.clone(),
+            zt_policy: zt_policy.clone(),
+            zt_protect: zt_protect.clone(),
+            siem: siem.clone(),
+            fw: fw.clone(),
+            metrics: metrics.clone(),
+            metrics_files: metrics_files.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3518,7 +3739,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .iter()
         .filter(|n| snoop::applies(n) && !dn.contains(&n.id))
     {
-        kept.push(snoop::stop_argv(n.id));
+        // Utan DHCP snooping ska tjänsten stoppas.
+        if snoop::guard(n).ipv4 {
+            kept.push(snoop::stop_argv(n.id));
+        }
         kept.push(cmd(&["nft", &format!("delete table bridge {}", snoop::table_name(n.id))]).argv);
     }
     for s in &mut down.steps {
@@ -3539,6 +3763,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             lldp: lldp.clone(),
             flow: flow.clone(),
+            zt_policy: zt_policy.clone(),
+            zt_protect: zt_protect.clone(),
+            siem: siem.clone(),
+            fw: fw.clone(),
+            metrics: metrics.clone(),
+            metrics_files: metrics_files.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3551,6 +3781,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             apps: apps_changed,
         },
     );
+    // RPKI-servrar vars ROA:er ändrats får den nya filen. Startas tjänsten
+    // ändå om skrivs filen av bygget.
+    let new_roas = |t: &Topology| {
+        let cmds = roas_changed
+            .iter()
+            .filter(|id| !svc_changed.contains(id) && !dn.contains(id) && t.is_here(**id))
+            .filter_map(|id| t.node(*id))
+            .flat_map(|n| {
+                (0..n.ns.services.len())
+                    .filter(|i| crate::rpki::is_server(&n.ns.services[*i]))
+                    .map(|i| cmd_v(crate::rpki::setup_argv(n, i)))
+            })
+            .collect();
+        step("RPKI: nya ROA:er", cmds)
+    };
+    let (up_roas, restore_roas) = (new_roas(new), new_roas(old));
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
     // upp till en minut, så deras ARP-tabeller töms.
     let rebuilt = dl
@@ -3584,6 +3830,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp,
             lldp,
             flow,
+            zt_policy,
+            zt_protect,
+            siem,
+            fw,
+            metrics,
+            metrics_files,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3605,9 +3857,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut steps = down.steps;
     steps.extend(step("Kubernetes: glöm noder", forget));
     steps.extend(up.steps);
+    steps.extend(up_roas);
     steps.extend(step("ARP-tabeller", stale_neighbours));
     // Före rivningen: saknas något har ingenting ändrats.
     wifi_preflight(&mut steps);
+    restore.extend(restore_roas);
     restore.extend(step(QOS_STEP, old_queues));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
@@ -3615,6 +3869,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     p.steps.extend(step(NETEM_STEP, changes));
     p.steps.extend(step(QOS_STEP, queues));
     p
+}
+
+/// Tjänsterna utan RPKI-servrarnas ROA:er, som byts utan omstart.
+fn without_roas(services: &[crate::model::Service]) -> Vec<crate::model::Service> {
+    services
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            s.roas.clear();
+            s
+        })
+        .collect()
 }
 
 /// Kubernetes vid en ändring. Noder vars start ändrats läggs i `dn`, och byggs
@@ -3830,6 +4096,23 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Tunnlar", c));
 
+    // Loggkällorna till SIEM stoppas före tjänsterna.
+    let mut c = Vec::new();
+    for s in crate::siem::setups(t) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.siem.contains(&s.node)) {
+            continue;
+        }
+        c.push(ign(cmd_v(crate::siem::stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &crate::siem::source_dir(&s.name)])));
+        if !has_services(n) && gre::teardown_argv(n).is_empty() {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Loggkällor till SIEM", c));
+
     // Flödesexportörerna stoppas före tjänsterna och bryggorna.
     let mut c = Vec::new();
     for s in crate::flode::setups(t) {
@@ -3850,6 +4133,30 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Flödesexport", c));
 
+    let mut c = Vec::new();
+    for s in matvarden::setups(t) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.metrics.contains(&s.node)) {
+            continue;
+        }
+        c.push(ign(cmd_v(matvarden::exporter_stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &matvarden::exporter_dir(&s.name)])));
+        if !has_services(n) && gre::teardown_argv(n).is_empty() {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    for n in t.nodes.iter().filter(|n| n.container.grafana && dirty(n.id)) {
+        c.push(ign(cmd(&["rm", "-rf", &grafana::dir(&n.name)])));
+        if !has_services(n) {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Mätvärden", c));
+
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
     let mut c = Vec::new();
@@ -3868,6 +4175,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
         {
             c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
+            if !zerotrust::gateways(t).is_empty() {
+                c.push(ign(cmd(&["rm", "-rf", zerotrust::CLIENT_DIR])));
+            }
             c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
         }
     }
@@ -4845,6 +5155,7 @@ mod tests {
         t.node_mut(sw).unwrap().switch.snooping = Some(crate::model::Snooping {
             trusted,
             rate_limit: None,
+            ..Default::default()
         });
         let opts = PlanOptions::default();
         let lines = |p: Plan| p.cmds().map(|c| cmd_line(&c.argv)).collect::<Vec<_>>();

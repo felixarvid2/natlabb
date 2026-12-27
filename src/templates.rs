@@ -109,6 +109,12 @@ pub fn all() -> Vec<Template> {
             build: ipsec_certifikat,
         },
         Template {
+            id: "zerotrust",
+            title: "Zero trust med åtkomstgateway",
+            description: "En anställd, en gäst och en administratör i samma nät, men bara rätt person på rätt dator kommer in i Intranät och Lön.",
+            build: zerotrust,
+        },
+        Template {
             id: "overvakning",
             title: "Övervakning med SNMP",
             description: "En övervakning som larmar när en router eller dator slutar svara eller en länk går ner.",
@@ -119,6 +125,12 @@ pub fn all() -> Vec<Template> {
             title: "Port security på en switch",
             description: "Två datorer på en switch där varje port bara får använda en MAC-adress.",
             build: portsecurity,
+        },
+        Template {
+            id: "raguard",
+            title: "RA Guard: en router på fel port",
+            description: "En felkopplad router delar ut fel IPv6-nät. RA Guard på switchen stoppar den. Kräver paketet dnsmasq.",
+            build: raguard,
         },
         Template {
             id: "span",
@@ -253,6 +265,12 @@ pub fn all() -> Vec<Template> {
             build: bgp,
         },
         Template {
+            id: "rpki",
+            title: "RPKI: en felaktig BGP-annonsering",
+            description: "Ett AS annonserar en del av ett annat AS:s nät. Med RPKI nekar operatören den felaktiga rutten, utan RPKI hamnar trafiken fel. Kräver paketen frr, frr-rpki-rtrlib och stayrtr.",
+            build: rpki,
+        },
+        Template {
             id: "qos",
             title: "QoS: telefoni före nedladdning",
             description: "En router med QoS på en kabel på 10 Mbit/s: samtalen går före när en dator laddar ner.",
@@ -275,6 +293,18 @@ pub fn all() -> Vec<Template> {
             title: "Flödesanalys med NetFlow",
             description: "Kontoret och huvudkontoret: routern skickar NetFlow till en insamlare, och fönstret Flöden visar vem som pratar med vem.",
             build: flode,
+        },
+        Template {
+            id: "siem",
+            title: "SIEM: upptäck och utred",
+            description: "Ett litet företag med brandvägg, IDS, webbserver, RADIUS och ett SIEM som samlar loggarna. Uppgiften är att utlösa två larm och utreda dem.",
+            build: siem,
+        },
+        Template {
+            id: "matvarden",
+            title: "Mätvärden med Prometheus och Grafana",
+            description: "Två routrar med OSPF, en switch och tre datorer: Prometheus samlar mätvärden och larmar, Grafana visar dem.",
+            build: matvarden,
         },
         Template {
             id: "tradlost",
@@ -525,6 +555,57 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
 }
 
+/// En dator, den riktiga routern och en router som kopplats in på fel port.
+/// Skydden är avstängda men porten mot den riktiga routern är redan betrodd.
+fn raguard() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [400.0, 220.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [180.0, 220.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [620.0, 140.0]);
+    let fel = node(&mut t, NodeKind::Router, "fel", [620.0, 320.0]);
+    for (n, port, addr) in [
+        (pc, "v-pc1", None),
+        (r, "v-r1", Some("fd00:10::1/64")),
+        (fel, "v-fel", Some("fd00:bad::1/64")),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, n, "eth0", addr);
+        if n == pc {
+            end(&mut t, l, pc).auto6 = Auto6::Slaac;
+            end(&mut t, l, pc).addrs = vec!["192.168.10.10/24".into()];
+        }
+        if n == r {
+            end(&mut t, l, r).addrs.push("192.168.10.1/24".into());
+        }
+    }
+    for id in [pc, r, fel] {
+        t.node_mut(id).unwrap().ns.disable_ipv6 = false;
+    }
+    for id in [r, fel] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.ra = vec![RaServer {
+            iface: "eth0".into(),
+            ..Default::default()
+        }];
+    }
+    t.node_mut(pc).unwrap().ns.gateway = "192.168.10.1".into();
+    t.node_mut(sw).unwrap().switch.snooping = Some(crate::model::Snooping {
+        ipv4: false,
+        trusted: vec!["v-r1".into()],
+        ..Default::default()
+    });
+    t.name = "RA Guard: en router på fel port".into();
+    t.notes = "r1 är nätets router (fd00:10::/64). fel har kopplats in på fel port och annonserar \
+               fd00:bad::/64. Starta nätet, vänta en halv minut och kör ip -6 addr och ip -6 route i pc1: \
+               datorn har adresser ur båda näten och kan skicka trafiken till fel router. Riv nätet, slå \
+               på RA Guard och DHCPv6 Guard på sw1 (porten v-r1 är redan betrodd) och bygg igen: nu finns \
+               bara fd00:10::/64. Räknarna i panelen för sw1 visar vad som kastats. Kräver paketet dnsmasq."
+        .into();
+    t
+}
+
 /// En telefon och en dator bakom en kabel på 10 Mbit/s, med QoS på routerns
 /// sida så att samtalen går före nedladdningen.
 fn qos_telefoni() -> Topology {
@@ -594,6 +675,113 @@ fn qos_telefoni() -> Topology {
             },
         ],
     });
+    t
+}
+
+/// Ett litet företag: kontorsnät och servernät bakom en brandvägg med IDS, och
+/// ett SIEM som samlar loggarna.
+fn siem() -> Topology {
+    let mut t = Topology::default();
+    let fw = t.add_appliance(Appliance::Brandvagg, [400.0, 220.0]);
+    t.node_mut(fw).unwrap().name = "brandvagg".into();
+    let office = node(&mut t, NodeKind::Switch, "sw-kontor", [200.0, 220.0]);
+    let servers = node(&mut t, NodeKind::Switch, "sw-server", [600.0, 220.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [200.0, 60.0]);
+    t.node_mut(radius).unwrap().name = "radius".into();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [60.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [240.0, 380.0]);
+    let web = node(&mut t, NodeKind::Pc, "webb", [620.0, 380.0]);
+    let siem = node(&mut t, NodeKind::Pc, "siem", [760.0, 300.0]);
+    for (a, sw, addr) in [(fw, office, "10.10.1.1/24"), (fw, servers, "10.10.2.1/24")] {
+        let l = t.add_link(a, sw);
+        let (mine, peer) = if sw == office {
+            ("eth0", "v-bv-in")
+        } else {
+            ("eth1", "v-bv-srv")
+        };
+        set(&mut t, l, a, mine, Some(addr));
+        set(&mut t, l, sw, peer, None);
+    }
+    for (n, sw, port, addr, gateway) in [
+        (radius, office, "v-radius", "10.10.1.10/24", "10.10.1.1"),
+        (pc1, office, "v-pc1", "10.10.1.21/24", "10.10.1.1"),
+        (pc2, office, "v-pc2", "10.10.1.22/24", "10.10.1.1"),
+        (web, servers, "v-webb", "10.10.2.10/24", "10.10.2.1"),
+        (siem, servers, "v-siem", "10.10.2.20/24", "10.10.2.1"),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        t.node_mut(n).unwrap().ns.gateway = gateway.into();
+        if n == pc2 {
+            end(&mut t, l, sw).dot1x = true;
+            end(&mut t, l, n).eap = Some(EapLogin {
+                identity: "anna".into(),
+                password: "fel".into(),
+            });
+        }
+    }
+    t.node_mut(office).unwrap().switch.dot1x = Some(Dot1x {
+        address: "10.10.1.250/24".into(),
+        server: "10.10.1.10".into(),
+        secret: String::new(),
+        vlan: None,
+    });
+    if let Some(n) = t.node_mut(web) {
+        n.ns.services = vec![Service::default()];
+    }
+    if let Some(n) = t.node_mut(siem) {
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Siem,
+            engine: ServiceEngine::Siem,
+            ..Service::default()
+        }];
+    }
+    {
+        let rule = |out: &str, proto, port, destination: &str, log| FirewallRule {
+            in_zone: "kontor".into(),
+            out_zone: out.into(),
+            destination: destination.into(),
+            proto,
+            port,
+            action: FirewallAction::Allow,
+            log,
+            ..FirewallRule::default()
+        };
+        let zone = |name: &str, iface: &str| FirewallZone {
+            name: name.into(),
+            ifaces: vec![iface.into()],
+            policy: FirewallAction::Deny,
+        };
+        let n = t.node_mut(fw).unwrap();
+        n.ns.firewall_zones = vec![zone("kontor", "eth0"), zone("server", "eth1")];
+        n.ns.firewall_rules = vec![
+            rule("server", FirewallProto::Tcp, 80, "10.10.2.10", true),
+            rule("server", FirewallProto::Udp, 514, "10.10.2.20", false),
+            rule("server", FirewallProto::Icmp, 0, "10.10.2.10", true),
+        ];
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Ids,
+            engine: ServiceEngine::Suricata,
+            ids_iface: "eth0".into(),
+            ids_rules: crate::ids::default_rules(),
+            ..Service::default()
+        }];
+    }
+    let changes = crate::siem::collect_all(&t, siem);
+    crate::siem::apply(&mut t, &changes);
+    t.name = "SIEM: upptäck och utred".into();
+    t.notes = "Brandväggen, IDS:en på den, RADIUS-servern, webbservern och datorerna skickar sina loggar till \
+               SIEM:et på siem (10.10.2.20). Bygg nätet och öppna SIEM.\n\n\
+               Uppgift för läraren att ge eleven (bara vanliga anslutningsprov i det egna labbet):\n\
+               1. Öppna en terminal på pc1 och prova några portar på webbservern, till exempel med \
+               for p in 21 22 23 25 110 143 443 3306 3389 8080; do curl -m 1 telnet://10.10.2.10:$p; done\n\
+               2. Hämta sedan sidan som IDS:en bevakar: curl http://10.10.2.10/admin\n\
+               Två larm ska komma: Portskanning och IDS-larm och tillåten anslutning. Öppna dem, se \
+               händelserna, svara på vem, vad och när, sätt läget och skriv en anteckning.\n\n\
+               Extra: pc2 loggar in med 802.1X och fel lösenord. Se efter misslyckade inloggningar i SIEM, rätta \
+               lösenordet i inspektorn (välj kabeln till pc2, lösenordet är natlabb) och följ vad som händer."
+        .into();
     t
 }
 
@@ -760,6 +948,87 @@ fn telefoni() -> Topology {
         ],
         ..Default::default()
     };
+    t
+}
+
+/// Två routrar med OSPF, mätvärden på allt med namnrymd, Prometheus och Grafana.
+fn matvarden() -> Topology {
+    use crate::matvarden::{Metrics, Probe, ProbeKind};
+    let mut t = Topology {
+        name: "Mätvärden med Prometheus och Grafana".into(),
+        notes: "Bygg nätet och öppna Mätvärden: välj en färdig fråga. Öppna Grafana visar samma \
+                värden i två färdiga paneler (kräver Docker eller Podman; första gången hämtas \
+                avbilden). Dra ur kabeln till server (eller stäng av gränssnittet): efter en liten \
+                stund kommer ett larm på enheten. Kräver paketen prometheus och frr."
+            .into(),
+        ..Topology::default()
+    };
+    let pc1 = node(&mut t, NodeKind::Pc, "dator1", [80.0, 90.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [230.0, 220.0]);
+    let prom = t.add_appliance(Appliance::Prometheus, [80.0, 360.0]);
+    let grafana = t.add_appliance(Appliance::Grafana, [250.0, 400.0]);
+    for (id, name) in [(prom, "prometheus"), (grafana, "grafana")] {
+        t.node_mut(id).unwrap().name = name.into();
+    }
+    let r1 = node(&mut t, NodeKind::Router, "r1", [380.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [550.0, 220.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "dator2", [700.0, 100.0]);
+    let server = node(&mut t, NodeKind::Pc, "server", [700.0, 340.0]);
+    for (n, port, addr) in [
+        (pc1, "v-dator1", "10.1.0.11/24"),
+        (prom, "v-prom", "10.1.0.5/24"),
+        (grafana, "v-grafana", "10.1.0.6/24"),
+    ] {
+        let l = t.add_link(n, sw1);
+        set(&mut t, l, n, "eth0", Some(addr));
+        set(&mut t, l, sw1, port, None);
+        t.node_mut(n).unwrap().ns.gateway = "10.1.0.1".into();
+    }
+    let l = t.add_link(r1, sw1);
+    set(&mut t, l, r1, "eth0", Some("10.1.0.1/24"));
+    set(&mut t, l, sw1, "v-r1", None);
+    for (a, ia, addr_a, b, ib, addr_b) in [
+        (r1, "eth1", "10.0.0.1/30", r2, "eth1", "10.0.0.2/30"),
+        (r2, "eth0", "10.2.0.1/24", pc2, "eth0", "10.2.0.11/24"),
+        (r2, "eth2", "10.3.0.1/24", server, "eth0", "10.3.0.10/24"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    t.node_mut(server).unwrap().ns.gateway = "10.3.0.1".into();
+    t.node_mut(server).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Web,
+        engine: ServiceEngine::Nginx,
+        ..Service::default()
+    }];
+    for (i, id) in [r1, r2].into_iter().enumerate() {
+        let mut o = crate::frr::defaults(&t, t.node(id).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        for x in o.ifaces.iter_mut() {
+            x.passive = x.iface != "eth1";
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(o);
+    }
+    for id in [pc1, prom, r1, r2, pc2, server] {
+        t.node_mut(id).unwrap().metrics = Some(Metrics::default());
+    }
+    t.node_mut(pc1).unwrap().metrics = Some(Metrics {
+        probes: vec![
+            Probe {
+                kind: ProbeKind::Ping,
+                target: "dator2".into(),
+            },
+            Probe {
+                kind: ProbeKind::Http,
+                target: "server".into(),
+            },
+        ],
+    });
     t
 }
 
@@ -2005,6 +2274,108 @@ fn bgp() -> Topology {
     t
 }
 
+/// Offret (AS 65001), ett AS som av misstag annonserar en del av offrets nät
+/// (AS 65002), operatören (AS 65000) som kontrollerar med RPKI och en kund
+/// (AS 65003).
+fn rpki() -> Topology {
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [80.0, 220.0]);
+    let kund = node(&mut t, NodeKind::Router, "kund", [220.0, 220.0]);
+    let transit = node(&mut t, NodeKind::Router, "transit", [380.0, 220.0]);
+    let offer = node(&mut t, NodeKind::Router, "offer", [560.0, 120.0]);
+    let fel = node(&mut t, NodeKind::Router, "fel", [560.0, 320.0]);
+    let server = node(&mut t, NodeKind::Pc, "server", [720.0, 120.0]);
+    let kopia = node(&mut t, NodeKind::Pc, "kopia", [720.0, 320.0]);
+    let srv = node(&mut t, NodeKind::Pc, "rpki", [380.0, 380.0]);
+    let cables = [
+        (pc, "eth0", "10.3.0.10/24", kund, "eth0", "10.3.0.1/24"),
+        (kund, "eth1", "10.0.3.2/30", transit, "eth0", "10.0.3.1/30"),
+        (transit, "eth1", "10.0.1.1/30", offer, "eth0", "10.0.1.2/30"),
+        (transit, "eth2", "10.0.2.1/30", fel, "eth0", "10.0.2.2/30"),
+        (transit, "eth3", "10.9.0.1/30", srv, "eth0", "10.9.0.2/30"),
+        (offer, "eth1", "203.0.113.1/24", server, "eth0", "203.0.113.10/24"),
+        (fel, "eth1", "203.0.113.2/25", kopia, "eth0", "203.0.113.20/25"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    for (id, gw) in [
+        (pc, "10.3.0.1"),
+        (server, "203.0.113.1"),
+        (kopia, "203.0.113.2"),
+        (srv, "10.9.0.1"),
+    ] {
+        t.node_mut(id).unwrap().ns.gateway = gw.into();
+    }
+    let speaker = |asn: u32, rid: &str, peers: &[(&str, u32)], nets: &[&str]| crate::frr::Bgp {
+        asn,
+        router_id: rid.into(),
+        neighbors: peers
+            .iter()
+            .map(|(address, remote_as)| crate::frr::BgpNeighbor {
+                address: (*address).into(),
+                remote_as: *remote_as,
+                ..Default::default()
+            })
+            .collect(),
+        networks: nets.iter().map(|x| (*x).to_string()).collect(),
+        ..Default::default()
+    };
+    let mut transit_bgp = speaker(
+        65000,
+        "1.1.1.1",
+        &[("10.0.3.2", 65003), ("10.0.1.2", 65001), ("10.0.2.2", 65002)],
+        &[],
+    );
+    transit_bgp.rpki = crate::rpki::Client {
+        mode: crate::rpki::Mode::Reject,
+        servers: vec!["rpki".into()],
+    };
+    let routers = [
+        (transit, transit_bgp),
+        (
+            kund,
+            speaker(65003, "3.3.3.3", &[("10.0.3.1", 65000)], &["10.3.0.0/24"]),
+        ),
+        (
+            offer,
+            speaker(65001, "4.4.4.4", &[("10.0.1.1", 65000)], &["203.0.113.0/24"]),
+        ),
+        (
+            fel,
+            speaker(65002, "5.5.5.5", &[("10.0.2.1", 65000)], &["203.0.113.0/25"]),
+        ),
+    ];
+    for (id, b) in routers {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.bgp = Some(b);
+    }
+    let roa = |prefix: &str, asn: u32| crate::rpki::Roa {
+        prefix: prefix.into(),
+        max_length: 0,
+        asn,
+    };
+    t.node_mut(srv).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Rpki,
+        engine: ServiceEngine::Stayrtr,
+        roas: vec![roa("203.0.113.0/24", 65001), roa("10.3.0.0/24", 65003)],
+        ..Service::default()
+    }];
+    t.name = "RPKI: en felaktig BGP-annonsering".into();
+    t.notes = "offer (AS 65001) äger 203.0.113.0/24. fel (AS 65002) annonserar av misstag \
+               203.0.113.0/25, som är en del av offrets nät. rpki har ROA:n som säger att bara AS 65001 \
+               får annonsera nätet, och transit nekar ogiltiga rutter. Starta nätet, vänta en halv minut \
+               och kör traceroute -n 203.0.113.10 från pc1: vägen går till offer. Sätt transit till \
+               \"ingen kontroll\", bygg igen och kör om: nu går trafiken till fel, för en längre \
+               prefix går före, och server nås inte längre. Titta på BGP och RPKI i panelen för transit. Kräver paketen frr, \
+               frr-rpki-rtrlib och stayrtr."
+        .into();
+    t
+}
+
 fn lab_01a() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 120.0]);
@@ -2461,6 +2832,121 @@ fn vpn() -> Topology {
                med natlabb_edit set_device service_engine, service_vpn_address och \
                service_vpn_networks."
         .into();
+    t
+}
+
+/// Tre användare i samma kontorsnät, en åtkomstgateway och två program
+/// bakom den (se `crate::zerotrust`).
+fn zerotrust() -> Topology {
+    use crate::zerotrust::{ZtApp, ZtConfig, ZtUser};
+    let mut t = Topology {
+        name: "Zero trust med åtkomstgateway".into(),
+        notes: "Alla datorer sitter i samma nät, men det räcker inte. Gatewayen släpper in efter \
+                certifikat och grupp. Bygg nätet, öppna Zero trust och prova: anställd får Intranät \
+                men inte Lön, gästen får inget, administratören får båda. Spärra ett certifikat under \
+                Användare och tillämpa: datorn byggs inte om, men nekas direkt. I konsolen på en dator: \
+                curl --cert /run/natlabb/zt/anstalld-pc/anna.pem --key \
+                /run/natlabb/zt/anstalld-pc/anna.key https://intranat.foretag.test/"
+            .into(),
+        ..Topology::default()
+    };
+    let sw = node(&mut t, NodeKind::Switch, "kontor", [380.0, 220.0]);
+    let hosts = [
+        ("anstalld-pc", "10.60.0.11/24", [80.0, 80.0]),
+        ("gast-pc", "10.60.0.12/24", [80.0, 220.0]),
+        ("admin-pc", "10.60.0.13/24", [80.0, 360.0]),
+        ("gateway", "10.60.0.2/24", [640.0, 80.0]),
+        ("intranat", "10.60.0.3/24", [640.0, 200.0]),
+        ("lon", "10.60.0.4/24", [640.0, 320.0]),
+        ("dns", "10.60.0.5/24", [380.0, 420.0]),
+    ];
+    let ids: Vec<NodeId> = hosts
+        .iter()
+        .map(|(name, addr, pos)| {
+            let id = node(&mut t, NodeKind::Pc, name, *pos);
+            let l = t.add_link(id, sw);
+            set(&mut t, l, id, "eth0", Some(addr));
+            set(&mut t, l, sw, &format!("v-{name}"), None);
+            id
+        })
+        .collect();
+    let [staff, guest, admin, gw, intranet, pay, dns] = ids[..] else {
+        return t;
+    };
+    for id in [staff, guest, admin, gw] {
+        if let Some(n) = t.node_mut(id) {
+            n.ns.nameservers = vec!["10.60.0.5".into()];
+        }
+    }
+    let web = |text: &str| Service {
+        page: format!("<h1>{text}</h1>\n"),
+        ..Service::default()
+    };
+    if let Some(n) = t.node_mut(intranet) {
+        n.ns.services = vec![web("Intranätet")];
+    }
+    if let Some(n) = t.node_mut(pay) {
+        n.ns.services = vec![web("Lönesystemet")];
+    }
+    let rec = |name: &str| DnsRecord {
+        kind: DnsRecordKind::A,
+        name: name.into(),
+        value: "10.60.0.2".into(),
+        priority: 0,
+    };
+    if let Some(n) = t.node_mut(dns) {
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            zones: vec![Zone {
+                name: "foretag.test".into(),
+                records: vec![rec("intranat"), rec("lon")],
+                ..Zone::default()
+            }],
+            ..Service::default()
+        }];
+    }
+    let user = |name: &str, group: &str, device: NodeId| ZtUser {
+        name: name.into(),
+        groups: vec![group.into()],
+        devices: vec![device],
+        ..ZtUser::default()
+    };
+    let app = |name: &str, dns: &str, backend: NodeId, groups: &[&str]| ZtApp {
+        name: name.into(),
+        dns: dns.into(),
+        backend,
+        groups: groups.iter().map(|g| g.to_string()).collect(),
+        protect: true,
+        ..ZtApp::default()
+    };
+    let mut pay_app = app("Lön", "lon.foretag.test", pay, &["Admin"]);
+    pay_app.managed_only = true;
+    if let Some(n) = t.node_mut(gw) {
+        n.ns.services = vec![Service {
+            kind: ServiceKind::AccessGateway,
+            engine: ServiceEngine::Nginx,
+            zt: Some(Box::new(ZtConfig {
+                users: vec![
+                    user("anna", "Personal", staff),
+                    user("gustav", "Gäst", guest),
+                    user("alma", "Admin", admin),
+                ],
+                apps: vec![
+                    app(
+                        "Intranät",
+                        "intranat.foretag.test",
+                        intranet,
+                        &["Personal", "Admin"],
+                    ),
+                    pay_app,
+                ],
+                managed: vec![staff, admin],
+                short_lived: false,
+            })),
+            ..Service::default()
+        }];
+    }
     t
 }
 
@@ -3276,8 +3762,10 @@ mod tests {
                 "brandvagg",
                 "vpn",
                 "ipsec-certifikat",
+                "zerotrust",
                 "overvakning",
                 "portsecurity",
+                "raguard",
                 "span",
                 "dot1x",
                 "bond",
@@ -3300,10 +3788,13 @@ mod tests {
                 "dmvpn",
                 "sdwan",
                 "bgp",
+                "rpki",
                 "qos",
                 "telefoni",
                 "trafik",
                 "flode",
+                "siem",
+                "matvarden",
                 "tradlost",
                 "tradlost-kontor",
                 "pppoe",

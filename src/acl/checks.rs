@@ -7,6 +7,12 @@ use crate::model::{Node, Topology};
 
 /// Problem som `validate` varnar för. Tomt = inget att anmärka.
 pub fn problems(t: &Topology, n: &Node) -> Vec<String> {
+    let mut out = problems4(t, n);
+    out.extend(super::v6::problems(t, n));
+    out
+}
+
+fn problems4(t: &Topology, n: &Node) -> Vec<String> {
     let mut out = Vec::new();
     let ns = &n.ns;
     if ns.acls.is_empty() && ns.acl_bind.is_empty() && ns.nat_list.is_empty() {

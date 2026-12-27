@@ -172,6 +172,29 @@ Begränsningar: bara IPv4 och en dator (inte delade labb), ingen LLDP-MED (telef
 
 Kräver paketen `asterisk`, `asterisk-core-sounds-en-gsm` och `baresip`.
 
+## Mätvärden med Prometheus och Grafana
+
+Slå på **Mätvärden** på en enhet (egenskapspanelen) och lägg till **Prometheus** från paletten på en dator
+i samma nät. Vid bygget startar Nätlabb en egen liten exportör i varje mätt enhets namnrymd (port 9100, inte som
+root): byte, paket, fel och tapp per gränssnitt, om gränssnittet är uppe, antal rutter och grannar, TCP-uttag,
+om tjänsterna lyssnar, OSPF- och BGP-grannar och ping eller HTTP-prober till mål du väljer. `prometheus-node-exporter`
+används inte, eftersom den visar datorns egna värden i varje namnrymd.
+
+* Prometheus körs i enhetens namnrymd som användaren `prometheus`, med egna data under `/run/natlabb`. Hur länge
+  och hur mycket som sparas är begränsat. Mållistan följer ritningen utan omstart.
+* Larmregler (enhet nere, länk nere, routinggranne nere, förlust, svarstid) ställs in på tjänsten. Larmen syns på
+  enheterna och i fönstret **Mätvärden**. Ingenting skickas ut ur labbet.
+* Fönstret **Mätvärden** visar tidsserier med färdiga frågor och ett PromQL-fält.
+* `sudo natlabb matt labb.json --fraga 'natlabb_interface_up' [--minuter N] [--json]` frågar från terminalen, och
+  MCP-verktyget `natlabb_metrics` gör samma sak.
+* **Grafana** (kräver Docker eller Podman) är en container med en fast version av `grafana/grafana`, två färdiga
+  paneler (Nätöversikt och En enhet) och anonym läsåtkomst. Adminlösenordet slumpas vid bygget. **Öppna Grafana**
+  startar en vidarekoppling som bara lyssnar på 127.0.0.1 och slutar med programmet. Utan Docker eller Podman
+  fungerar allt annat. Det går bara när Grafana körs på samma dator.
+
+Mallen **Mätvärden med Prometheus och Grafana** visar allt. Exporten till Ansible och containerlab tar inte med
+mätvärdena eller Grafanas paneler och säger det.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -369,7 +392,7 @@ Inspektorn visar bindningarna och de kastade paketen per port. En AI-assistent s
 
 Begränsningar:
 
-- Bara IPv4. DHCPv6, RA och IPv6-grannupptäckt inspekteras inte.
+- ARP-inspektionen och tabellen gäller bara IPv4. För IPv6 finns RA Guard och DHCPv6 Guard (nedan); grannupptäckten i övrigt inspekteras inte.
 - En adress som sätts för hand på en enhet i ett byggt nät (och inte står i ritningen) spärras.
 - Adresserna i själva IP-paketen kontrolleras inte (ingen IP source guard), bara ARP.
 - VXLAN-tunnlar räknas som betrodda.
@@ -377,6 +400,27 @@ Begränsningar:
 - Takbegränsningen finns inte i Open vSwitch.
 
 Riktigt test: `tests/real_snooping.rs`, och tillsammans med andra skydd `tests/real_snoop_combo.rs`.
+
+### RA Guard och DHCPv6 Guard
+
+En router eller DHCPv6-server på fel port kan ge datorerna fel IPv6-adress och fel gateway. Markera switchen och slå på **RA Guard** eller **DHCPv6 Guard**. De delar de betrodda portarna med DHCP snooping men går att slå på utan den. **Föreslå** kryssar portarna mot DHCP-servern, annars mot alla routrar: kontrollera att ingen felplacerad router blir betrodd.
+
+På en obetrodd port kastas:
+
+- **RA Guard:** router advertisements (ICMPv6 134) och redirect (137),
+- **DHCPv6 Guard:** allt till DHCPv6-klientporten (UDP 546), oavsett avsändarport,
+- även bakom utökningshuvuden och i första fragmentet. Ett första fragment där det översta huvudet inte går att läsa kastas (RFC 7113). Senare fragment släpps fram, eftersom de inte går att tolka för sig.
+
+Vanlig trafik, grannupptäckt och fragment därifrån går som förut. En Linuxbrygga får reglerna i nftables, en Open vSwitch som flöden (tabell 211, och fragmentläget `nx-match`). Liveinfon och `show ipv6 nd raguard` visar de kastade paketen per port. Kommandoraden har `ipv6 nd raguard` och `ipv6 dhcp guard`, och `natlabb mcp` har `ra_guard` och `dhcp6_guard`. Vägspårningen säger när en dator inte får någon adress för att switchen stoppar den. Mallen **RA Guard: en router på fel port** börjar med skydden av.
+
+Begränsningar:
+
+- Adresser som en dator redan har fått tas inte bort när skyddet slås på. Riv och bygg om, eller vänta ut lånetiden.
+- Inga syslog-rader, bara räknare.
+- Går inte ihop med QinQ, och i Open vSwitch ses inte ramar med två VLAN-taggar.
+- Fragment och utökningshuvuden är inte provade med egenbyggda paket, bara med vanliga fragmenterade ping.
+
+Riktigt test: `tests/real_raguard.rs`.
 
 ## DHCP
 
@@ -434,6 +478,30 @@ Kryssa i **HTTPS (port 443)** på en webbserver (Nginx eller Apache) eller en la
 Labbets datorer litar på CA:n: Nätlabb lägger en egen `/etc/ssl` för noden i `/etc/netns/<nod>/`, som `ip netns exec` monterar i nodens mountnamnrymd. Det gäller allt som körs i noden, även konsolen, så `curl https://www.labb.test/` fungerar direkt. Datorns egen `/etc/ssl` och webbläsarnas certifikatlager rörs aldrig. Noder med andra tjänster än webb, lastbalanserare och DNS får inte ankaret, eftersom de kan behöva datorns egna filer under `/etc/ssl`.
 
 Med **Certifikat** väljer du ett avsiktligt fel och ser klienten neka: *utgånget*, *fel namn* (certifikatet gäller ett namn ingen använder) eller *okänd CA*. `curl -k` går då fortfarande igenom. De privata nycklarna ligger bara i tjänstens katalog (`tls/`, 0700 och 0600), och CA:ns nyckel sparas inte alls. Därför utfärdas alla certifikat om, och HTTPS- och IPsec-tjänsterna startas om, när något av dem ändras. Kräver `openssl`. AI-fälten heter `service_https` och `service_web_cert`.
+
+### Zero trust med åtkomstgateway
+
+Att sitta på rätt nät räcker inte: åtkomstgatewayen (tjänsten Åtkomstgateway, nginx på port 443) släpper in
+efter **certifikat** och **grupp**. Lägg tjänsten på en server, öppna fönstret **Zero trust** och lägg till
+användare (med datorer) och program (DNS-namn, backend, grupper). Allt som inte är tillåtet nekas. Villkor
+per program: timmar, avsändarnät och bara hanterade datorer. Mallen `zerotrust` har en anställd, en gäst och
+en administratör i samma VLAN.
+
+- Certifikaten utfärdas vid bygget av labbets CA. Nycklarna hamnar i `/run/natlabb/zt/<dator>/`, bara läsbara
+  för root, och sparas aldrig i labbfilen.
+- Spärrade och utgångna certifikat, grupper och villkor slår igenom när du tillämpar ändringen: gatewayen läser
+  om, datorn byggs inte om.
+- "Skydda bakom gatewayen" (nftables på backenden) gör att programmet bara nås genom gatewayen. Utan det
+  varnar kontrollen.
+- Backenden får veta vem som kommer i rubriken `X-Forwarded-User`. Klientens egna rubriker ignoreras.
+- Varje anrop loggas som en JSON-rad (roteras vid 512 kB) och skickas till enhetens loggserver. Fönstret visar
+  senaste besluten och en tabell över vem som får vad.
+- Prova: knappen **Prova** eller `sudo natlabb zerotrust labb.json --prova anna Lön [--dator pc] [--json]`.
+  Spårning till programmets namn visar vägen klient, gateway, backend och vilken regel som nekar.
+
+Begränsningar: bara webbprogram (HTTP och HTTPS, inte ren TCP), inget andra inloggningssteg (LDAP), inte i
+labb som är delade på flera datorer, en ny användare eller ett nytt DNS-namn utfärdar om alla certifikat,
+timmarna räknas i värddatorns lokala tid, och Ansible- och containerlab-exporten tar inte med gatewayen.
 
 ## DNS-server
 
@@ -948,6 +1016,29 @@ raderna med filter på nod; texten rensas från styrtecken eftersom den kommer f
 Serverloggen ligger i `/run/natlabb/svc/<nod>/s<nummer>/log/natlabb.log` och kortas vid 1 MB. Loggar
 från Bind9 (som skriver under `/var/cache/bind`) och DHCP skickas inte. Paketet heter `rsyslog`.
 
+## SIEM: upptäck och utred
+
+**+ Lägg till tjänst → SIEM** på en dator startar en liten insamlare (ett eget program i `natlabb`, som körs som nobody; inga extra paket) som tar emot syslog på UDP och TCP 514, i formaten RFC 3164 och 5424. **Samla från alla** ställer in loggservern på alla enheter som kan logga och visar först vilka inställningar som ändras. Mallen **SIEM: upptäck och utred** (`natlabb template siem`) är ett litet företag med en uppgift för eleven.
+
+Det här når SIEM:et:
+
+- Brandväggen: nekad trafik, och tillåten trafik för regler med loggning.
+- Access-listor: nekad trafik och rader med `log`.
+- IDS-larm (Suricata och Snort), inloggningar på RADIUS (802.1X), webbserverns åtkomstlogg (401 räknas som misslyckad inloggning), utdelade DHCP-adresser, rader med `Failed password` eller `Accepted password` och rader som skickas från en terminal i en nod med `logger -n <SIEM:ets adress> -d "text"` (utan `-n` går `logger` till datorns egen logg, inte till labbet).
+- Säkerhetsbrott på port på en Linuxbrygga med port security.
+
+Brandvägg och access-lista loggar med nflog (grupp 71) bara när noden skickar till ett SIEM, så andra labb byggs som förut.
+
+Fönstret **SIEM** visar ett tidsdiagram per källa, filter (tid, enhet, källa, allvar, adress, text), larmen med läge (ny, under utredning, stängd) och anteckning, och händelserna bakom det valda larmet. Enheterna i larmet markeras på ritytan, och öppna larm syns som varningar på dem. Reglerna ändras under tjänsten: tröskel, följd, ny i nätet och stort utflöde. Förvalda regler: Portskanning, Gissade lösenord, IDS-larm och tillåten anslutning, Säkerhetsbrott på port, Stort utflöde till ny mottagare och Ny enhet i nätet (avstängd). `natlabb siem labb.json [--larm] [--sok TEXT] [--minuter N] [--json]` skriver ut detsamma, och MCP-verktyget `natlabb_siem` läser det.
+
+Begränsningar:
+
+- Syslog är oskyddat: vem som helst i labbnätet kan skicka en rad i en annan enhets namn. Texterna rensas från styrtecken och kortas, och de är data att utreda.
+- Port security samlas inte från Open vSwitch eller i läget som bara släpper paketen, eftersom inget skrivs då. Inloggningar över SSH samlas inte (labbet har ingen loggning för det), och Bind9:s egna filer skickas inte.
+- Regeln Stort utflöde kräver en flödesinsamlare och har inget att jämföra med förrän den samlat längre än regelns tid.
+- Lagret rymmer 2000 händelser och 512 KiB; de äldsta kastas. Händelser och larm försvinner när nätet rivs eller reglerna ändras (SIEM:et startas om). Anteckningar och lägen sparas i ritningen.
+- SIEM:et måste ligga på den här datorn i ett labb delat över flera datorer, och det följer inte med till Ansible eller containerlab.
+
 ## Övervakning med SNMP och larm
 
 **SNMP-agent** (`+ Lägg till tjänst`) startar `snmpd` på en enhet, bara läsning med SNMP v2c.
@@ -1110,7 +1201,27 @@ interface eth1
 - `ip nat inside source list X` översätter bara det listan X tillåter.
 - Vägspårningen, paketflödet och feltestet säger vilken lista och rad som stoppade paketet, också på vägen tillbaka. Cisco-importen tar med listorna. Mallen "Access-listor: bara webben släpps fram" visar ett exempel.
 
-Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Begränsningar: bara IPv4 (`ipv6 access-list` finns inte); om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Listorna för IPv6 ligger i tabellen `ip6 natlabb_acl`. Begränsningar: om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+
+### IPv6-access-listor
+
+Som på IOS är de alltid namngivna och läggs på med `ipv6 traffic-filter`. Ett gränssnitt kan ha en IPv4- och en IPv6-lista åt varje håll.
+
+```
+ipv6 access-list TILL-WEBB6
+ permit tcp any host 2001:db8:2::10 eq 80
+ permit icmp any any echo-request
+ deny ipv6 any any log
+interface Gi0/1
+ ipv6 traffic-filter TILL-WEBB6 out
+```
+
+- Före det dolda `deny ipv6 any any` släpps `nd-na` och `nd-ns`, så att grannfrågorna fungerar. En egen `deny ipv6 any any` går före dem, precis som på en router. Annonser och förfrågningar om routrar (RA/RS), MLD och OSPFv3 släpps inte av sig själva.
+- Adresser skrivs `any`, `host X` eller `PREFIX/LÄNGD`. Radnumret kan stå först eller som `sequence N`.
+- Protokollet känns igen även efter utökningshuvuden. Nekade paket får ICMPv6 "administratively prohibited".
+- `show ipv6 access-list` visar träffarna, `clear ipv6 access-list` nollställer dem.
+- Listorna följer med i vägspårningen, paketflödet, feltestet, rapporten, MCP (`set_acl` och `set_access_group` med `ipv6`) och Cisco-importen. Junos `family inet6 filter` importeras inte.
+- Med NAT66 på gränssnittet kastas paket som en `out`-lista nekar utan ICMP-svar.
 
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
@@ -1174,6 +1285,26 @@ Grannens adress får vara IPv6 (inte länklokal). En IPv4-granne bär bara IPv4-
 
 I inspektorn finns **Lösenord och regler** under grannarna, och **BGP-sessioner** visar om grannen har lösenord och hur många regler den har enligt ritningen. Modellen för det obyggda nätet följer reglerna, `no-export` och `no-advertise` och jämför local preference, AS-vägens längd och MED (mellan vägar från samma AS).
 
+### RPKI (ursprungskontroll)
+
+Vem får annonsera ett nät? En **ROA** säger vilket AS och hur små delar av nätet det får annonsera. En rutt blir **giltig** (en ROA har rätt AS och längd), **ogiltig** (en ROA täcker nätet men säger något annat) eller **okänd** (ingen ROA täcker nätet).
+
+- **Servern** är tjänsten **RPKI-server** på en dator. Den kör `stayrtr` som användaren nobody i datorns namnrymd och svarar routrarna på TCP 8282 ur en fil som skapas av ROA:erna i ritningen. **Föreslå ROA:er** gör en för varje nät BGP-routrarna annonserar (ett nät som ligger inom ett annat AS:s nät lämnas utanför). Ändras ROA:erna läser servern in dem utan att startas om. Inget hämtas från internet eller de riktiga RPKI-förråden.
+- **Routern** väljer i BGP-inställningarna under **RPKI** vilka servrar den frågar, i turordning, och vad den gör: **bara markera**, **neka ogiltiga** eller **föredra giltiga** (local preference 200 för giltiga, 50 för ogiltiga). Kontrollen ligger först i grannens in-regler, och en local preference i en egen regel går före. Ändras ROA:erna ber routern grannarna skicka rutterna igen.
+- **Kräver** paketen `frr-rpki-rtrlib` och `stayrtr`. Installera dem med `sudo apt-get install --no-install-recommends stayrtr frr-rpki-rtrlib`, annars följer `rpki-client` med, som hämtar de riktiga förråden från internet med en tidtagare.
+
+Panelen visar kontakten med servern, antalet ROA:er och varje rutts läge. Kommandoraden har `show rpki prefix-table`, `show rpki cache-connection`, `show bgp ipv4 unicast rpki invalid|valid|notfound` och i `router bgp` `bgp rpki server <nod>` och `bgp rpki mark|reject|prefer`. Med `natlabb mcp`: `service_roas`, `suggest_roas`, `bgp_rpki` och `bgp_rpki_servers`. Mallen **RPKI: en felaktig BGP-annonsering** har ett AS som annonserar en del av ett annat AS:s nät: utan kontroll går trafiken fel, eftersom det längre prefixet går före, och med **neka ogiltiga** går den rätt. Ritningens modell räknar på samma sätt före bygget.
+
+Begränsningar:
+
+- Bara rutter från grannar i andra AS (eBGP), IPv4 och IPv6 unicast i den vanliga tabellen. Inte iBGP, VRF, VPNv4 eller EVPN.
+- **Föredra giltiga** skyddar inte mot ett längre prefix: det går före oavsett local preference.
+- Nås ingen server blir alla rutter okända och släpps fram. Har routern redan fått ROA:erna behåller FRR dem i upp till tio minuter efter att servern försvunnit.
+- Med **neka ogiltiga** sparar FRR inte de nekade rutterna, så de syns inte i `rpki invalid`.
+- Ingen ASPA eller BGPsec, och inget krypterat RTR.
+
+Riktigt test: `tests/real_rpki.rs`.
+
 ### RIP
 
 ```json
@@ -1207,13 +1338,19 @@ Så här håller en operatör sina kunder isär. **P**-routrarna inne i nätet o
 
 Kryssa i **MPLS** i routerns routingdel och ange en loopback-adress och kärnnätets gränssnitt. I en PE anger du också de andra PE-routrarnas loopbackar och en rad per kund (VRF, RD och vid behov import och export). Sätt MTU 1508 på kärnnätets länkar, annars får kundens paket på 1500 byte inte plats. Paketflödet visar var etiketterna sätts på, byts och tas bort, och en observerad ping visar numren. Live-läget visar LDP-grannarna, etikettabellen (LFIB) och VPN-rutterna. Med `natlabb mcp`: fältet `mpls`. Mallen **MPLS L3VPN för två kunder** har två kunder med samma adresser.
 
-Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), bara IPv4, ingen RSVP-TE (se Segment Routing nedan), ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), kärnans BGP-sessioner och PE-grannar är IPv4 (IPv6 se nedan), ingen RSVP-TE (se Segment Routing nedan), ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+
+**IPv6 (6VPE).** Ge varje MPLS-router även en **Loopback IPv6** (t.ex. `2001:db8:ff::1`) och kör IS-IS som underlag: då får IPv6 egna etiketter i kärnan (LDP för IPv6, eller IPv6-SID med Segment Routing), PE-routrarna byter även kundernas IPv6-rutter med VPNv6 och kunderna kan ha IPv6-adresser. Kärnans länkar behöver inga egna IPv6-adresser. Med OSPF säger valideringen ifrån, för OSPFv3 delar inte ut etiketter i FRR, och med bara IPv4-kärna läggs VPNv6-rutterna inte in i kärnan (mätt med FRR 8.4 och 10.7). Vägspårningen visar stacken även för IPv6.
+
+SRv6 används inte: FRR 10.7 installerar SID:en i IS-IS (locator, End och End.X) men FRR 8.4, som CI har, kan det inte, och BGP-tjänster över SRv6 är inte provade.
 
 ### Segment Routing
 
 I stället för LDP kan OSPF eller IS-IS dela ut etiketterna själva. Välj **Segment Routing** vid **Etiketter** i routerns MPLS-del (i alla MPLS-routrar: en blandning med LDP-grannar är ett fel). Varje router får ett **nod-SID**: ett index i etikettblocket SRGB (16000-23999 om inget annat anges). Etiketten till routern med index 3 är då 16003 i hela nätet. Utan angivet index väljs det ur ritningen. L3VPN fungerar som med LDP, utan `ldpd`.
 
-En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den har ett namn, ett mål (en annan router), en färg, en segmentlista (routernamn eller etikettnummer, t.ex. `p2 p3 pe2`) och eventuellt en preferens: flera rader med samma mål och färg är kandidater, och den högsta vinner. Den används av VPN-rutterna i de VRF:er du anger, av statiska IPv4-nät och av ett **binding-SID**, en etikett som leder in i policyn. Går första steget inte att nå är policyn nere och trafiken går den vanliga vägen. FRR 8.4 räknar inte om en policy när vägen till första steget byts, så Nätlabb lägger om policyerna när IGP:ns etiketter har ändrats och sedan stått stilla några sekunder. Med FRR 10 startas då också routerns BGP-sessioner om, för annars kan en färgad VPN-rutt bli kvar utanför policyn. Ett kort avbrott i trafiken kan märkas.
+Med **Loopback IPv6** får routern dessutom ett IPv6-SID med index 1000 högre än IPv4-SID:et (index 3 ger 16003 för IPv4 och 17003 för IPv6 med SRGB från 16000). En SR-policy gäller då även IPv6-rutterna i sina VRF:er och statiska IPv6-nät.
+
+En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den har ett namn, ett mål (en annan router), en färg, en segmentlista (routernamn eller etikettnummer, t.ex. `p2 p3 pe2`) och eventuellt en preferens: flera rader med samma mål och färg är kandidater, och den högsta vinner. Den används av VPN-rutterna i de VRF:er du anger, av statiska nät och av ett **binding-SID**, en etikett som leder in i policyn. Går första steget inte att nå är policyn nere och trafiken går den vanliga vägen. FRR 8.4 räknar inte om en policy när vägen till första steget byts, så Nätlabb lägger om policyerna när IGP:ns etiketter har ändrats och sedan stått stilla några sekunder. Med FRR 10 startas då också routerns BGP-sessioner om, för annars kan en färgad VPN-rutt bli kvar utanför policyn. Ett kort avbrott i trafiken kan märkas.
 
 Vägspårningen och paketflödet visar etikettstacken hopp för hopp. Live-läget visar nod-SID:en, LFIB och policyerna med läge och orsak. Kommandoraden har `show segment-routing mpls`, `show segment-routing traffic-eng policy`, `show mpls forwarding-table` och `segment-routing mpls` under `router ospf`. Med `natlabb mcp`: fältet `mpls.sr`. Mallen **Segment Routing med L3VPN** har en kort och en lång väg, och en policy som skickar kunden bla den långa.
 
@@ -1342,7 +1479,9 @@ interface Tunnel0
 
 Tunneln får MTU 1476 (1472 med nyckel, 1400 med IPsec) och MSS kläms på TCP genom den. **Kryptera med IPsec** krypterar GRE-paketen mellan de två adresserna (strongSwan i transportläge); en nod kan inte samtidigt ha en IPsec-gateway. Spårningen och paketflödet visar det yttre och det inre huvudet, och säger till om vägen till tunnelns andra ände går genom tunneln själv (rekursiv routing, så att tunneln går upp och ner). Mallen **GRE-tunnel mellan två kontor** visar allt. Kräver kärnmodulen `ip_gre`.
 
-Gränser: ingen VRF för tunneln, bara IPv4, och Cisco-importen hoppar över tunnelgränssnitt.
+**IPv6 i tunneln.** Ange även **Inre IPv6** (t.ex. `fd00:1::1/64`, i kommandoraden `ipv6 address`) så går IPv6 i samma tunnel, med statiska rutter, OSPFv3 eller BGP.
+
+Gränser: ingen VRF för tunneln, underlaget är IPv4 (kärnan klarar `ip6gre`, men Nätlabb bygger det inte), och Cisco-importen hoppar över tunnelgränssnitt.
 
 ## DMVPN
 
@@ -1350,7 +1489,9 @@ DMVPN (fas 3) binder ihop många kontor utan att varje par behöver en egen tunn
 
 Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamma nätet, källa, navets adresser hos kontoren, nät-id, nyckel, NHRP-lösenord, giltighet och IPsec), med `set_device dmvpn` eller i kommandoraden (`interface Tunnel0`, `tunnel mode gre multipoint`, `ip nhrp ...`, `show ip nhrp`, `show dmvpn`). Kör OSPF på `dmvpn0` (punkt-till-multipunkt) eller statiska rutter via navet. Spårningen säger att första paketet går via navet och sedan direkt, och att nya genvägar inte kan bildas när navet är nere (de som finns lever tills giltigheten gått ut). Mallen **DMVPN med ett nav och tre kontor** visar allt. Kräver paketet `frr` och kärnmodulerna `ip_gre`, `nfnetlink_log` och `nft_log`.
 
-Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
+**IPv6 i tunneln.** Ge navet och kontoren en **Inre IPv6** i ett gemensamt nät (t.ex. `fd00:ff::1/64`): kontoren registrerar båda adresserna hos navet, och IPv6 går över samma IPv4-underlag. **IPv6 mellan två kontor går alltid via navet**: `nhrpd` i FRR 8.4 och 10.7 bildar inga genvägar för IPv6 (frågan når det andra kontoret men svaret kommer aldrig fram), så Nätlabb ber inte om dem. `show ipv6 nhrp` och panelen visar cachen. Ruttningen för IPv6 är statiska rutter via navet eller BGP: OSPFv3 får inga grannar, för tunneln har medvetet ingen länklokal adress (med en sådan registrerar `nhrpd` i FRR 8.4 inte den globala).
+
+Gränser: ett nav per nät, IPv4 som underlag (`nhrpd` skickar ingenting över `ip6gre`) och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
 
 ## SD-WAN
 
@@ -1845,7 +1986,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 41 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop` och telefonins `natlabb_call_start` och `natlabb_get_calls`.
+Det finns 45 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1898,6 +2039,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
 | `show dmvpn` | >, # | router | DMVPN-grannarna |
 | `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
+| `show ipv6 nhrp` | >, # | router | NHRP-cachen för IPv6 |
 | `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
 | `show sdwan` | >, # | router | SD-WAN: tunnlar och vald väg |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
@@ -1921,6 +2063,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show mpls forwarding-table` | >, # | router | Etiketterna i LFIB |
 | `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
 | `show ip bgp summary` | >, # | router | BGP-sessionerna |
+| `show rpki prefix-table` | >, # | router | ROA:erna från RPKI-servern |
+| `show rpki cache-connection` | >, # | router | Kontakten med RPKI-servern |
+| `show bgp ipv4 unicast rpki {invalid\|valid\|notfound}` | >, # | router | BGP-rutter efter ursprungskontrollen |
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
@@ -1928,11 +2073,14 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
 | `show ip interface [<if>]` | >, # | båda | Gränssnitt med access-listor |
 | `clear access-list counters` | # | båda | Nollställ träffräknarna |
+| `show ipv6 access-list [<name>]` | >, # | båda | IPv6-access-listorna med träffar |
+| `clear ipv6 access-list [<name>]` | # | båda | Nollställ IPv6-räknarna |
 | `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
+| `show ipv6 nd raguard` | >, # | switch | RA Guard, DHCPv6 Guard och kastade paket |
 | `show monitor session` | >, # | switch | Portspeglingen |
 | `show vrf` | >, # | router | VRF:erna och deras gränssnitt |
 | `show route-map [<name>]` | >, # | båda | route-maps för policyrouting och BGP, med träffar |
@@ -1994,6 +2142,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip access-list {standard\|extended} <name>` | config | båda | Gå in i en namngiven access-lista |
 | `no ip access-list {standard\|extended} <name>` | config | båda | Ta bort en access-lista |
 | `ip access-list resequence <name> <num> <num>` | config | båda | Numrera om raderna |
+| `ipv6 access-list <name>` | config | router | Gå in i en IPv6-access-lista |
+| `no ipv6 access-list <name>` | config | router | Ta bort en IPv6-access-lista |
+| `sequence <num> {permit\|deny\|remark} <line>` | config-nacl | båda | En rad med radnummer (IPv6) |
+| `no sequence <num>` | config-nacl | båda | Ta bort en rad (IPv6) |
+| `ipv6 traffic-filter <name> {in\|out}` | config-if, config-if (vlan) | båda | Lägg en IPv6-access-lista på gränssnittet |
+| `no ipv6 traffic-filter <name> {in\|out}` | config-if, config-if (vlan) | båda | Ta bort IPv6-access-listan |
 | `permit <line>` | config-nacl | båda | Tillåt det som matchar |
 | `deny <line>` | config-nacl | båda | Neka det som matchar |
 | `remark <line>` | config-nacl | båda | En anmärkning i listan |
@@ -2027,6 +2181,10 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip dhcp excluded-address <ip> [<ip>]` | config | router | Adresser poolen inte delar ut |
 | `ip dhcp snooping` | config | switch | Kasta DHCP-svar från obetrodda portar |
 | `no ip dhcp snooping` | config | switch | Stäng av DHCP snooping |
+| `ipv6 nd raguard` | config | switch | Kasta routerannonser från obetrodda portar |
+| `no ipv6 nd raguard` | config | switch | Stäng av RA Guard |
+| `ipv6 dhcp guard` | config | switch | Kasta DHCPv6-svar från obetrodda portar |
+| `no ipv6 dhcp guard` | config | switch | Stäng av DHCPv6 Guard |
 | `ip name-server <ip> [<ip>]` | config | router | Enhetens namnservrar |
 | `no ip name-server` | config | router | Inga namnservrar |
 | `ntp server <ip>` | config | router | Synka mot en tidsserver |
@@ -2142,6 +2300,10 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no network <ip> mask <ip>` | router bgp | router | Sluta annonsera nätet |
 | `network <prefix6>` | router bgp | router | Annonsera IPv6-nätet |
 | `bgp router-id <ip>` | router bgp | router | Router-id |
+| `bgp rpki server <host>` | router bgp | router | Fråga den här RPKI-servern |
+| `no bgp rpki server <host>` | router bgp | router | Sluta fråga servern |
+| `bgp rpki {mark\|reject\|prefer}` | router bgp | router | Markera, neka ogiltiga eller föredra giltiga |
+| `no bgp rpki` | router bgp | router | Ingen ursprungskontroll |
 | `redistribute {connected\|ospf}` | router bgp | router | Annonsera anslutna nät eller OSPF:s |
 | `no redistribute {connected\|ospf}` | router bgp | router | Sluta annonsera dem |
 | `segment-routing mpls` | router ospf | router | Segment Routing i stället för LDP |

@@ -528,9 +528,19 @@ fn addresses(o: &mut String, t: &Topology) {
         .iter()
         .filter(|n| n.kind.is_switch())
         .filter_map(|n| {
-            let s = n.switch.snooping.as_ref()?;
+            let s = n.switch.snooping.as_ref().filter(|s| !s.is_off())?;
+            let on: Vec<&str> = [
+                (s.ipv4, "DHCP snooping"),
+                (s.ra_guard, "RA Guard"),
+                (s.dhcp6_guard, "DHCPv6 Guard"),
+            ]
+            .iter()
+            .filter(|x| x.0)
+            .map(|x| x.1)
+            .collect();
             Some(vec![
                 n.name.clone(),
+                on.join(", "),
                 s.trusted.join(", "),
                 s.rate_limit
                     .map_or_else(|| tr("ingen").into(), |r| trf(format!("{r} per sekund"))),
@@ -540,7 +550,8 @@ fn addresses(o: &mut String, t: &Topology) {
     table(
         &mut b,
         &[
-            tr("DHCP snooping och ARP-inspektion"),
+            tr("Portskydd"),
+            tr("Skydd"),
             tr("Betrodda portar"),
             tr("Takbegränsning"),
         ],
@@ -686,7 +697,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&d.tunnel).unwrap_or_default(),
                 name(&d.local).unwrap_or_default(),
                 addr(&d.hub_underlay).unwrap_or_default(),
-                addr(&d.address).unwrap_or_default(),
+                [addr(&d.address), addr(&d.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 format!(
                     "DMVPN {}{}",
                     tr(d.role.label()),
@@ -700,7 +715,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&g.name).unwrap_or_default(),
                 name(&g.local).unwrap_or_default(),
                 addr(&g.remote).unwrap_or_default(),
-                addr(&g.address).unwrap_or_default(),
+                [addr(&g.address), addr(&g.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if g.ipsec { "GRE + IPsec" } else { "GRE" }.into(),
             ]);
         }
@@ -780,6 +799,27 @@ fn bgp(t: &Topology) -> Vec<Vec<String>> {
         }
     }
     rows
+}
+
+/// Routrarna som kontrollerar ursprunget med RPKI.
+fn rpki(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .filter_map(|n| {
+            let c = &n.ns.routing.bgp.as_ref().filter(|b| b.rpki.on())?.rpki;
+            let servers: Vec<String> = c
+                .servers
+                .iter()
+                .filter_map(|s| name(s).or_else(|| addr(s)))
+                .collect();
+            Some(vec![
+                n.name.clone(),
+                tr(c.mode.label()).into(),
+                servers.join(", "),
+            ])
+        })
+        .collect()
 }
 
 /// Gränssnitten som deltar i RIP.
@@ -1010,7 +1050,11 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
                 .collect();
             Some(vec![
                 n.name.clone(),
-                addr(&m.loopback).unwrap_or_default(),
+                [addr(&m.loopback), addr(&m.loopback6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 ifaces.join(", "),
                 m.peers
                     .iter()
@@ -1270,6 +1314,37 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Loggserver"), tr("Protokoll")], &logs);
+    let rules: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.ns.services
+                .iter()
+                .filter(|s| crate::siem::is_siem(s))
+                .flat_map(|s| {
+                    crate::siem::rules_of(s).into_iter().filter(|r| !r.off).map(|r| {
+                        vec![
+                            n.name.clone(),
+                            crate::i18n::trl(&r.name).to_string(),
+                            tr(r.rule.label()).to_string(),
+                        ]
+                    })
+                })
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("SIEM-regel"), tr("Sort")], &rules);
+    let measured: Vec<Vec<String>> = crate::matvarden::measured(t)
+        .map(|n| {
+            let probes: Vec<String> = n
+                .metrics
+                .iter()
+                .flat_map(|m| &m.probes)
+                .map(|p| format!("{} {}", p.kind.name(), p.target))
+                .collect();
+            vec![n.name.clone(), probes.join(", ")]
+        })
+        .collect();
+    table(&mut b, &[tr("Mätt enhet"), tr("Prober")], &measured);
     let flows: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -1377,6 +1452,7 @@ fn routing(o: &mut String, t: &Topology) {
         ],
         &bgp(t),
     );
+    table(&mut b, &[tr("Enhet"), tr("RPKI"), tr("RPKI-servrar")], &rpki(t));
     table(&mut b, &[tr("Enhet"), tr("RIP-gränssnitt"), tr("Läge")], &rip(t));
     table(
         &mut b,
@@ -1701,6 +1777,29 @@ fn access_lists(o: &mut String, t: &Topology) {
         }
         table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);
     }
+    for n in &t.nodes {
+        if n.ns.acls6.is_empty() {
+            continue;
+        }
+        let _ = writeln!(b, "<h3>{} (IPv6)</h3>", esc(&n.name));
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for a in n.ns.acls6.iter().filter(|a| crate::acl::name_ok(&a.name)) {
+            let on: Vec<String> =
+                n.ns.acl6_bind
+                    .iter()
+                    .filter(|x| x.acl == a.name)
+                    .map(|x| format!("{} {}", name(&x.iface).unwrap_or_default(), x.direction()))
+                    .collect();
+            for e in a
+                .entries
+                .iter()
+                .filter(|e| e.action != crate::acl::Action::Remark)
+            {
+                rows.push(vec![a.name.clone(), e.line(), on.join(", ")]);
+            }
+        }
+        table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);
+    }
     section(o, tr("Access-listor"), b);
 }
 
@@ -1769,6 +1868,21 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("backends"), backends.join(", "));
             push(tr("metod"), tr(s.algorithm.label()).to_string());
         }
+        ServiceKind::AccessGateway => {
+            let c = crate::zerotrust::config_of(s);
+            let users: Vec<String> = c
+                .users
+                .iter()
+                .map(|u| format!("{} ({}, {})", u.name, u.groups.join(", "), tr(u.cert.label())))
+                .collect();
+            push(tr("användare"), users.join("; "));
+            let apps: Vec<String> = c
+                .apps
+                .iter()
+                .map(|a| format!("{} {} ({})", a.name, a.dns, a.groups.join(", ")))
+                .collect();
+            push(tr("program"), apps.join("; "));
+        }
         ServiceKind::Database => {
             push(tr("databas"), name(&s.database).unwrap_or_default());
             push(tr("tillåtna nät"), addrs(&s.allowed_networks));
@@ -1813,6 +1927,28 @@ fn service_details(s: &Service) -> Vec<String> {
         ServiceKind::Ntp => push(tr("tillåtna nät"), addrs(&s.allowed_networks)),
         // Communitysträngen är hemlig och visas inte.
         ServiceKind::Monitor => push(tr("mål"), addrs(&s.targets)),
+        ServiceKind::Prometheus => {
+            let p = &s.prometheus;
+            push(tr("sparar"), trf(format!("{} timmar", p.retention())));
+            let a = &p.alerts;
+            let mut rules = Vec::new();
+            for (on, name) in [
+                (a.device_down, tr("enhet nere")),
+                (a.link_down, tr("länk nere")),
+                (a.neighbour_down, tr("routinggranne nere")),
+            ] {
+                if on {
+                    rules.push(name.to_string());
+                }
+            }
+            if a.loss_percent > 0 {
+                rules.push(trf(format!("förlust över {} %", a.loss_percent)));
+            }
+            if a.latency_ms > 0 {
+                rules.push(trf(format!("svarstid över {} ms", a.latency_ms)));
+            }
+            push(tr("larm"), rules.join(", "));
+        }
         // Lösenorden skrivs aldrig ut, bara namnen.
         ServiceKind::Mail => {
             push(tr("domän"), name(&s.mail_domain).unwrap_or_default());
@@ -1848,6 +1984,16 @@ fn service_details(s: &Service) -> Vec<String> {
         }
         ServiceKind::Radius => push(tr("användare"), accounts(s)),
         ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
+        ServiceKind::Rpki => {
+            let roas: Vec<String> = crate::rpki::roas_of(s)
+                .into_iter()
+                .filter_map(|r| {
+                    let (net, len, max) = crate::rpki::parsed(r)?;
+                    Some(format!("{net}/{len}-{max} AS {}", r.asn))
+                })
+                .collect();
+            push(tr("ROA:er"), roas.join(", "));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }

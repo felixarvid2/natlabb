@@ -1037,11 +1037,16 @@ pub(crate) fn namespace_alive() -> bool {
 
 /// Lämnar root (inte dumpbar och utan grupper) och dör med den som startade.
 pub(crate) fn drop_privileges() -> anyhow::Result<()> {
+    drop_privileges_keeping(&[])
+}
+
+/// Byter till nobody med bara grupperna `groups` som tilläggsgrupper.
+pub(crate) fn drop_privileges_keeping(groups: &[libc::gid_t]) -> anyhow::Result<()> {
     const NOBODY: libc::uid_t = 65534;
-    // SAFETY: anropen rör inget minne utöver den tomma grupplistan.
+    // SAFETY: anropen rör inget minne utöver grupplistan, som lever under anropet.
     unsafe {
         if libc::geteuid() == 0
-            && (libc::setgroups(0, std::ptr::null()) != 0
+            && (libc::setgroups(groups.len(), groups.as_ptr()) != 0
                 || libc::setresgid(NOBODY, NOBODY, NOBODY) != 0
                 || libc::setresuid(NOBODY, NOBODY, NOBODY) != 0
                 || libc::geteuid() == 0)

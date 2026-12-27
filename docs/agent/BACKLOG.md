@@ -1403,9 +1403,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [x] SD-WAN.
   Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
   Klart: SD-WAN mellan 2-8 routrar (nav eller fullt nät) med WireGuard per underlag, agenten `natlabb sdwan-agent` (förlust, fördröjning, jitter, MOS), klasser med krav, hysteres och lastdelning, inspektör, fönstret SD-WAN, `show sdwan`, `natlabb sdwan`, MCP (`natlabb_sdwan`, `set_sdwan`), ögonblicksbild, rapport, vägspårning och mall. Gränser: bara IPv4; bara näten bakom kontoren går i tunnlarna (ingen valbar lokal utgång per klass); inte i delade labb eller med VRF, EVPN eller MPLS; vägen ritas inte särskilt på ritytan; spårningen känner inte DSCP. `tests/real_sdwan.rs` har körts och gått igenom på 6.8 och 7.0, men inte på 7.3.
-- [ ] (claimed: claude) RPKI.
+- [x] RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
-- [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
+  Klart: tjänsten RPKI-server (stayrtr) med ROA:er ur ritningen, per router bara markera, neka ogiltiga eller föredra giltiga, ritningens modell, live, CLI, MCP och mallen `rpki`. Gränser: bara eBGP i den vanliga tabellen (inte iBGP, VRF, VPNv4, EVPN). `tests/real_rpki.rs` har körts med FRR 8.4.4 på kärna 6.8 och 7.0 och med FRR 10.7.1 på 7.0.
+- [x] RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
+  Klart: två nya skydd per switch med snoopingens betrodda portar, i Linuxbryggan (nftables) och Open vSwitch (tabell 211, fragmentläget nx-match), räknare, CLI, MCP, vägspårning och mallen `raguard`. Gränser: redan hämtade adresser ligger kvar, inga syslog-rader, inte med QinQ, egenbyggda fragment och utökningshuvuden är inte provade. `tests/real_raguard.rs` har körts på kärna 6.8 och 7.0.
 - [x] Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
   Klart: upp till fyra SSID per accesspunkt (skydd, lösenord, VLAN, dolt, klientisolering), roaminggrupper (alla radiokort i gruppen skapas i samma namnrymd), "Flytta till" med mätt avbrott och förlorade ping, byte av sig själv när accesspunkten stängs, feltest "accesspunkt", 802.11r, `show wlan summary`, mallen `tradlost-kontor`, riktigt test i `tests/real_wifi_roaming.rs`, som gick igenom på 6.8 och 7.0 (liksom `tests/real_wifi.rs`).
   Gränser: datorn kopplas till en accesspunkt i ritningen (når gruppens övriga av sig själv); signalen styrs inte av läget på ritytan (byten görs med wpa_cli roam); att dra datorn på ritytan flyttar den inte; 802.11r nekas ibland en gång i den emulerade VM:en (ANonce-fel vid omsänd autentisering) och görs om; en dator har bara en trådlös länk, så man kan inte koppla den till flera accesspunkter eller till själva gruppen.
@@ -1417,10 +1419,15 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   ping) körd på kärna 6.8 och 7.0 med FRR 8.4 och på 7.0 med FRR 10.7.1. Gränser: inte provad med inställningar från
   riktiga enheter; ingen route reflector eller ruttfilter för BGP, inga fasta DHCP-adresser, en brygga per MikroTik,
   inget WireGuard, EoIP eller trådlöst.
-- [ ] (claimed: claude) Zero trust.
+- [x] Zero trust.
   En åtkomstgateway som släpper in användare efter certifikat och grupp per tjänst, i stället för efter plats i nätet.
-- [ ] (claimed: claude) SIEM: samlad logganalys.
+  Klart: tjänsten Åtkomstgateway (nginx med mTLS mot labbets CA), program och användare med grupper och villkor, spärrning utan ombyggnad, skydd av backenden (nftables), beslutslogg (även till loggservern), fönstret Zero trust, `natlabb zerotrust`, MCP, spårning, mallen `zerotrust` och `tests/real_zerotrust.rs` (körd på 6.8 och 7.0). Begränsningar: bara HTTP/HTTPS, inget andra inloggningssteg mot LDAP, inte i delade labb, ny användare eller nytt DNS-namn utfärdar om certifikaten, ingen Ansible/containerlab-export av gatewayen.
+- [x] SIEM: samlad logganalys.
   Loggar från brandväggar, IDS, servrar och switchar tolkas till händelser i samma vy, med regler och larm.
+  Klart: tjänsten SIEM (egen insamlare, syslog UDP/TCP 514), nflog för brandvägg och access-listor, portskydd på
+  Linuxbrygga, regler med larm och utredning, fönster, `natlabb siem`, `natlabb_siem` och mallen `siem`.
+  `tests/real_siem.rs` körd på kärna 6.8 och 7.0. Gränser: portskydd och DHCP-loggkällan inte riktigt provade,
+  ingen OVS-portsäkerhet, inga SSH-inloggningar, syslog utan skydd, fönstret inte provat på skärm.
 - [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
 - [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
 - [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.

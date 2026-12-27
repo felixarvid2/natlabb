@@ -14,8 +14,10 @@ mod inspector;
 mod inspector_switch;
 mod kommandorad_win;
 mod machines_win;
+mod matvarden_win;
 mod overview_win;
 pub mod packetflow_win;
+mod siem_win;
 mod snapshot_win;
 pub mod speedtest_win;
 mod tables;
@@ -24,6 +26,7 @@ mod troubleshoot_win;
 mod tutorial;
 pub mod voip_win;
 mod welcome;
+mod zt_win;
 
 use crate::i18n::{tr, trl};
 use crate::model::Topology;

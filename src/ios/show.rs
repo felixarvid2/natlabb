@@ -496,6 +496,45 @@ pub(super) fn bgp_summary(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+/// En del av RPKI-skriptets utskrift, om routern kontrollerar med RPKI.
+fn rpki_show(e: &mut Env, render: impl FnOnce(&str) -> String + Send + 'static) -> R {
+    let l = live(e)?;
+    if l.n.ns.routing.bgp.as_ref().is_none_or(|b| !b.rpki.on()) {
+        return Err("% RPKI är inte påslaget i det byggda nätet.".into());
+    }
+    show(vec![crate::rpki::show_argv(&l.n.name)], move |out| {
+        let Some(Ok(s)) = out.first() else {
+            return Err(daemon_error(out, "bgpd"));
+        };
+        Ok(render(s))
+    })
+}
+
+pub(super) fn rpki_table(e: &mut Env, _: &[String]) -> R {
+    rpki_show(e, |s| crate::rpki::section(s, "show rpki prefix-table"))
+}
+
+pub(super) fn rpki_cache(e: &mut Env, _: &[String]) -> R {
+    rpki_show(e, |s| crate::rpki::section(s, "show rpki cache-connection"))
+}
+
+pub(super) fn rpki_routes(e: &mut Env, w: &[String]) -> R {
+    let wanted = match w.last().map_or("", String::as_str) {
+        "valid" => crate::rpki::State::Valid,
+        "invalid" => crate::rpki::State::Invalid,
+        _ => crate::rpki::State::NotFound,
+    };
+    rpki_show(e, move |s| {
+        let rows: Vec<String> = crate::rpki::parse_status(s)
+            .routes
+            .into_iter()
+            .filter(|r| r.0 == wanted)
+            .map(|r| r.1)
+            .collect();
+        or_none(rows, "Network", "Inga rutter.")
+    })
+}
+
 pub(super) fn rip_neighbors(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     if l.n.ns.routing.rip.is_none() {
@@ -850,7 +889,7 @@ pub(super) fn etherchannel(e: &mut Env, _: &[String]) -> R {
 
 pub(super) fn snooping(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
-    if l.n.switch.snooping.is_none() {
+    if !snoop::guard(&l.n).ipv4 {
         return text("DHCP snooping är avstängt i det byggda nätet.");
     }
     show(vec![snoop::show_argv(l.n.id)], move |out| {
@@ -880,6 +919,46 @@ pub(super) fn snooping(e: &mut Env, _: &[String]) -> R {
                 b.vlan,
                 l.display(&b.port)
             ));
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
+pub(super) fn ra_guard(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    let g = snoop::guard(&l.n);
+    if !(g.ra || g.dhcp6) {
+        return text("RA Guard och DHCPv6 Guard är avstängda i det byggda nätet.");
+    }
+    let ovs = l.n.kind == NodeKind::OvsSwitch;
+    show(vec![snoop::counters_argv(&l.n)], move |out| {
+        let trusted: Vec<String> =
+            l.n.switch
+                .snooping
+                .iter()
+                .flat_map(|s| &s.trusted)
+                .map(|p| l.display(p))
+                .collect();
+        let on = |b: bool| if b { "enabled" } else { "disabled" };
+        let mut rows = vec![
+            format!("RA Guard is {}", on(g.ra)),
+            format!("DHCPv6 Guard is {}", on(g.dhcp6)),
+            format!(
+                "Trusted ports: {}",
+                or_none(trusted, "", "inga").replace('\n', ", ")
+            ),
+            format!("{:<16} {:<10} {}", "Interface", "Drop", "Packets"),
+        ];
+        let text = get(out, 0)?;
+        let counts = if ovs {
+            snoop::parse_ovs_counters(text)
+        } else {
+            snoop::parse_nft_counters(text)
+        };
+        for ((port, what), packets) in counts {
+            if matches!(what.as_str(), "ra" | "dhcpv6" | "fragment") {
+                rows.push(format!("{:<16} {what:<10} {packets}", l.display(&port)));
+            }
         }
         Ok(rows.join("\n"))
     })

@@ -3,6 +3,8 @@
 //! `established`, ICMP-typ, DSCP, `log`, anmärkningar, räknare per rad och det
 //! dolda `deny any` sist.
 //!
+//! IPv6-listorna finns i [`v6`].
+//!
 //! Listorna ligger i `NsConfig::acls` och bindningarna (en per gränssnitt och
 //! riktning) i `NsConfig::acl_bind`. Modulen skriver tabellen `natlabb_acl`
 //! (IPv4), som `plan` läser in med `nft` i routerns namnrymd:
@@ -22,6 +24,8 @@
 //!
 //! En bindning till en lista som inte finns, eller en lista utan regler,
 //! släpper igenom allt (som IOS).
+
+pub mod v6;
 
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
@@ -902,7 +906,7 @@ enum Kind {
 const REJECT: &str = "reject with icmp type admin-prohibited";
 
 /// Kedjan för en lista. `translated` = källadressen paketet får av NAT.
-fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>) -> String {
+fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>, siem: bool) -> String {
     let mut s = format!("  chain {name} {{\n");
     let deny = if kind == Kind::Drop { "drop" } else { REJECT };
     for e in a.entries.iter().filter(|e| e.action != Action::Remark) {
@@ -914,6 +918,14 @@ fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>) -> Strin
         if counts {
             if e.log {
                 parts.push(format!("log prefix \"natlabb acl {} {} \"", a.name, e.seq));
+            }
+            if siem && (e.log || e.action == Action::Deny) {
+                let verdict = if e.action == Action::Deny {
+                    "neka"
+                } else {
+                    "tillat"
+                };
+                parts.push(crate::firewall::nflog_statement(verdict, "acl"));
             }
             parts.push(format!("counter name \"{}\"", counter_name(&a.name, Some(e.seq))));
         }
@@ -927,7 +939,17 @@ fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>) -> Strin
         );
         let _ = writeln!(s, "    {}", parts.join(" "));
     }
-    let _ = writeln!(s, "    counter name \"{}\" {deny}", counter_name(&a.name, None));
+    // Raden sist, som nekar resten.
+    let log = if siem && kind != Kind::Predict {
+        format!("{} ", crate::firewall::nflog_statement("neka", "acl"))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        s,
+        "    {log}counter name \"{}\" {deny}",
+        counter_name(&a.name, None)
+    );
     s.push_str("  }\n");
     s
 }
@@ -957,9 +979,15 @@ fn source_nat(t: &Topology, n: &Node, iface: &str) -> Option<Option<Ipv4Addr>> {
 /// Skriptet som `plan` läser in med `nft` i nodens namnrymd. Tomt = noden har
 /// ingen lista som filtrerar.
 pub fn script(t: &Topology, n: &Node) -> String {
+    script4(t, n) + &v6::script(t, n)
+}
+
+/// Skriptet för `ip natlabb_acl`.
+fn script4(t: &Topology, n: &Node) -> String {
     if !applies(n) || active(n).next().is_none() {
         return String::new();
     }
+    let siem = crate::siem::logs_packets(t, n);
     let mut counters: Vec<String> = Vec::new();
     let mut chains = String::new();
     let (mut pre, mut fwd, mut post) = (String::new(), String::new(), String::new());
@@ -982,11 +1010,11 @@ pub fn script(t: &Topology, n: &Node) -> String {
         }
         let ifname = &b.iface;
         if !b.out {
-            chains.push_str(&chain(&format!("in{i}"), a, Kind::Reject, None));
+            chains.push_str(&chain(&format!("in{i}"), a, Kind::Reject, None, siem));
             let _ = writeln!(pre, "    iifname \"{ifname}\" jump in{i}");
             continue;
         }
-        chains.push_str(&chain(&format!("out{i}"), a, Kind::Drop, None));
+        chains.push_str(&chain(&format!("out{i}"), a, Kind::Drop, None, siem));
         let _ = writeln!(
             fwd,
             "    oifname \"{ifname}\" meta mark set meta mark | {FORWARDED:#x}"
@@ -1003,12 +1031,12 @@ pub fn script(t: &Topology, n: &Node) -> String {
         );
         match source_nat(t, n, ifname) {
             None => {
-                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None));
+                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None, siem));
                 let _ = writeln!(fwd, "    oifname \"{ifname}\" jump pre{i}");
             }
             Some(Some(wan)) => {
-                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None));
-                chains.push_str(&chain(&format!("nat{i}"), a, Kind::Predict, Some(wan)));
+                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None, siem));
+                chains.push_str(&chain(&format!("nat{i}"), a, Kind::Predict, Some(wan), siem));
                 // Vilka källor NAT:en översätter.
                 let _ = writeln!(chains, "  chain sel{i} {{");
                 match nat_list(n) {
@@ -1065,9 +1093,11 @@ pub fn script(t: &Topology, n: &Node) -> String {
     s
 }
 
-/// Skriptet som tar bort tabellen (går även när den inte finns).
-pub fn delete_script() -> String {
-    format!("add table ip {TABLE}\ndelete table ip {TABLE}\n")
+/// Skriptet som tar bort tabellerna (går även när de inte finns). `v6`: även
+/// IPv6-tabellen, som en kärna utan IPv6 inte känner till.
+pub fn delete_script(v6: bool) -> String {
+    let one = |family: &str| format!("add table {family} {TABLE}\ndelete table {family} {TABLE}\n");
+    if v6 { one("ip") + &one("ip6") } else { one("ip") }
 }
 
 /// Kan noden ha access-listor?

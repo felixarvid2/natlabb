@@ -155,7 +155,11 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ),
         (
             "access-listor",
-            !ns.acls.is_empty() || !ns.acl_bind.is_empty() || !ns.nat_list.is_empty(),
+            !ns.acls.is_empty()
+                || !ns.acl_bind.is_empty()
+                || !ns.acls6.is_empty()
+                || !ns.acl6_bind.is_empty()
+                || !ns.nat_list.is_empty(),
         ),
         ("DHCP", !ns.dhcp_servers.is_empty() || ns.dhcp_relay.is_some()),
         ("router advertisements", !ns.ra.is_empty()),
@@ -177,6 +181,8 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             n.switch.stp || n.switch.rstp || !n.switch.vxlans.is_empty(),
         ),
         ("containerns kommando", !n.container.command.is_empty()),
+        ("Mätvärden", n.metrics.is_some()),
+        ("Grafanas datakälla och paneler", n.container.grafana),
     ]
     .into_iter()
     .filter_map(|(what, has)| has.then_some(what))
@@ -265,6 +271,13 @@ pub fn export(t: &Topology) -> Export {
     }
     for n in t.nodes.iter().filter(|n| n.flow_export.is_some()) {
         skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
+    }
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.ns.services.iter().any(crate::siem::is_siem))
+    {
+        skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));
     }
     if t.sdwan.is_some() {
         skipped.push("SD-WAN (tunnlarna och agenten körs bara i Nätlabb)".into());

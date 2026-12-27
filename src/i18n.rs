@@ -126,6 +126,8 @@ catalog![
     "larande",
     "natet",
     "tjanster",
+    "rpki",
+    "raguard",
     "styrning",
     "hjalp",
     "gui",
@@ -136,12 +138,16 @@ catalog![
     "policy",
     "trafik",
     "flode",
+    "ipv6",
     "gre",
     "kubernetes",
     "sr",
     "import",
     "sdwan",
-    "wifi_roam"
+    "wifi_roam",
+    "zerotrust",
+    "siem",
+    "matvarden"
 ];
 
 fn files() -> Vec<(String, String)> {

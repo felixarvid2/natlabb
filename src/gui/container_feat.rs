@@ -417,6 +417,7 @@ impl App {
                                                 .clicked()
                                             {
                                                 add = Some(ContainerConfig {
+                                                    grafana: false,
                                                     engine,
                                                     image: c.image.clone(),
                                                     command: Vec::new(),
@@ -446,6 +447,7 @@ impl App {
                                     ui.label(tr(desc));
                                     if ui.button(tr("Lägg till")).clicked() {
                                         add = Some(ContainerConfig {
+                                grafana: false,
                                             engine,
                                             image: (*image).to_string(),
                                             command: Vec::new(),
@@ -555,6 +557,7 @@ mod tests {
         let n = t.node_mut(old).unwrap();
         n.name = "demo-web".into();
         n.container = ContainerConfig {
+            grafana: false,
             engine: Engine::Podman,
             image: "alpine".into(),
             command: Vec::new(),

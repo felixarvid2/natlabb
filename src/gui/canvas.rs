@@ -99,6 +99,8 @@ pub struct LiveView<'a> {
     pub flow: Option<&'a crate::gui::packetflow_win::FlowCursor>,
     /// Nät och VLAN att rita som hullar (när `CanvasState::show_groups` är på).
     pub groups: &'a [Group],
+    /// Enheterna i det valda SIEM-larmet.
+    pub marked: &'a [NodeId],
 }
 
 /// Saker ritytan ber appen göra.
@@ -1218,6 +1220,14 @@ pub fn show(
                 );
             }
         }
+        if live.marked.contains(&n.id) {
+            painter.rect_stroke(
+                r.expand(7.0 * z),
+                CornerRadius::same(10),
+                Stroke::new(3.0, Color32::from_rgb(190, 80, 210)),
+                StrokeKind::Middle,
+            );
+        }
         if live.running_vms.contains(&n.id) {
             let c = pos2(r.min.x + 12.0 * z, r.min.y + 2.0 * z);
             let bg = Rect::from_center_size(c, vec2(26.0 * z.max(0.6), 13.0 * z.max(0.6)));
@@ -1625,6 +1635,35 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32)
 pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
     match appliance {
         Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
+        Appliance::Prometheus => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En kurva på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let at = |x: f32, y: f32| c + vec2(x, y) * s;
+            painter.add(Shape::line(
+                vec![
+                    at(-0.16, 0.06),
+                    at(-0.08, -0.04),
+                    at(0.0, 0.03),
+                    at(0.08, -0.08),
+                    at(0.16, -0.02),
+                ],
+                st,
+            ));
+        }
+        Appliance::Grafana => {
+            // En container med tre staplar.
+            paint_icon(painter, rect, NodeKind::Container, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.26);
+            let st = Stroke::new((s * 0.05).max(1.0), color);
+            for (i, h) in [0.10, 0.20, 0.15].into_iter().enumerate() {
+                let x = (i as f32 - 1.0) * s * 0.08;
+                painter.line_segment([c + vec2(x, 0.0), c + vec2(x, -h * s)], st);
+            }
+        }
         Appliance::Kubernetes => {
             // En container med ett sjukantigt hjul.
             paint_icon(painter, rect, NodeKind::Container, color);

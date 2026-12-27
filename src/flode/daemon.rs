@@ -47,6 +47,11 @@ pub fn rewrite(f: &File, text: &str) {
 /// Går i bakgrunden: föräldern skriver pid-filen och avslutar, och barnet
 /// lämnar root. Utskrifter hamnar i `error.log`.
 pub fn background(dir: &str) -> anyhow::Result<()> {
+    background_as(dir, &[])
+}
+
+/// Som [`background`], men behåller de angivna grupperna efter bytet.
+pub fn background_as(dir: &str, groups: &[libc::gid_t]) -> anyhow::Result<()> {
     let log = open(dir, "error.log")?;
     let pid_file = open(dir, "service.pid")?;
     let null = File::options().read(true).write(true).open("/dev/null")?;
@@ -70,7 +75,7 @@ pub fn background(dir: &str) -> anyhow::Result<()> {
         libc::dup2(null.as_raw_fd(), 1);
         libc::dup2(log.as_raw_fd(), 2);
     }
-    crate::trafik::agent::drop_privileges()?;
+    crate::trafik::agent::drop_privileges_keeping(groups)?;
     // Processen ska leva vidare efter den som startade den.
     // SAFETY: anropet rör inget minne.
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0) };

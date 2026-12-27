@@ -392,8 +392,15 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::server_config(n);
     }
+    if crate::siem::is_siem(s) {
+        return crate::siem::config_text(s);
+    }
     // Insamlaren har ingen konfigurationsfil.
     if crate::flode::is_collector(s) {
+        return String::new();
+    }
+    // Gatewayens konfiguration behöver ritningen; planen anropar den.
+    if crate::zerotrust::is_gateway(s) {
         return String::new();
     }
     if crate::monitor::is_agent(s) {
@@ -401,6 +408,9 @@ pub fn config(n: &Node, index: usize) -> String {
     }
     if crate::monitor::is_monitor(s) {
         return crate::monitor::monitor_config(n, index);
+    }
+    if crate::matvarden::is_prometheus(s) {
+        return crate::matvarden::config(n, index);
     }
     // Mailserverns filer behöver ritningen; planen anropar `crate::mail`.
     if crate::mail::is_mail(s)
@@ -410,6 +420,9 @@ pub fn config(n: &Node, index: usize) -> String {
         || s.kind == ServiceKind::Pbx
     {
         return String::new();
+    }
+    if crate::rpki::is_server(s) {
+        return crate::rpki::json(s);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -483,12 +496,22 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::setup_argv(n, index);
     }
-    // Insamlaren skapar själv sin katalog.
-    if crate::flode::is_collector(s) {
+    // Insamlarna skapar själva sina kataloger.
+    if crate::flode::is_collector(s) || crate::siem::is_siem(s) {
+        return Vec::new();
+    }
+    // Gatewayen behöver ritningen; planen anropar `crate::zerotrust`.
+    if crate::zerotrust::is_gateway(s) {
         return Vec::new();
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::setup_argv(n, index);
+    }
+    if crate::rpki::is_server(s) {
+        return crate::rpki::setup_argv(n, index);
+    }
+    if crate::matvarden::is_prometheus(s) {
+        return crate::matvarden::setup_argv(n, index);
     }
     // Filservern och e-posten behöver labbets namn; planen anropar dem själv.
     if crate::mail::is_mail(s)
@@ -544,7 +567,7 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::fileserver::installed(e)
     } else if e == ServiceEngine::Freeradius {
         crate::radius::installed()
-    } else if e == ServiceEngine::Flowcollector {
+    } else if matches!(e, ServiceEngine::Flowcollector | ServiceEngine::Siem) {
         true
     } else if e == ServiceEngine::Asterisk {
         crate::voip::pbx::installed()
@@ -578,8 +601,17 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     if crate::flode::is_collector(s) {
         return crate::flode::collector_start_argv(&n.name, index);
     }
+    if crate::zerotrust::is_gateway(s) {
+        return crate::zerotrust::start_argv(n, index);
+    }
+    if crate::siem::is_siem(s) {
+        return crate::siem::start_argv(n, index);
+    }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::start_argv(n, index);
+    }
+    if crate::matvarden::is_prometheus(s) {
+        return crate::matvarden::start_argv(n, index);
     }
     if crate::vpn::is_openvpn(s) {
         return crate::vpn::openvpn_start_argv(n, index);
@@ -601,6 +633,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if s.kind == ServiceKind::Pbx {
         return crate::voip::pbx::start_argv(n, index);
+    }
+    if crate::rpki::is_server(s) {
+        return crate::rpki::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -738,10 +773,23 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             ("error.log", p.error),
         ];
     }
-    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) || crate::rpki::is_server(s) {
         return vec![("error.log", p.error)];
     }
-    if crate::flode::is_collector(s) {
+    if crate::flode::is_collector(s) || crate::matvarden::is_prometheus(s) {
+        return vec![("error.log", p.error)];
+    }
+    // Beslutsloggen skickas till loggservern av loggsändaren.
+    if crate::zerotrust::is_gateway(s) {
+        return vec![
+            (
+                crate::zerotrust::LOG_FILE,
+                format!("{}/{}", p.dir, crate::zerotrust::LOG_FILE),
+            ),
+            ("error.log", p.error),
+        ];
+    }
+    if crate::siem::is_siem(s) {
         return vec![("error.log", p.error)];
     }
     // Den samlade loggen visas i egen ruta med filter på nod.
@@ -831,6 +879,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // RPKI-serverns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::rpki::start_script()
+        && *name == crate::rpki::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // IP-telefonens startskript också.
     if let ["sh", "-c", script, name, dir] = argv
         && *script == crate::voip::phone::start_script()
@@ -862,9 +918,24 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Åtkomstgatewayens nginx skriver pid-filen i katalogen.
+    if let ["sh", "-c", script, name, dir] = argv
+        && *script == crate::zerotrust::start_script()
+        && *name == crate::zerotrust::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Flödesinsamlaren skriver pid-filen i katalogen.
     if let [_, c, dir] = argv
         && *c == crate::flode::COLLECTOR_COMMAND
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // SIEM:ets insamlare skriver pid-filen i katalogen.
+    if let [_, c, dir, _] = argv
+        && *c == crate::siem::COLLECTOR_COMMAND
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -881,6 +952,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && ((*script == crate::monitor::agent_start_script() && *name == crate::monitor::AGENT_START_NAME)
             || (*script == crate::monitor::start_script() && *name == crate::monitor::START_NAME))
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Prometheus startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::matvarden::start_script()
+        && *name == crate::matvarden::START_NAME
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -924,13 +1003,29 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
+    // Åtkomstgatewayen startar med ett fast skript.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::zerotrust::start_script()
+        && *name == crate::zerotrust::START_NAME
+    {
+        return Some(format!("startar åtkomstgatewayen (nginx) på {ns}"));
+    }
     // Flödesinsamlaren och exportörerna är Nätlabbs egna.
     if prog == crate::rstpd::exe() {
         return match a.get(5).copied() {
             Some(crate::flode::COLLECTOR_COMMAND) => Some(format!("startar flödesinsamlaren på {ns}")),
             Some(crate::flode::EXPORT_COMMAND) => Some(format!("startar flödesexporten på {ns}")),
+            Some(crate::siem::COLLECTOR_COMMAND) => Some(format!("startar SIEM:et på {ns}")),
+            Some(crate::siem::SOURCE_COMMAND) => Some(format!("startar loggkällan till SIEM på {ns}")),
+            Some(crate::matvarden::EXPORTER_COMMAND) => Some(format!("startar mätvärdesexportören på {ns}")),
             _ => None,
         };
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::matvarden::start_script()
+        && *name == crate::matvarden::START_NAME
+    {
+        return Some(format!("startar Prometheus på {ns}"));
     }
     // Databasservern startar med ett fast skript (den får inte köras som root).
     if let ["sh", "-c", script, name, ..] = &a[4..]
@@ -991,6 +1086,14 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         && *name == crate::voip::phone::START_NAME
     {
         return Some(format!("startar IP-telefonen (baresip) på {ns}"));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::rpki::start_script()
+        && *name == crate::rpki::START_NAME
+    {
+        let kind = ServiceKind::Rpki;
+        let e = ServiceEngine::Stayrtr;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     // Filservern startar med ett fast skript per motor.
     if let ["sh", "-c", script, name, ..] = &a[4..]

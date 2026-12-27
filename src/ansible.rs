@@ -730,7 +730,8 @@ fn add_services(
                     ("notify", restart),
                 ]));
             }
-            let c = text(&conf);
+            // Modulen för RPKI sätts inte upp, så de raderna tas bort.
+            let c = text(&crate::rpki::strip(&conf));
             let task = p.copy(
                 &format!("/etc/frr/{daemon}.conf"),
                 c,
@@ -757,6 +758,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             ifaces().any(|i| i.dhcp || !i.auto6.is_off()),
         ),
         ("802.1X", ifaces().any(|i| i.eap.is_some())),
+        (
+            "RPKI-kontrollen",
+            n.ns.routing.bgp.as_ref().is_some_and(|b| b.rpki.on()),
+        ),
         ("PPPoE", n.ns.pppoe.is_some() || n.ns.pppoe_server.is_some()),
         ("trådlös accesspunkt", n.ns.ap.is_some()),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
@@ -812,12 +817,35 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if n.ns.services.iter().any(crate::siem::is_siem) {
+            n.ns.services.retain(|s| !crate::siem::is_siem(s));
+            skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));
+        }
+        if n.metrics.take().is_some() {
+            skipped.push(format!("{}: mätvärdesexportören (körs bara i Nätlabb)", n.name));
+        }
+        if n.container.grafana {
+            skipped.push(format!(
+                "{}: Grafanas datakälla och paneler (körs bara i Nätlabb)",
+                n.name
+            ));
+        }
         if n.flow_export.take().is_some() {
             skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
         }
         if n.switch.multicast.take().is_some() {
             skipped.push(format!(
                 "{}: IGMP snooping (inställningarna följde inte med)",
+                n.name
+            ));
+        }
+        if n.switch
+            .snooping
+            .as_ref()
+            .is_some_and(|s| s.ra_guard || s.dhcp6_guard)
+        {
+            skipped.push(format!(
+                "{}: RA Guard och DHCPv6 Guard (spärrarna följde inte med)",
                 n.name
             ));
         }

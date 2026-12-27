@@ -291,6 +291,10 @@ impl App {
         let log = match &req {
             Request::Routes { device } => trf(format!("routingtabellen i {device}")),
             Request::Flows { .. } => tr("flödena").into(),
+            Request::ZeroTrust {} => tr("åtkomstgatewayen").into(),
+            Request::ZeroTrustProbe { user, app, .. } => trf(format!("åtkomsten för {user} till {app}")),
+            Request::Siem { .. } => tr("SIEM:ets händelser").into(),
+            Request::Metrics { .. } => tr("mätvärdena").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -380,7 +384,7 @@ fn ai_read_blocking(
                     .and_then(|o| inspect::parse_fdb(n, &o))
                     .map(|r| {
                         let mut message = trf(format!("{} adresser i {device}.", r.len()));
-                        if crate::snoop::applies(n) {
+                        if crate::snoop::guard(n).ipv4 {
                             message.push_str(&match run(&crate::snoop::show_argv(n.id)) {
                                 Ok(o) => crate::snoop::bindings_text(&crate::snoop::parse_show(&o)),
                                 Err(e) => trf(format!("\nDHCP snooping: bindningarna kan inte läsas: {e:#}")),
@@ -406,6 +410,36 @@ fn ai_read_blocking(
     match req {
         Request::Routes { device } => table(device, 0),
         Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
+        Request::ZeroTrust {} => zero_trust(topo, applied, exec),
+        Request::ZeroTrustProbe { user, app, device } => {
+            let (Some(_), Some(exec)) = (applied, exec) else {
+                return resp(false, tr("Nätet är inte byggt än."));
+            };
+            let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+                exec.run_cancellable(argv.to_vec(), timeout, cancel)
+            };
+            match crate::zerotrust::probe(
+                topo,
+                user,
+                device.as_deref(),
+                app,
+                Some(crate::zerotrust::hour_now()),
+                &run,
+            ) {
+                Ok(p) => Response {
+                    ok: true,
+                    message: trl(&p.line()).into_owned(),
+                    data: serde_json::to_value(&p).unwrap_or_default(),
+                },
+                Err(e) => resp(false, trl(&e).into_owned()),
+            }
+        }
+        Request::Siem {
+            search,
+            minutes,
+            device,
+        } => siem(topo, applied, exec, search, *minutes, device),
+        Request::Metrics { query, minutes } => metrics(applied, exec, query.as_deref(), *minutes),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
@@ -448,7 +482,65 @@ fn ai_read_blocking(
     }
 }
 
+/// Matrisen och gatewayens beslut, för `natlabb_zero_trust`.
+fn zero_trust(topo: &Topology, applied: Option<&Topology>, exec: Option<&Executor>) -> Response {
+    let run = exec.filter(|_| applied.is_some()).map(|exec| {
+        move |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+            exec.run_cancellable(argv.to_vec(), timeout, cancel)
+        }
+    });
+    let log = run.as_ref().map(|r| crate::zerotrust::read_log(topo, 200, r));
+    match crate::zerotrust::overview(topo, log, Some(crate::zerotrust::hour_now())) {
+        Ok(o) => Response {
+            ok: true,
+            message: o
+                .lines()
+                .iter()
+                .map(|l| trl(l).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            data: serde_json::to_value(&o).unwrap_or_default(),
+        },
+        Err(e) => resp(false, trl(&e).into_owned()),
+    }
+}
+
 /// Flödena ur insamlaren, för `natlabb_flows`.
+fn siem(
+    topo: &Topology,
+    applied: Option<&Topology>,
+    exec: Option<&Executor>,
+    search: &Option<String>,
+    minutes: Option<u32>,
+    device: &Option<String>,
+) -> Response {
+    let (Some(_), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+        exec.run_cancellable(argv.to_vec(), timeout, cancel)
+    };
+    match crate::siem::read(topo, &run) {
+        Ok((state, name)) => {
+            let filter = crate::siem::view::Filter {
+                minutes: minutes.unwrap_or(0),
+                device: device.clone().unwrap_or_default(),
+                text: search.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            let report = crate::siem::view::report(topo, &state, &name, &filter, 100);
+            let mut lines = vec![crate::siem::view::UNTRUSTED.to_string()];
+            lines.extend(crate::siem::view::lines(&report, false));
+            Response {
+                ok: true,
+                message: lines.join("\n"),
+                data: serde_json::to_value(report).unwrap_or_default(),
+            }
+        }
+        Err(e) => resp(false, e),
+    }
+}
+
 fn flows(
     topo: &Topology,
     applied: Option<&Topology>,
@@ -483,6 +575,35 @@ fn flows(
                 data: serde_json::to_value(&summary).unwrap_or_default(),
             }
         }
+        Err(e) => resp(false, e),
+    }
+}
+
+/// Mätvärdena ur Prometheus, för `natlabb_metrics`.
+fn metrics(
+    applied: Option<&Topology>,
+    exec: Option<&Executor>,
+    query: Option<&str>,
+    minutes: Option<u32>,
+) -> Response {
+    let (Some(built), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let run = |argv: Vec<String>| {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let o = exec.run_cancellable(argv, std::time::Duration::from_secs(20), &cancel);
+        if o.code == Some(0) {
+            Ok(o.stdout)
+        } else {
+            Err(o.stderr.trim().to_string())
+        }
+    };
+    match crate::matvarden::view::read(built, query, minutes, &run) {
+        Ok(a) => Response {
+            ok: true,
+            message: crate::matvarden::view::lines(&a).join("\n"),
+            data: serde_json::to_value(&a).unwrap_or_default(),
+        },
         Err(e) => resp(false, e),
     }
 }

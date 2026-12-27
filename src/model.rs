@@ -142,6 +142,9 @@ pub struct Topology {
     /// SD-WAN-nätet, se `crate::sdwan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdwan: Option<Box<crate::sdwan::Sdwan>>,
+    /// Utredningen av SIEM:ets larm, se `crate::siem`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siem_cases: Vec<crate::siem::Case>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -164,6 +167,7 @@ impl Default for Topology {
             traffic: Default::default(),
             clusters: Vec::new(),
             sdwan: None,
+            siem_cases: Vec::new(),
             here: None,
         }
     }
@@ -216,11 +220,15 @@ pub enum Appliance {
     Accesspunkt,
     /// En container med k3s: en nod i ett Kubernetes-kluster.
     Kubernetes,
+    /// En dator med Prometheus, som samlar mätvärden.
+    Prometheus,
+    /// En container med Grafana.
+    Grafana,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 18] = [
+    pub const ALL: [Appliance; 20] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -239,6 +247,8 @@ impl Appliance {
         Appliance::Overvakning,
         Appliance::Accesspunkt,
         Appliance::Kubernetes,
+        Appliance::Prometheus,
+        Appliance::Grafana,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -263,6 +273,8 @@ impl Appliance {
             Appliance::Overvakning => "Övervakning",
             Appliance::Accesspunkt => "Accesspunkt",
             Appliance::Kubernetes => "Kubernetes-nod",
+            Appliance::Prometheus => "Prometheus",
+            Appliance::Grafana => "Grafana",
         }
     }
 
@@ -357,6 +369,16 @@ impl Appliance {
                  server, resten agenter. Koppla noderna till en switch och ge dem adresser och gateway. \
                  Noden kör med full tillgång till datorn",
             ),
+            Appliance::Prometheus => (
+                "dator som mäter",
+                "En dator med Prometheus, som hämtar mätvärden från enheterna med Mätvärden påslaget \
+                 och larmar när något är fel. Koppla den till nätet och öppna fönstret Mätvärden",
+            ),
+            Appliance::Grafana => (
+                "paneler över nätet",
+                "Grafana i Docker eller Podman med två färdiga paneler. Koppla den till nätet, ge den en \
+                 adress och tryck på Öppna Grafana när nätet är byggt",
+            ),
             Appliance::Ids => (
                 "router som larmar och stoppar",
                 "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
@@ -376,6 +398,7 @@ impl Appliance {
             | Appliance::Databasserver
             | Appliance::Proxyserver
             | Appliance::Overvakning
+            | Appliance::Prometheus
             | Appliance::Epostserver
             | Appliance::Katalogserver
             | Appliance::Filserver
@@ -386,7 +409,7 @@ impl Appliance {
                 NodeKind::Router
             }
             Appliance::Accesspunkt => NodeKind::Host,
-            Appliance::Kubernetes => NodeKind::Container,
+            Appliance::Kubernetes | Appliance::Grafana => NodeKind::Container,
         }
     }
 
@@ -409,6 +432,20 @@ impl Appliance {
                 n.container.image = crate::k8s::VERSIONS[0].k3s.into();
                 n.container.k8s = Some(crate::k8s::K8sNode::default());
             }
+            Appliance::Grafana => {
+                n.container.image = crate::matvarden::grafana::IMAGE.into();
+                n.container.grafana = true;
+                if !crate::matvarden::grafana::engine_ok(Engine::Docker)
+                    && crate::matvarden::grafana::engine_ok(Engine::Podman)
+                {
+                    n.container.engine = Engine::Podman;
+                }
+            }
+            Appliance::Prometheus => n.ns.services.push(Service {
+                kind: ServiceKind::Prometheus,
+                engine: ServiceEngine::Prometheus,
+                ..Service::default()
+            }),
             Appliance::Webbserver => n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
@@ -595,10 +632,18 @@ pub enum ServiceKind {
     FlowCollector,
     /// En telefonväxel (Asterisk) för IP-telefonerna.
     Pbx,
+    /// En RPKI-server (stayrtr) som routrarna frågar om BGP-rutternas ursprung.
+    Rpki,
+    /// En åtkomstgateway för zero trust (nginx, se `crate::zerotrust`).
+    AccessGateway,
+    /// Samlad logganalys med regler och larm (se `crate::siem`).
+    Siem,
+    /// Prometheus, som samlar mätvärden (se `crate::matvarden`).
+    Prometheus,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 17] = [
+    pub const ALL: [ServiceKind; 21] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -616,6 +661,10 @@ impl ServiceKind {
         ServiceKind::Radius,
         ServiceKind::FlowCollector,
         ServiceKind::Pbx,
+        ServiceKind::Rpki,
+        ServiceKind::AccessGateway,
+        ServiceKind::Siem,
+        ServiceKind::Prometheus,
     ];
 
     pub fn label(self) -> &'static str {
@@ -637,6 +686,10 @@ impl ServiceKind {
             ServiceKind::Radius => "RADIUS-servern",
             ServiceKind::FlowCollector => "flödesinsamlaren",
             ServiceKind::Pbx => "telefonväxeln",
+            ServiceKind::Rpki => "RPKI-servern",
+            ServiceKind::AccessGateway => "åtkomstgatewayen",
+            ServiceKind::Siem => "SIEM",
+            ServiceKind::Prometheus => "Prometheus-servern",
         }
     }
 
@@ -662,6 +715,10 @@ impl ServiceKind {
             ServiceKind::Radius => 1812,
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
             ServiceKind::Pbx => 5060,
+            ServiceKind::Rpki => crate::rpki::DEFAULT_PORT,
+            ServiceKind::AccessGateway => crate::zerotrust::PORT,
+            ServiceKind::Siem => crate::syslog::PORT,
+            ServiceKind::Prometheus => crate::matvarden::PROMETHEUS_PORT,
         }
     }
 }
@@ -798,10 +855,16 @@ pub enum ServiceEngine {
     Flowcollector,
     /// Telefonväxeln Asterisk (`chan_pjsip`).
     Asterisk,
+    /// RPKI-servern StayRTR.
+    Stayrtr,
+    /// Nätlabbs egen SIEM-insamlare.
+    Siem,
+    /// Prometheus.
+    Prometheus,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 24] = [
+    pub const ALL: [ServiceEngine; 27] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -826,6 +889,9 @@ impl ServiceEngine {
         ServiceEngine::Freeradius,
         ServiceEngine::Flowcollector,
         ServiceEngine::Asterisk,
+        ServiceEngine::Stayrtr,
+        ServiceEngine::Siem,
+        ServiceEngine::Prometheus,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -854,8 +920,10 @@ impl ServiceEngine {
             ServiceEngine::Samba => "smbd",
             ServiceEngine::Ganesha => "ganesha.nfsd",
             ServiceEngine::Freeradius => "freeradius",
-            ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
+            ServiceEngine::Stayrtr => "stayrtr",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
+            ServiceEngine::Prometheus => "prometheus",
         }
     }
 
@@ -884,8 +952,10 @@ impl ServiceEngine {
             ServiceEngine::Samba => "samba",
             ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
             ServiceEngine::Freeradius => "freeradius",
-            ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
+            ServiceEngine::Stayrtr => "stayrtr",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
+            ServiceEngine::Prometheus => "prometheus",
         }
     }
 
@@ -913,8 +983,10 @@ impl ServiceEngine {
             ServiceEngine::Samba => "Samba (SMB)",
             ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
             ServiceEngine::Freeradius => "FreeRADIUS",
-            ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "Asterisk",
+            ServiceEngine::Stayrtr => "StayRTR",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
+            ServiceEngine::Prometheus => "Prometheus",
         }
     }
 
@@ -950,6 +1022,9 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => ServiceKind::Radius,
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => ServiceKind::Pbx,
+            ServiceEngine::Stayrtr => ServiceKind::Rpki,
+            ServiceEngine::Siem => ServiceKind::Siem,
+            ServiceEngine::Prometheus => ServiceKind::Prometheus,
         }
     }
 
@@ -957,7 +1032,10 @@ impl ServiceEngine {
     /// lastbalanserare.
     pub fn suits(self, kind: ServiceKind) -> bool {
         match self {
-            ServiceEngine::Nginx => matches!(kind, ServiceKind::Web | ServiceKind::Balancer),
+            ServiceEngine::Nginx => matches!(
+                kind,
+                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::AccessGateway
+            ),
             ServiceEngine::Apache => kind == ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
@@ -977,6 +1055,9 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => kind == ServiceKind::Pbx,
+            ServiceEngine::Stayrtr => kind == ServiceKind::Rpki,
+            ServiceEngine::Siem => kind == ServiceKind::Siem,
+            ServiceEngine::Prometheus => kind == ServiceKind::Prometheus,
         }
     }
 
@@ -1477,6 +1558,9 @@ pub struct Service {
     /// Tomt = ingen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ring_group: String,
+    /// RPKI-serverns ROA:er. Se `crate::rpki`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roas: Vec<crate::rpki::Roa>,
     /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
     /// med ett certifikat från labbets CA? Se `crate::webcert`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1493,6 +1577,15 @@ pub struct Service {
     /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dnssec_validate: bool,
+    /// Åtkomstgatewayens användare och program, se `crate::zerotrust`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zt: Option<Box<crate::zerotrust::ZtConfig>>,
+    /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siem_rules: Vec<crate::siem::Rule>,
+    /// Inställningarna för en Prometheus-server, se `crate::matvarden`.
+    #[serde(default, skip_serializing_if = "crate::matvarden::PromSettings::is_default")]
+    pub prometheus: crate::matvarden::PromSettings,
 }
 
 impl Default for Service {
@@ -1535,12 +1628,16 @@ impl Default for Service {
             shares: Vec::new(),
             radius_secret: String::new(),
             ring_group: String::new(),
+            roas: Vec::new(),
             dns64: String::new(),
             https: false,
             web_cert: WebCert::Normal,
             dnssec_sign: false,
             dnssec_broken: false,
             dnssec_validate: false,
+            zt: None,
+            siem_rules: Vec::new(),
+            prometheus: Default::default(),
         }
     }
 }
@@ -1600,6 +1697,9 @@ pub struct Node {
     /// Flödesexport till en insamlare, se `crate::flode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_export: Option<FlowExport>,
+    /// Mätvärden till Prometheus, se `crate::matvarden`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<crate::matvarden::Metrics>,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -1675,6 +1775,9 @@ pub struct ContainerConfig {
     /// Satt = containern är en Kubernetes-nod (k3s), se `crate::k8s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub k8s: Option<crate::k8s::K8sNode>,
+    /// Sant = containern är Grafana, se `crate::matvarden::grafana`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grafana: bool,
 }
 
 impl ContainerConfig {
@@ -1791,6 +1894,12 @@ pub struct NsConfig {
     /// Vilken lista som ligger på vilket gränssnitt, in eller ut.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acl_bind: Vec<crate::acl::AclBind>,
+    /// IPv6-access-listor, se `crate::acl::v6`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acls6: Vec<crate::acl::v6::Acl6>,
+    /// `ipv6 traffic-filter`: högst en IPv6-lista per gränssnitt och riktning.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acl6_bind: Vec<crate::acl::AclBind>,
     /// Listan som säger vilka källor NAT översätter
     /// (`ip nat inside source list`). Tom = alla.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1998,6 +2107,8 @@ impl Default for NsConfig {
             firewall_rules: Vec::new(),
             acls: Vec::new(),
             acl_bind: Vec::new(),
+            acls6: Vec::new(),
+            acl6_bind: Vec::new(),
             nat_list: String::new(),
             nat_iface: String::new(),
             forwards: Vec::new(),
@@ -2370,15 +2481,49 @@ pub struct SwitchConfig {
     pub multicast: Option<crate::mcast::McastSwitch>,
 }
 
-/// DHCP snooping och ARP-inspektion på en switch.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+/// Portskyddet på en switch: DHCP snooping med ARP-inspektion, RA Guard och
+/// DHCPv6 Guard, med gemensamma betrodda portar.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Snooping {
+    /// DHCP snooping och ARP-inspektion (IPv4).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub ipv4: bool,
+    /// Kasta router advertisements och redirect från obetrodda portar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ra_guard: bool,
+    /// Kasta det en DHCPv6-server skickar från obetrodda portar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dhcp6_guard: bool,
     /// Portarna (mot DHCP-server, relä eller upplänk) vars trafik får passera.
     #[serde(default)]
     pub trusted: Vec<String>,
     /// Högsta antal ARP- och DHCP-paket per sekund från en obetrodd port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<u32>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+
+impl Default for Snooping {
+    fn default() -> Self {
+        Snooping {
+            ipv4: true,
+            ra_guard: false,
+            dhcp6_guard: false,
+            trusted: Vec::new(),
+            rate_limit: None,
+        }
+    }
+}
+
+impl Snooping {
+    /// Är inget av skydden påslaget?
+    pub fn is_off(&self) -> bool {
+        !(self.ipv4 || self.ra_guard || self.dhcp6_guard)
+    }
 }
 
 /// Vilken riktning på en källport som speglas, sett från switchen.
@@ -2838,6 +2983,9 @@ impl Topology {
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)
             || n.ns.nat66
+            || crate::mpls::of(n).is_some_and(|m| !m.loopback6.trim().is_empty())
+            || n.ns.gre.iter().any(|g| !g.address6.trim().is_empty())
+            || n.ns.dmvpn.as_ref().is_some_and(|d| !d.address6.trim().is_empty())
             || n.ns.forwards.iter().any(|f| f.addr6().is_some())
             || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
             || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {
@@ -2893,6 +3041,7 @@ impl Topology {
             appliance: Appliance::None,
             lldp: false,
             flow_export: None,
+            metrics: None,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),

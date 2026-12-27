@@ -585,6 +585,22 @@ pub(super) fn no_snooping(e: &mut Env, _: &[String]) -> R {
     set_device(e, "snooping", json!(false))
 }
 
+pub(super) fn ra_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "ra_guard", json!(true))
+}
+
+pub(super) fn no_ra_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "ra_guard", json!(false))
+}
+
+pub(super) fn dhcp6_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "dhcp6_guard", json!(true))
+}
+
+pub(super) fn no_dhcp6_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "dhcp6_guard", json!(false))
+}
+
 fn trusted(e: &Env) -> Vec<String> {
     e.node()
         .switch
@@ -677,9 +693,16 @@ fn addresses(e: &Env) -> Result<Vec<String>, String> {
 
 fn put_addresses(e: &Env, addrs: Vec<String>) -> R {
     if tunnel::current(e).is_some() {
-        // En tunnel har en adress: den första.
-        let first = addrs.into_iter().next().unwrap_or_default();
-        return tunnel::change(e, |g| g.address = first);
+        // En tunnel har en adress av varje familj: den första.
+        let first = |six: bool| {
+            addrs
+                .iter()
+                .find(|a| is_v6(a) == six)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let (v4, v6) = (first(false), first(true));
+        return tunnel::change(e, |g| (g.address, g.address6) = (v4, v6));
     }
     match sub_of(e)? {
         Some((parent, sub)) => one(set_sub(e, &parent, sub.vid, "addrs", json!(addrs))),
@@ -726,8 +749,18 @@ fn is_v6(a: &str) -> bool {
 pub(super) fn ipv6_address(e: &mut Env, w: &[String]) -> R {
     let new = last(w).to_string();
     let mut list = addresses(e)?;
+    let tunnel = tunnel::current(e).is_some();
+    if tunnel {
+        list.retain(|x| !is_v6(x));
+    }
     if !list.contains(&new) {
         list.push(new);
+    }
+    if tunnel && !e.node().ns.disable_ipv6 {
+        return put_addresses(e, list);
+    }
+    if tunnel {
+        return Err("% IPv6 är avstängt i enheten. Slå på det i inspektorn först.".into());
     }
     let name = e.node().name.clone();
     let mut out = Vec::new();
@@ -1257,6 +1290,43 @@ pub(super) fn no_bgp_neighbor(e: &mut Env, w: &[String]) -> R {
         return Err("% Det finns ingen sådan granne.".into());
     }
     set_device(e, "bgp_neighbors", json!(list))
+}
+
+fn rpki_servers(e: &Env) -> Vec<String> {
+    e.node()
+        .ns
+        .routing
+        .bgp
+        .as_ref()
+        .map(|b| b.rpki.servers.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn rpki_server(e: &mut Env, w: &[String]) -> R {
+    let mut list = rpki_servers(e);
+    let name = last(w).to_string();
+    if !list.contains(&name) {
+        list.push(name);
+    }
+    set_device(e, "bgp_rpki_servers", json!(list))
+}
+
+pub(super) fn no_rpki_server(e: &mut Env, w: &[String]) -> R {
+    let mut list = rpki_servers(e);
+    let before = list.len();
+    list.retain(|s| s != last(w));
+    if list.len() == before {
+        return Err("% Routern frågar inte den servern.".into());
+    }
+    set_device(e, "bgp_rpki_servers", json!(list))
+}
+
+pub(super) fn rpki_mode(e: &mut Env, w: &[String]) -> R {
+    set_device(e, "bgp_rpki", json!(last(w)))
+}
+
+pub(super) fn no_rpki(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "bgp_rpki", json!("off"))
 }
 
 fn bgp_networks(e: &Env) -> Vec<String> {

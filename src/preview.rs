@@ -347,6 +347,9 @@ fn node_risks(t: &Topology, host: &dyn Host, out: &mut Vec<Risk>) {
                 resource: Some(Resource::new(ResKind::Container, n.container_name(), None)),
             }),
             NodeKind::Container if crate::k8s::of(n).is_some() => {}
+            // Utan motor byggs Grafana-noden tom (`validate` säger till).
+            NodeKind::Container
+                if n.container.grafana && !crate::matvarden::grafana::engine_ok(n.container.engine) => {}
             NodeKind::Container => out.push(Risk {
                 level: RiskLevel::Info,
                 text: format!(

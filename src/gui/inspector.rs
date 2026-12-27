@@ -22,6 +22,8 @@ mod evpn_ui;
 mod flode_ui;
 #[path = "inspector_isis.rs"]
 mod isis_ui;
+#[path = "inspector_matvarden.rs"]
+mod mat_ui;
 #[path = "inspector_mcast.rs"]
 mod mcast_ui;
 #[path = "inspector_mpls.rs"]
@@ -122,6 +124,8 @@ pub struct AzureUi<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
+    /// Öppna fönstret Zero trust.
+    OpenZeroTrust,
     /// Markera länken på ritytan.
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.
@@ -184,8 +188,14 @@ pub enum InspectorAction {
     /// Öppna kabeln eller gränssnittet i Wireshark.
     /// Öppnar fönstret Kubernetes.
     OpenKubernetes,
+    OpenMetrics,
+    OpenGrafana,
+    /// Kopiera Grafanas adminlösenord (nodens namn).
+    GrafanaPassword(String),
     /// Öppnar fönstret SD-WAN.
     OpenSdwan,
+    /// Öppnar fönstret SIEM.
+    OpenSiem,
     OpenWireshark {
         link: LinkId,
         node: Option<NodeId>,
@@ -201,6 +211,8 @@ pub enum InspectorAction {
 mod k8s_section;
 #[path = "inspector_sdwan.rs"]
 mod sdwan_section;
+#[path = "inspector_siem.rs"]
+mod siem_section;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -838,6 +850,13 @@ fn node_view(
         .filter(|n| crate::voip::is_pbx(n))
         .map(|n| n.name.clone())
         .collect();
+    let roa_hints = crate::rpki::suggest(topo);
+    let rpki_servers: Vec<String> = topo
+        .nodes
+        .iter()
+        .filter(|x| crate::rpki::server_of(x).is_some())
+        .map(|x| x.name.clone())
+        .collect();
     let uses_v6 = topo.uses_ipv6(id);
     let switch_ports: Vec<String> = crate::span::switch_ports(topo, node)
         .into_iter()
@@ -889,9 +908,11 @@ fn node_view(
     }
     k8s_section::section(ui, topo, id, info, actions);
     flode_ui::section(ui, topo, id, info, actions);
+    mat_ui::section(ui, topo, id, info, actions);
     sdwan_section::section(ui, topo, id, actions);
+    siem_section::section(ui, topo, id, actions);
     if let Some(n) = topo.node_mut(id) {
-        if kind == NodeKind::Container && n.container.k8s.is_none() {
+        if kind == NodeKind::Container && n.container.k8s.is_none() && !n.container.grafana {
             live::container_section(ui, n, id, info, actions);
         }
 
@@ -899,7 +920,7 @@ fn node_view(
             voip_section::phone_section(ui, n, id, &exchanges, actions);
         }
         if !n.ns.services.is_empty() || !matches!(n.appliance, Appliance::None | Appliance::Iptelefon) {
-            live::services_section(ui, n, id, &candidates, info, actions);
+            live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
         }
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
@@ -1062,6 +1083,7 @@ fn node_view(
                 &routing_defaults,
                 auto_router_id,
                 &vrf_ifaces,
+                &rpki_servers,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);

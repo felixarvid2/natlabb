@@ -115,6 +115,29 @@ fn router_pa_en_pinne() {
 }
 
 #[test]
+fn ipv6_access_listor_fran_cisco() {
+    let r1 = "hostname r1\n!\nipv6 unicast-routing\n!\ninterface GigabitEthernet0/0\n ip address 10.0.0.1 255.255.255.252\n ipv6 address 2001:db8:1::1/64\n ipv6 traffic-filter WEBB6 in\n!\nipv6 access-list WEBB6\n permit tcp any host 2001:db8:2::10 eq www sequence 20\n deny ipv6 any any log\n!\nend\n";
+    let r2 = "hostname r2\n!\ninterface GigabitEthernet0/0\n ip address 10.0.0.2 255.255.255.252\n!\nend\n";
+    let files = [
+        ("r1.cfg".to_string(), r1.to_string()),
+        ("r2.cfg".to_string(), r2.to_string()),
+    ];
+    let i = import(&files).unwrap();
+    let report = i.report.lines().join("\n");
+    let r = node(&i.topo, "r1");
+    let a = &r.ns.acls6[0];
+    assert_eq!(
+        a.entries.iter().map(|e| e.line()).collect::<Vec<_>>(),
+        [
+            "20 permit tcp any host 2001:db8:2::10 eq 80",
+            "30 deny ipv6 any any log"
+        ],
+        "{report}"
+    );
+    assert_eq!(r.ns.acl6_bind[0].acl, "WEBB6", "{report}");
+}
+
+#[test]
 fn l3_switchar_med_hsrp() {
     let i = fixture("hsrp");
     let t = &i.topo;

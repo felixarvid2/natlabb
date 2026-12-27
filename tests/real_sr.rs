@@ -65,6 +65,8 @@ fn diag() -> String {
             "show bgp ipv4 vpn",
             "show bgp vrf bla ipv4 unicast 10.1.1.0/24",
             "show ip route vrf bla",
+            "show bgp ipv6 vpn",
+            "show ipv6 route vrf bla",
         ] {
             let o = run(&["vtysh", "--vty_socket", &dir, "-c", c]);
             out.push_str(&format!("=== {r}: {c}\n{}\n", o.text()));
@@ -372,6 +374,106 @@ fn segment_routing_med_isis() {
     let start = Instant::now();
     lab.apply(&t);
     verify(start);
+    lab.teardown();
+    assert!(!netns_exists("srpe1"));
+}
+
+/// Mallen med IS-IS, IPv6-loopbackar i kärnan och IPv6 hos kunderna.
+fn lab6() -> Topology {
+    let mut t = lab();
+    let ids: Vec<_> = t
+        .nodes
+        .iter()
+        .filter(|n| n.ns.routing.ospf.is_some())
+        .map(|n| n.id)
+        .collect();
+    for (k, id) in ids.into_iter().enumerate() {
+        let n = t.node(id).unwrap();
+        let core: Vec<String> = n.ns.routing.mpls.as_ref().unwrap().ifaces.clone();
+        let mut isis = natlabb::isis::defaults(&t, n);
+        isis.ifaces.retain(|i| core.contains(&i.iface));
+        isis.hello = 1;
+        let n = t.node_mut(id).unwrap();
+        n.ns.routing.ospf = None;
+        n.ns.routing.isis = Some(isis);
+        n.ns.routing.mpls.as_mut().unwrap().loopback6 = format!("2001:db8:ff::{}", k + 1);
+    }
+    // Kundnätet 10.1.N.x får fd00:N::x.
+    for l in &mut t.links {
+        for e in [&mut l.a, &mut l.b] {
+            let more = e.iface.addrs.first().and_then(|a| {
+                let rest = a.strip_prefix("10.1.")?.split('/').next()?;
+                let (site, host) = rest.split_once('.')?;
+                Some(format!("fd00:{site}::{host}/64"))
+            });
+            e.iface.addrs.extend(more);
+        }
+    }
+    for n in &mut t.nodes {
+        n.ns.disable_ipv6 = false;
+        if let Some(rest) = n.ns.gateway.strip_prefix("10.1.") {
+            let site = rest.split('.').next().unwrap();
+            n.ns.gateway6 = format!("fd00:{site}::1");
+        }
+    }
+    t
+}
+
+fn route6(pe: &str, vrf: &str) -> String {
+    ns(pe, &["ip", "-6", "route", "show", "vrf", vrf]).stdout
+}
+
+/// IPv4 och IPv6 över samma kärna: IPv6-SID i etikettabellen, kundernas
+/// IPv6-rutter över VPNv6 (6VPE) och bla:s IPv6 genom SR-policyn.
+#[test]
+fn segment_routing_med_ipv6() {
+    if !real("segment_routing_med_ipv6") || !available("isisd") {
+        return;
+    }
+    let t = lab6();
+    let mut lab = Lab::new();
+    let start = Instant::now();
+    lab.apply(&t);
+    verify(start);
+    for pc in ["srroda1", "srbla1"] {
+        wait_for(&format!("IPv6-ping från {pc}"), || ping(pc, "fd00:2::10"));
+    }
+    // Index 1001-1005 ger etiketterna 17001-17005.
+    let lfib = ns("srpe1", &["ip", "-f", "mpls", "route"]).stdout;
+    for l in ["17002", "17003", "17004", "17005"] {
+        assert!(
+            lfib.lines().any(|x| x.starts_with(&format!("{l} "))),
+            "{lfib}\n{}",
+            diag()
+        );
+    }
+    wait_for("policyn i bla:s IPv6-rutt", || {
+        route6("srpe1", "bla").contains("encap mpls  17004/17005/")
+    });
+    let roda = route6("srpe1", "roda");
+    assert!(roda.contains("encap mpls  17005/"), "{roda}\n{}", diag());
+
+    let live = natlabb::inspect::collect(&t, &check);
+    let pe = &live.mpls["srpe1"];
+    assert!(
+        pe.sids.iter().any(|s| s.label == 17005 && !s.next.is_empty()),
+        "{pe:?}"
+    );
+    assert!(
+        pe.routes
+            .iter()
+            .any(|r| r.prefix == "fd00:2::/64" && r.next_hop == "2001:db8:ff::5"),
+        "{pe:?}\n{}",
+        diag()
+    );
+    assert!(
+        pe.policies
+            .iter()
+            .any(|p| p.active && p.endpoint == "2001:db8:ff::5"),
+        "{pe:?}\n{}",
+        diag()
+    );
+
     lab.teardown();
     assert!(!netns_exists("srpe1"));
 }

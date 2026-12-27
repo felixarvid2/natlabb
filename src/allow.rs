@@ -501,6 +501,44 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("trafikgeneratorn tar inga argument".into())
             };
         }
+        // SIEM:ets insamlare och loggkällor (se `crate::siem`).
+        if let Some(c) = argv.get(1).filter(|c| {
+            [
+                crate::siem::COLLECTOR_COMMAND,
+                crate::siem::SOURCE_COMMAND,
+                crate::siem::SWITCH_COMMAND,
+            ]
+            .contains(&c.as_str())
+        }) {
+            return if crate::siem::args_ok(c, &argv[2..], ctx.in_ns) {
+                Ok(())
+            } else {
+                Err("SIEM-programmen tar bara planens argument".into())
+            };
+        }
+        // Mätvärdena (se `crate::matvarden`).
+        if let [_, c, rest @ ..] = argv {
+            let checked = match c.as_str() {
+                crate::matvarden::EXPORTER_COMMAND => {
+                    Some(ctx.in_ns && matches!(rest, [d] if crate::matvarden::exporter_dir_ok(d)))
+                }
+                crate::matvarden::api::COMMAND => Some(ctx.in_ns && crate::matvarden::api::args_ok(rest)),
+                crate::matvarden::grafana::PREPARE_COMMAND => {
+                    Some(!ctx.in_ns && crate::matvarden::grafana::prepare_args_ok(rest))
+                }
+                crate::matvarden::grafana::FORWARD_COMMAND => {
+                    Some(!ctx.in_ns && crate::matvarden::grafana::forward_args_ok(rest))
+                }
+                _ => None,
+            };
+            if let Some(ok) = checked {
+                return if ok {
+                    Ok(())
+                } else {
+                    Err("mätvärdesprogrammen tar bara planens argument".into())
+                };
+            }
+        }
         // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -588,6 +626,10 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
             [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
             [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
+            // Åtkomstgatewayen läser om sin policy (se `crate::zerotrust`).
+            [h, f, p] if h == "-HUP" && f == "-F" && crate::services::path_ok(p) && p.ends_with("/service.pid") => {
+                Ok(())
+            }
             // dnsmasq avslutas genast vid rivning (se `dhcp::kill_argv`).
             [k, f, p] if k == "-9" && f == "-F" && run_path_ok(p) && p.ends_with(".pid") => Ok(()),
             // Feltestet stoppar en routingdemon i en nods namnrymd.
@@ -1509,6 +1551,14 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
                 }
             }
         }
+        // Fragmentläget som RA Guard och DHCPv6 Guard behöver.
+        "set-frags" => match rest {
+            [br, mode] if mode == "nx-match" => {
+                need_name("Bryggan", br)?;
+                protect(ctx, br, "ovs-ofctl set-frags")
+            }
+            _ => Err("ovs-ofctl set-frags tar en brygga och nx-match".into()),
+        },
         "show" => match rest {
             [br] => need_name("Bryggan", br),
             _ => Err("ovs-ofctl show tar en brygga".into()),
@@ -2387,9 +2437,13 @@ fn lab_pki(rest: &[String]) -> R {
         }
     }
     for w in web.chunks(3) {
-        if !crate::services::dir_ok(&w[0])
-            || !crate::webcert::state_ok(&w[1])
-            || !crate::webcert::sans_ok(&w[2])
+        let client = crate::webcert::client_state_ok(&w[1])
+            && crate::zerotrust::store_ok(&w[0])
+            && crate::zerotrust::ident_ok(&w[2]);
+        if !client
+            && (!crate::services::dir_ok(&w[0])
+                || !crate::webcert::state_ok(&w[1])
+                || !crate::webcert::sans_ok(&w[2]))
         {
             return Err(bad());
         }
@@ -2461,6 +2515,7 @@ fn rm(args: &[String]) -> R {
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || d == crate::webcert::CA_DIR
+                    || d == crate::zerotrust::CLIENT_DIR
                     || crate::pxe::node_dir_ok(d)
                     || netns_ssl_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2850,6 +2905,8 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
+    RpkiSetup,
+    RpkiStart,
     DhcpSetup,
     DhcpApply,
     DhcpStop,
@@ -2858,6 +2915,10 @@ enum Script {
     DnsSetup,
     DnsResolv,
     DnsSearch,
+    PromSetup,
+    PromFiles,
+    PromStart,
+    ExporterSetup,
     PostgresSetup,
     PostgresStart,
     PostgresStop,
@@ -2880,6 +2941,9 @@ enum Script {
     NtpSetup,
     NtpStart,
     NtpShow,
+    ZtSetup,
+    ZtStart,
+    ZtProtect,
     SyslogSetup,
     SyslogStart,
     SnmpSetup,
@@ -3023,6 +3087,14 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::DnsSearch,
         );
+        for (script, kind) in [
+            (crate::matvarden::setup_script(), Script::PromSetup),
+            (crate::matvarden::files_script(), Script::PromFiles),
+            (crate::matvarden::start_script(), Script::PromStart),
+            (crate::matvarden::exporter_setup_script(), Script::ExporterSetup),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::postgres::setup_script()]
                 .map(String::from)
@@ -3148,6 +3220,31 @@ fn scripts() -> &'static [(String, Script)] {
         add(
             ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
             Script::NtpShow,
+        );
+        for (script, kind) in [
+            (crate::rpki::setup_script(), Script::RpkiSetup),
+            (crate::rpki::start_script(), Script::RpkiStart),
+            (crate::rpki::show_script(), Script::FrrShow),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
+        add(
+            ["sh", "-c", crate::zerotrust::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ZtSetup,
+        );
+        add(
+            ["sh", "-c", crate::zerotrust::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ZtStart,
+        );
+        add(
+            ["sh", "-c", crate::zerotrust::protect_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ZtProtect,
         );
         add(
             ["sh", "-c", crate::syslog::setup_script()]
@@ -3277,6 +3374,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::pim::show_script(), Script::FrrShow),
             (crate::dmvpn::nhrp_script(), Script::FrrShow),
             (crate::dmvpn::dmvpn_script(), Script::FrrShow),
+            (crate::dmvpn::nhrp6_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -3711,6 +3809,37 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::PromSetup => match rest {
+            [n, dir, conf] if n == crate::matvarden::SETUP_NAME && crate::services::dir_ok(dir) => {
+                base64_ok(conf)
+            }
+            _ => Err("Prometheus skript tar tjänstekatalogen och inställningarna".into()),
+        },
+        Script::PromFiles => match rest {
+            [n, dir, targets, rules] if n == crate::matvarden::FILES_NAME && crate::services::dir_ok(dir) => {
+                base64_ok(targets)?;
+                base64_ok(rules)
+            }
+            _ => Err("skriptet för mål och regler tar tjänstekatalogen och två filer".into()),
+        },
+        Script::PromStart => match rest {
+            [n, dir, port, hours, mb]
+                if n == crate::matvarden::START_NAME && crate::services::dir_ok(dir) =>
+            {
+                need_num("Porten", port)?;
+                need_num("Tiden", hours)?;
+                need_num("Storleken", mb)
+            }
+            _ => Err("Prometheus startskript tar katalog, port, timmar och storlek".into()),
+        },
+        Script::ExporterSetup => match rest {
+            [n, dir, conf]
+                if n == crate::matvarden::EXPORTER_SETUP_NAME && crate::matvarden::exporter_dir_ok(dir) =>
+            {
+                base64_ok(conf)
+            }
+            _ => Err("exportörens skript tar katalogen och inställningarna".into()),
+        },
         Script::PostgresSetup => {
             let [n, dir, bin, pairs @ ..] = rest else {
                 return Err(
@@ -4315,6 +4444,20 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("tillitsskriptet tar en eller flera noder".into()),
         },
+        Script::RpkiSetup => match rest {
+            [n, dir, roas] if n == crate::rpki::SETUP_NAME && crate::services::dir_ok(dir) => base64_ok(roas),
+            _ => Err("RPKI-skriptet tar en tjänstekatalog och ROA-filen".into()),
+        },
+        Script::RpkiStart => match rest {
+            [n, dir, port]
+                if n == crate::rpki::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && port.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == *port) =>
+            {
+                Ok(())
+            }
+            _ => Err("RPKI-serverns startskript tar en tjänstekatalog och en port".into()),
+        },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
             _ => Err("chrony-skriptet tar en tjänstekatalog och konfigurationen".into()),
@@ -4332,6 +4475,26 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
+        },
+        Script::ZtSetup => match rest {
+            [n, args @ ..] if n == crate::zerotrust::SETUP_NAME && crate::zerotrust::setup_args_ok(args) => {
+                Ok(())
+            }
+            _ => {
+                Err("åtkomstgatewayens skript tar tjänstekatalogen, konfigurationen och certifikaten".into())
+            }
+        },
+        Script::ZtStart => match rest {
+            [n, dir] if n == crate::zerotrust::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("åtkomstgatewayens startskript tar tjänstekatalogen".into()),
+        },
+        Script::ZtProtect => match rest {
+            [n, args @ ..]
+                if n == crate::zerotrust::PROTECT_NAME && crate::zerotrust::protect_args_ok(args) =>
+            {
+                Ok(())
+            }
+            _ => Err("skyddsskriptet tar portar och adresser".into()),
         },
         Script::SyslogSetup => match rest {
             [n, dir, conf] if n == crate::syslog::SETUP_NAME && crate::syslog::node_of(dir).is_some() => {
@@ -4978,6 +5141,15 @@ fn engine(ctx: Ctx, prog: &str, args: &[String]) -> R {
             None => Err(format!("{prog} run för en Kubernetes-nod har inte Nätlabbs form")),
         };
     }
+    // Grafana: monteringar och miljö bara i den exakta formen.
+    if args.first().is_some_and(|a| a == "run") && args.iter().any(|a| a == crate::matvarden::grafana::IMAGE)
+    {
+        let mut argv = vec![prog.to_string()];
+        argv.extend(args.iter().cloned());
+        if crate::matvarden::grafana::run_ok(&argv) {
+            return Ok(());
+        }
+    }
     plain_all(args)?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     if crate::k8s::read_kubectl_ok(&a) {
@@ -5486,6 +5658,7 @@ mod tests {
                 n.switch.snooping = Some(crate::model::Snooping {
                     trusted,
                     rate_limit: Some(30),
+                    ..Default::default()
                 });
             }
             let mut off = t.clone();
@@ -8315,5 +8488,78 @@ mod tests {
         deny("ip netns exec r1 dnsmasq --tftp-root=/run/natlabb/dhcp/tftp/r1/n0");
         deny("ip netns exec r1 dnsmasq --dhcp-boot=tag:n0,/etc/passwd");
         deny("rm -rf /run/natlabb/dhcp/tftp/..");
+    }
+
+    #[test]
+    fn matvarden_planen_och_argument() {
+        let t = (crate::templates::all()
+            .iter()
+            .find(|t| t.id == "matvarden")
+            .unwrap()
+            .build)();
+        let plan = crate::plan::build_plan(&t, &plan::PlanOptions::default());
+        let down = crate::plan::teardown_plan(&t);
+        let mut new = t.clone();
+        new.nodes.iter_mut().find(|n| n.name == "dator2").unwrap().metrics = None;
+        let diff = crate::plan::diff_plan(&t, &new, &plan::PlanOptions::default());
+        for c in plan.cmds().chain(down.cmds()).chain(diff.cmds()) {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            if let Some(u) = &c.undo {
+                check(u).unwrap_or_else(|e| panic!("ångra {u:?}: {e}"));
+            }
+        }
+        // Skripten tar bara nätlabbets egna kataloger och kodade innehåll.
+        let mut scripts = 0;
+        let names = [
+            crate::matvarden::SETUP_NAME,
+            crate::matvarden::FILES_NAME,
+            crate::matvarden::START_NAME,
+            crate::matvarden::EXPORTER_SETUP_NAME,
+        ];
+        for c in plan.cmds().chain(diff.cmds()) {
+            let Some(at) = c.argv.iter().position(|a| names.contains(&a.as_str())) else {
+                continue;
+            };
+            scripts += 1;
+            for bad in ["/etc", "/run/natlabb/svc/../../etc", "a b; reboot"] {
+                let mut argv = c.argv.clone();
+                argv[at + 1] = bad.into();
+                assert!(check(&argv).is_err(), "{argv:?}");
+            }
+            let mut argv = c.argv.clone();
+            argv.push("extra".into());
+            assert!(check(&argv).is_err(), "{argv:?}");
+        }
+        assert!(scripts >= 4, "{scripts}");
+        // Programmen: bara i en namnrymd respektive bara utanför.
+        let exe = crate::rstpd::exe();
+        let dir = crate::matvarden::exporter_dir("r1");
+        ok(&format!("ip netns exec r1 {exe} matvarden {dir}"));
+        deny(&format!("{exe} matvarden {dir}"));
+        deny(&format!("ip netns exec r1 {exe} matvarden /etc"));
+        ok(&format!(
+            "ip netns exec p {exe} matvarden-api 9090 /api/v1/alerts"
+        ));
+        deny(&format!(
+            "ip netns exec p {exe} matvarden-api 9090 /api/v1/admin/tsdb/snapshot"
+        ));
+        deny(&format!("{exe} matvarden-api 9090 /api/v1/alerts"));
+        ok(&format!("{exe} grafana-vidare grafana 10.1.0.6"));
+        deny(&format!("{exe} grafana-vidare grafana 0.0.0.0"));
+        deny(&format!("{exe} grafana-vidare 'a;b' 10.1.0.6"));
+        deny(&format!("ip netns exec r1 {exe} grafana-vidare grafana 10.1.0.6"));
+        deny(&format!("{exe} grafana-forbered /etc http://10.1.0.5:9090"));
+        // Containern startas bara på det sätt planen gör.
+        for engine in [crate::model::Engine::Docker, crate::model::Engine::Podman] {
+            let mut node = t.nodes.iter().find(|n| n.container.grafana).unwrap().clone();
+            node.container.engine = engine;
+            let run = crate::matvarden::grafana::run_for(&node, Some("natlabb"));
+            check(&run).unwrap_or_else(|e| panic!("{run:?}: {e}"));
+            for extra in ["--privileged", "-v=/:/host"] {
+                let mut bad = run.clone();
+                bad.insert(bad.len() - 1, extra.into());
+                assert!(check(&bad).is_err(), "{bad:?}");
+            }
+        }
     }
 }

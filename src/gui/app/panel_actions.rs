@@ -47,6 +47,7 @@ impl App {
         for a in actions {
             match a {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
+                InspectorAction::OpenZeroTrust => self.zt.win.open = true,
                 InspectorAction::Kommandorad(n) => self.term.win.open(n),
                 InspectorAction::Telefoni(n) => self.voip_open(Some(n)),
                 InspectorAction::StartVm(n) => self.vm_start(n, None),
@@ -55,7 +56,11 @@ impl App {
                 InspectorAction::ResetDisk(n) => self.feat.confirm_reset = Some(n),
                 InspectorAction::Read { key, argv, every_ms } => self.live_want(key, argv, every_ms),
                 InspectorAction::OpenKubernetes => self.k8s.open = true,
+                InspectorAction::OpenMetrics => self.matt.win.open = true,
+                InspectorAction::OpenGrafana => self.open_grafana(ctx),
+                InspectorAction::GrafanaPassword(n) => self.copy_grafana_password(ctx, &n),
                 InspectorAction::OpenSdwan => self.sdwan.open = true,
+                InspectorAction::OpenSiem => self.siem.win.open = true,
                 InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
                 InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
                 InspectorAction::ContainerStart(n) => self.ct_start(n),

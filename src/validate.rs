@@ -120,9 +120,14 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     for (node, severity, message) in crate::span::problems(t)
         .into_iter()
         .chain(crate::flode::problems(t))
+        .chain(crate::siem::problems(t))
+        .chain(crate::matvarden::problems(t))
         .chain(crate::snoop::problems(t))
     {
         push(&mut out, severity, Some(node), None, message);
+    }
+    for (node, message) in crate::zerotrust::problems(t) {
+        push(&mut out, Severity::Warning, Some(node), None, message);
     }
     crate::machines::validate(t, &mut out);
     // Resten ser varje bond som en enda kabel.
@@ -1929,7 +1934,8 @@ fn check_container(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
             ),
         );
     }
-    if crate::deps::find_in_path(c.engine.program()).is_none() {
+    // Grafana har en egen text i `matvarden::problems`: utan motor byggs allt annat.
+    if !c.grafana && crate::deps::find_in_path(c.engine.program()).is_none() {
         warning(
             out,
             Some(n.id),
@@ -2076,6 +2082,26 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
         }
         for message in crate::ntp::problems(n) {
             warning(out, Some(n.id), None, message);
+        }
+        for message in crate::rpki::problems(t, n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if n.ns
+            .routing
+            .bgp
+            .as_ref()
+            .is_some_and(|b| b.asn > 0 && b.rpki.on())
+            && !crate::rpki::module_installed()
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Paketet frr-rpki-rtrlib är inte installerat, så {} kontrollerar inte rutterna med RPKI.",
+                    n.name
+                ),
+            );
         }
         if !n.ns.ntp_servers.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Chrony) {
             warning(
