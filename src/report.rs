@@ -19,7 +19,7 @@ use crate::i18n::{english, tr, trf, trl};
 use crate::model::{Link, Node, NodeKind, Service, ServiceKind, Topology, VlanMode};
 use crate::{firewall, pathtrace, validate};
 
-const STYLE: &str = "\
+pub(crate) const STYLE: &str = "\
 body{font-family:sans-serif;color:#1c2430;background:#fff;max-width:960px;margin:24px auto;padding:0 16px;line-height:1.4}
 h1{margin-bottom:4px}h2{border-bottom:2px solid #d8dde5;padding-bottom:3px;margin-top:28px}h3{margin-bottom:4px}
 table{border-collapse:collapse;width:100%;margin:6px 0 12px;font-size:13px}
@@ -189,7 +189,7 @@ fn names(list: &[String]) -> String {
 // ---------------------------------------------------------------- tabeller
 
 /// En tabell; inget skrivs om den saknar rader. Cellerna är ren text och kodas här.
-fn table(o: &mut String, head: &[&str], rows: &[Vec<String>]) {
+pub(crate) fn table(o: &mut String, head: &[&str], rows: &[Vec<String>]) {
     if rows.is_empty() {
         return;
     }

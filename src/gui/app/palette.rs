@@ -132,6 +132,7 @@ impl App {
             Cmd::Sdwan => self.sdwan.open = true,
             Cmd::Uppdrag => self.acad.win.select_lesson(crate::gui::academy_win::FREE),
             Cmd::EgnaUppdrag => self.acad.win.open_own(),
+            Cmd::Klassrum => self.acad.win.open_klassrum(),
             Cmd::Bygglogg => self.open_journal(None),
             Cmd::BehallVidFel => self.prefs.keep_on_error = !self.prefs.keep_on_error,
             Cmd::VisaSkript => self.script = Some(false),

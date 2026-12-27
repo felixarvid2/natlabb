@@ -14,9 +14,10 @@ use super::editor::Editor;
 use super::{AcademyAction, GREEN};
 use crate::academy::Progress;
 use crate::exam::{self, ExamResult, TaskResult};
+use crate::klassrum::{self, Evidence, Submission, TaskAnswer};
 use crate::model::Topology;
 use crate::slump::{self, Generated, Level};
-use crate::uppdrag::{self, Exercise, Graded, Task};
+use crate::uppdrag::{self, Aids, Exercise, Graded, Task};
 
 /// Vilket nät slumpen bygger på.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -47,6 +48,17 @@ struct Run {
     facit: Option<Generated>,
     gave_up: bool,
     confirm_abort: bool,
+    /// Svaren på den aktuella uppgiftens frågor.
+    answers: Vec<String>,
+    /// Det som lämnas in till läraren.
+    handed: Vec<TaskAnswer>,
+    /// Resultat från det byggda nätet och ritningen de gäller.
+    evidence: Option<(Topology, Evidence)>,
+    collecting: bool,
+    attempt: u32,
+    student: String,
+    save_path: String,
+    saved: String,
 }
 
 impl Run {
@@ -77,6 +89,45 @@ impl Run {
             facit,
             gave_up: false,
             confirm_abort: false,
+            answers: Vec::new(),
+            handed: Vec::new(),
+            evidence: None,
+            collecting: false,
+            attempt: 1,
+            student: String::new(),
+            save_path: dirs::home_dir()
+                .unwrap_or_default()
+                .join(format!("inlamning.{}", klassrum::EXTENSION))
+                .display()
+                .to_string(),
+            saved: String::new(),
+        }
+    }
+
+    /// Visas resultatet medan uppgiften pågår?
+    fn blind(&self) -> bool {
+        self.exercise.exam || self.exercise.hide_result || self.exercise.closed
+    }
+
+    /// Kan uppdraget lämnas in till en lärare? Inte slumpade fel.
+    fn can_hand_in(&self) -> bool {
+        self.facit.is_none()
+    }
+
+    fn submission(&self, now: u64) -> Submission {
+        Submission {
+            version: klassrum::VERSION,
+            assignment: klassrum::Assignment {
+                id: self.exercise.id.clone(),
+                sha256: klassrum::assignment_hash(&self.exercise),
+                title: self.exercise.title.clone(),
+            },
+            student: self.student.trim().to_string(),
+            started: self.started.unwrap_or(now),
+            finished: self.finished.unwrap_or(now),
+            attempt: self.attempt,
+            tasks: self.handed.clone(),
+            sha256: String::new(),
         }
     }
 
@@ -94,8 +145,40 @@ impl Run {
 
     /// Lämnar in den aktuella uppgiften som den ser ut i ritningen.
     fn submit(&mut self, topo: &Topology, now: u64) {
-        let Some(task) = self.task() else { return };
-        let ok = self.shown && uppdrag::passed(&uppdrag::grade(task, topo, &self.live));
+        // Kopia: fälten ändras medan uppgiften läses.
+        let Some(task) = self.task().cloned() else { return };
+        let drawing = if self.shown {
+            topo.clone()
+        } else {
+            task.start_topology()
+        };
+        let graded = uppdrag::grade_all(&task, &drawing, &self.live, &self.answers);
+        let ok = self.shown && !self.exercise.closed && uppdrag::passed(&graded);
+        let points = if self.shown && !self.exercise.closed {
+            task.score(&graded, self.hints)
+        } else {
+            0
+        };
+        let max = task.max_points();
+        let mut answers = std::mem::take(&mut self.answers);
+        answers.resize(task.questions.len(), String::new());
+        self.handed.push(TaskAnswer {
+            hints: u32::try_from(self.hints).unwrap_or(0),
+            answers,
+            evidence: self
+                .evidence
+                .take()
+                .filter(|(t, _)| *t == drawing)
+                .map(|(_, e)| e)
+                .unwrap_or_default(),
+            results: if self.exercise.closed {
+                Vec::new()
+            } else {
+                graded.iter().map(|g| g.ok).collect()
+            },
+            drawing,
+        });
+        self.collecting = false;
         self.results.push(TaskResult {
             kind: task.title.clone(),
             template: self.exercise.title.clone(),
@@ -104,8 +187,8 @@ impl Run {
             } else {
                 exam::Outcome::Skipped
             },
-            points: if ok { task.points } else { 0 },
-            max: task.points,
+            points,
+            max,
             secs: 0,
         });
         self.index += 1;
@@ -171,6 +254,41 @@ impl OwnUi {
         std::mem::take(&mut self.exam_loaded)
     }
 
+    /// Hjälpmedlen för det uppdrag som pågår.
+    pub(super) fn aids(&self) -> Option<Aids> {
+        match &self.state {
+            State::Running(r) if r.started.is_some() && r.finished.is_none() => Some(r.exercise.allowed()),
+            _ => None,
+        }
+    }
+
+    /// Svaret på `AcademyAction::Collect` (`None` = nätet är inte byggt).
+    pub(super) fn collected(&mut self, drawing: Topology, evidence: Option<Evidence>, stale: bool) {
+        let State::Running(r) = &mut self.state else {
+            return;
+        };
+        r.collecting = false;
+        match evidence {
+            None => r.note = tr("Nätet är inte byggt: inga resultat att ta med.").into(),
+            Some(_) if stale => {
+                r.note = tr("Det byggda nätet stämmer inte med ritningen. Bygg om och pröva igen.").into();
+            }
+            Some(e) => {
+                r.note = trf(format!(
+                    "{} resultat från det byggda nätet tas med i inlämningen.",
+                    e.len()
+                ));
+                if !r.blind()
+                    && let Some(t) = r.exercise.tasks.get(r.index)
+                {
+                    r.live = klassrum::live_results(t, &drawing, &e).0;
+                    r.graded = uppdrag::grade_all(t, &drawing, &r.live, &r.answers);
+                }
+                r.evidence = Some((drawing, e));
+            }
+        }
+    }
+
     /// Uppgiften som ligger i ritningen, för handledaren.
     pub(super) fn task(&self) -> Option<&Task> {
         match &self.state {
@@ -203,6 +321,14 @@ impl OwnUi {
         }
         if !r.shown && r.expected == *topo {
             r.shown = true;
+            if r.started.is_none() && r.can_hand_in() {
+                let used = progress
+                    .klass_attempts
+                    .entry(klassrum::assignment_hash(&r.exercise))
+                    .or_default();
+                *used += 1;
+                r.attempt = *used;
+            }
             r.started.get_or_insert(now);
             self.exam_loaded = r.exercise.exam;
         }
@@ -211,13 +337,13 @@ impl OwnUi {
             r.note.clear();
             r.graded = r
                 .task()
-                .map_or_else(Vec::new, |t| uppdrag::grade(t, topo, &r.live));
+                .map_or_else(Vec::new, |t| uppdrag::grade_all(t, topo, &r.live, &r.answers));
             r.graded_for = Some(topo.clone());
         }
         if r.started.is_some() && r.remaining(now) == Some(0) {
             r.end(topo, now);
             r.note = tr("Tiden är ute.").into();
-            if r.exercise.exam {
+            if r.exercise.exam && !r.exercise.closed {
                 exam::record(&mut progress.exams, r.result(now));
             }
         } else if r.started.is_some() && r.exercise.minutes.is_some() {
@@ -242,7 +368,7 @@ impl OwnUi {
                 };
                 r.live = x;
                 if let (Some(t), Some(topo)) = (r.exercise.tasks.get(r.index), &r.graded_for) {
-                    r.graded = uppdrag::grade(t, topo, &r.live);
+                    r.graded = uppdrag::grade_all(t, topo, &r.live, &r.answers);
                 }
             }
         }
@@ -300,7 +426,7 @@ impl OwnUi {
     ) -> Option<AcademyAction> {
         let action = match &self.state {
             State::Menu => self.menu(ui, topo, editor),
-            State::Preview(_) => self.preview(ui, topo),
+            State::Preview(_) => self.preview(ui, topo, progress),
             State::Running(_) => self.running(ui, topo, progress, now),
         };
         if let Some(e) = &self.error {
@@ -373,7 +499,7 @@ impl OwnUi {
         None
     }
 
-    fn preview(&mut self, ui: &mut egui::Ui, topo: &Topology) -> Option<AcademyAction> {
+    fn preview(&mut self, ui: &mut egui::Ui, topo: &Topology, progress: &Progress) -> Option<AcademyAction> {
         let State::Preview(e) = &self.state else {
             return None;
         };
@@ -393,9 +519,34 @@ impl OwnUi {
             facts.push(trf(format!("{m} minuter")));
         }
         if e.exam {
-            facts.push(tr("prov: inga ledtrådar, ingen AI och ingen felsökningshjälp").into());
+            facts.push(tr("prov: inga ledtrådar och ingen AI").into());
+        }
+        let aids = e.allowed();
+        for (on, what) in [
+            (aids.troubleshoot, tr("felsökning")),
+            (aids.packetflow, tr("paketvägen")),
+            (aids.ai, tr("AI-assistenten")),
+        ] {
+            if on && e.exam {
+                facts.push(trf(format!("tillåtet: {what}")));
+            } else if !on && !e.exam {
+                facts.push(trf(format!("inte tillåtet: {what}")));
+            }
+        }
+        let used = progress
+            .klass_attempts
+            .get(&klassrum::assignment_hash(e))
+            .copied()
+            .unwrap_or(0);
+        if let Some(a) = e.attempts {
+            facts.push(trf(format!("försök {} av {a}", used + 1)));
         }
         ui.label(facts.join(", "));
+        if e.closed {
+            ui.label(tr(
+                "Provet rättas av läraren. Spara inlämningen och lämna filen till läraren när du är klar.",
+            ));
+        }
         ui.add_space(6.0);
         ui.label(RichText::new(tr("Det här körs om du bygger nätet")).strong());
         for c in uppdrag::contents(e) {
@@ -404,9 +555,15 @@ impl OwnUi {
         ui.label(tr(
             "Filen kommer från någon annan. Bygg bara nätet om du litar på det.",
         ));
+        let left = e.attempts.is_none_or(|a| used < a);
+        if !left {
+            ui.label(
+                RichText::new(tr("Alla försök är använda på den här datorn.")).color(Color32::LIGHT_RED),
+            );
+        }
         let (mut start, mut back) = (false, false);
         ui.horizontal(|ui| {
-            start = ui.button(tr("Börja")).clicked();
+            start = ui.add_enabled(left, egui::Button::new(tr("Börja"))).clicked();
             back = ui.button(tr("Tillbaka")).clicked();
         });
         if back {
@@ -438,24 +595,44 @@ impl OwnUi {
         if r.finished.is_some() {
             let res = r.result(now);
             ui.label(trl(&r.note));
-            ui.label(
-                RichText::new(trf(format!(
-                    "Klart: {} av {} poäng, {} av {} uppgifter lösta.",
-                    res.score(),
-                    res.max(),
-                    res.solved(),
-                    res.tasks.len()
-                )))
-                .strong(),
-            );
-            for t in &res.tasks {
-                ui.label(trf(format!(
-                    "{}: {}, {} av {} p",
-                    t.kind,
-                    t.outcome.label(),
-                    t.points,
-                    t.max
-                )));
+            if r.exercise.closed {
+                ui.label(RichText::new(tr("Klart. Läraren rättar provet.")).strong());
+            } else {
+                ui.label(
+                    RichText::new(trf(format!(
+                        "Klart: {} av {} poäng, {} av {} uppgifter lösta.",
+                        res.score(),
+                        res.max(),
+                        res.solved(),
+                        res.tasks.len()
+                    )))
+                    .strong(),
+                );
+                for t in &res.tasks {
+                    ui.label(trf(format!(
+                        "{}: {}, {} av {} p",
+                        t.kind,
+                        t.outcome.label(),
+                        t.points,
+                        t.max
+                    )));
+                }
+            }
+            if r.exercise.hide_result && !r.exercise.closed {
+                for (task, answer) in r.exercise.tasks.iter().zip(&r.handed) {
+                    let texts = task.goals.iter().map(uppdrag::Check::text);
+                    let texts = texts.chain(task.questions.iter().map(|q| q.text.clone()));
+                    for (text, ok) in texts.zip(&answer.results) {
+                        if *ok {
+                            ui.label(RichText::new(trf(format!("Klart: {text}"))).color(GREEN));
+                        } else {
+                            ui.label(trf(format!("Kvar: {text}")));
+                        }
+                    }
+                }
+            }
+            if r.can_hand_in() {
+                hand_in(ui, r, now);
             }
             ui.horizontal(|ui| {
                 if ui.button(tr("Återställ din ritning")).clicked() {
@@ -487,6 +664,7 @@ impl OwnUi {
             }
             let many = r.exercise.tasks.len() > 1;
             let exam_mode = r.exercise.exam;
+            let blind = r.blind();
             if let Some(task) = r.exercise.tasks.get(r.index).filter(|_| r.shown) {
                 if !r.exercise.description.is_empty() && r.index == 0 {
                     ui.label(trl(&r.exercise.description));
@@ -504,10 +682,10 @@ impl OwnUi {
                 };
                 ui.label(RichText::new(head).strong().size(15.0));
                 ui.label(trl(&task.instructions));
-                ui.label(RichText::new(trf(format!("Mål ({} p)", task.points))).strong());
-                let solved = !exam_mode && uppdrag::passed(&r.graded);
+                ui.label(RichText::new(trf(format!("Mål ({} p)", task.max_points()))).strong());
+                let solved = !blind && uppdrag::passed(&r.graded);
                 for (i, g) in task.goals.iter().enumerate() {
-                    match r.graded.get(i).filter(|_| !exam_mode) {
+                    match r.graded.get(i).filter(|_| !blind) {
                         Some(x) if x.ok => {
                             ui.label(RichText::new(trf(format!("Klart: {}", x.text))).color(GREEN))
                         }
@@ -516,6 +694,10 @@ impl OwnUi {
                             .on_hover_text(trl(&x.why)),
                         None => ui.label(trl(&g.text())),
                     };
+                }
+                let changed = questions(ui, task, &mut r.answers);
+                if changed {
+                    r.graded_for = None;
                 }
                 if solved {
                     ui.label(RichText::new(tr("Löst!")).color(GREEN).strong());
@@ -529,16 +711,35 @@ impl OwnUi {
                     }
                 }
                 let mut submit = false;
-                ui.horizontal(|ui| {
-                    if !exam_mode {
-                        if r.hints < task.hints.len() && ui.button(tr("Ledtråd")).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if !exam_mode && r.hints < task.hints.len() {
+                        let cost = task.hint_costs.get(r.hints).copied().unwrap_or(0);
+                        let label = if cost > 0 {
+                            trf(format!("Ledtråd (kostar {cost} p)"))
+                        } else {
+                            tr("Ledtråd").to_string()
+                        };
+                        if ui.button(label).clicked() {
                             r.hints += 1;
                         }
-                        if ui.button(tr("Pröva i det byggda nätet")).clicked() {
-                            action = Some(AcademyAction::Probe(task.clone()));
-                        }
                     }
-                    if many || exam_mode {
+                    if !blind && ui.button(tr("Pröva i det byggda nätet")).clicked() {
+                        action = Some(AcademyAction::Probe(Box::new(task.clone())));
+                    }
+                    if r.facit.is_none()
+                        && ui
+                            .add_enabled(!r.collecting, egui::Button::new(tr("Ta med det byggda nätet")))
+                            .on_hover_text(tr(
+                                "Prövar det byggda nätet och lägger resultaten i inlämningen. \
+                                 De kommer från din dator.",
+                            ))
+                            .clicked()
+                    {
+                        r.collecting = true;
+                        r.note = tr("Prövar det byggda nätet…").into();
+                        action = Some(AcademyAction::Collect(topo.clone()));
+                    }
+                    if many || r.facit.is_none() {
                         submit = ui.button(tr("Lämna in uppgiften")).clicked();
                     }
                 });
@@ -560,7 +761,7 @@ impl OwnUi {
                 if submit {
                     r.submit(topo, now);
                     if r.finished.is_some() {
-                        if exam_mode {
+                        if exam_mode && !r.exercise.closed {
                             exam::record(&mut progress.exams, r.result(now));
                         }
                     } else {
@@ -575,7 +776,7 @@ impl OwnUi {
                     if ui.button(tr("Ja, avsluta")).clicked() {
                         r.end(topo, now);
                         r.confirm_abort = false;
-                        if exam_mode {
+                        if exam_mode && !r.exercise.closed {
                             exam::record(&mut progress.exams, r.result(now));
                         }
                     }
@@ -594,6 +795,59 @@ impl OwnUi {
     }
 }
 
+/// Frågorna att svara på. Sant om något svar ändrades.
+fn questions(ui: &mut egui::Ui, task: &Task, answers: &mut Vec<String>) -> bool {
+    answers.resize(task.questions.len(), String::new());
+    let mut changed = false;
+    for (i, q) in task.questions.iter().enumerate() {
+        ui.label(trf(format!("Fråga {} ({} p): {}", i + 1, q.points, q.text)));
+        if q.options.is_empty() {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut answers[i])
+                        .desired_width(220.0)
+                        .char_limit(uppdrag::MAX_ANSWER)
+                        .hint_text(tr("Ditt svar")),
+                )
+                .changed();
+        } else {
+            for o in &q.options {
+                changed |= ui
+                    .radio_value(&mut answers[i], o.clone(), trl(o).into_owned())
+                    .changed();
+            }
+        }
+    }
+    changed
+}
+
+/// Spara inlämningen till läraren.
+fn hand_in(ui: &mut egui::Ui, r: &mut Run, now: u64) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(tr("Inlämning till läraren")).strong());
+    ui.horizontal(|ui| {
+        ui.label(tr("Ditt namn (får utelämnas)"));
+        ui.add(
+            egui::TextEdit::singleline(&mut r.student)
+                .desired_width(200.0)
+                .char_limit(klassrum::MAX_NAME),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut r.save_path).desired_width(300.0));
+        if ui.button(tr("Spara inlämningen")).clicked() {
+            let path = PathBuf::from(r.save_path.trim());
+            r.saved = match r.submission(now).save(&path) {
+                Ok(()) => trf(format!("Sparat: {}", path.display())),
+                Err(e) => trf(format!("Kunde inte spara: {e:#}")),
+            };
+        }
+    });
+    if !r.saved.is_empty() {
+        ui.label(trl(&r.saved));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +861,36 @@ mod tests {
             o.ui(ui, t, p, &mut editor, now);
         });
         ctx.end_pass().textures_delta.clear();
+    }
+
+    #[test]
+    fn provfilen_lamnas_in_och_rattas_av_lararen() {
+        let teacher = crate::klassrum::exempel::all().remove(1).1;
+        let student = teacher.student_version();
+        let mut o = OwnUi::default();
+        let mut p = Progress::default();
+        let run = Run::new(student.clone(), None, Topology::default());
+        let start = run.expected.clone();
+        o.state = State::Running(Box::new(run));
+        frame(&mut o, &start, &mut p, 100);
+        assert!(o.exam_active());
+        assert!(!o.aids().unwrap().ai);
+        let facit = teacher.tasks[0].facit.clone().unwrap();
+        frame(&mut o, &facit, &mut p, 110);
+        let State::Running(r) = &mut o.state else {
+            panic!("pågår");
+        };
+        r.answers = vec!["En router".into()];
+        r.submit(&facit, 130);
+        assert!(r.finished.is_some() && p.exams.is_empty());
+        r.student = "Kim".into();
+        let s = r.submission(130);
+        assert_eq!(s.assignment.sha256, klassrum::assignment_hash(&teacher));
+        assert_eq!((s.attempt, s.tasks[0].results.len()), (1, 0));
+        let grade = klassrum::grade(&teacher, &s);
+        assert_eq!(grade[0].score, grade[0].max);
+        frame(&mut o, &facit, &mut p, 140);
+        assert_eq!(p.klass_attempts.values().copied().collect::<Vec<_>>(), [1]);
     }
 
     fn exam_file() -> Exercise {

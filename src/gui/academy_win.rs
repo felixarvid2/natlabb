@@ -51,7 +51,11 @@ pub enum AcademyAction {
     /// Lägg tillbaka ritningen som fanns före provet (efter den vanliga frågan).
     RestoreDrawing(Topology),
     /// Pröva uppgiftens mål i det byggda nätet och svara med `set_probe_results`.
-    Probe(crate::uppdrag::Task),
+    Probe(Box<crate::uppdrag::Task>),
+    /// Pröva ett allmänt urval i det byggda nätet för inlämningen och svara med `set_evidence`.
+    Collect(Topology),
+    /// Visa ett nät (en elevs ritning eller facit) efter den vanliga frågan.
+    ShowDrawing(Topology),
 }
 
 /// Id för ett uppdrag som användaren skapat själv (inte en lektion).
@@ -59,9 +63,11 @@ pub const FREE: &str = "~free";
 
 mod editor;
 mod exam_ui;
+mod klassrum_ui;
 mod own_ui;
 use editor::Editor;
 use exam_ui::ExamUi;
+use klassrum_ui::Klassrum;
 use own_ui::OwnUi;
 
 /// Sidan för egna uppdrag, prov och slumpade fel (inte en lektion).
@@ -83,6 +89,29 @@ impl AcademyWindow {
     /// nätet är inte det i ritningen.
     pub fn set_probe_results(&mut self, results: Option<BTreeMap<usize, bool>>, stale: bool) {
         self.own.probed(results, stale);
+    }
+
+    /// Hjälpmedlen som gäller just nu: allt, om inget uppdrag eller prov säger annat.
+    pub fn aids(&self) -> crate::uppdrag::Aids {
+        if self.exam.active() {
+            return Default::default();
+        }
+        self.own.aids().unwrap_or(crate::uppdrag::Aids::ALL)
+    }
+
+    /// Svaret på `AcademyAction::Collect`.
+    pub fn set_evidence(
+        &mut self,
+        drawing: Topology,
+        evidence: Option<crate::klassrum::Evidence>,
+        stale: bool,
+    ) {
+        self.own.collected(drawing, evidence, stale);
+    }
+
+    /// Öppnar fönstret för läraren.
+    pub fn open_klassrum(&mut self) {
+        self.klassrum.open = true;
     }
 
     /// Öppnar fönstret på egna uppdrag och slumpade fel.
@@ -123,6 +152,7 @@ pub struct AcademyWindow {
     exam: ExamUi,
     own: OwnUi,
     editor: Editor,
+    klassrum: Klassrum,
 }
 
 impl Default for AcademyWindow {
@@ -172,6 +202,7 @@ impl AcademyWindow {
             exam: ExamUi::default(),
             own: OwnUi::default(),
             editor: Editor::default(),
+            klassrum: Klassrum::default(),
         }
     }
 
@@ -303,6 +334,12 @@ impl AcademyWindow {
         // Redigeraren visar ledtrådar och mål: den finns inte under ett prov.
         if !self.exam_active()
             && let Some(a) = self.editor.ui(ctx, topo)
+        {
+            return Some(a);
+        }
+        // Lärarens fönster har facit: inte heller det under ett prov.
+        if !self.exam_active()
+            && let Some(a) = self.klassrum.ui(ctx, &mut self.editor)
         {
             return Some(a);
         }

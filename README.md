@@ -1543,6 +1543,32 @@ Ett exempel finns i `docs/exempel/tva-datorer.natuppdrag`.
 natlabb ovning --svarighet latt|medel|svar [--fro N] [--mall ID] --ut FIL.natuppdrag
 ```
 
+### Klassrumsläge (för lärare)
+
+**Hjälp → Klassrum (lärare)…** (eller kommandopaletten, Ctrl+K) är lärarens sida. Allt sker med filer: inget skickas över nätet, och elevernas namn och svar finns bara i de filer du väljer.
+
+**1. Gör uppdraget** i uppdragsredigeraren. **Börja från exempel** ger två färdiga uppdrag (en övning om adresser och gateway, och ett prov om VLAN) att utgå från.
+
+1. Rita startnätet och tryck **Använd ritningen som startnät**. Rita sedan det rätta nätet och tryck **Använd ritningen som facit**.
+2. **Skapa mål ur facit** föreslår mål ur skillnaden mellan startnätet och facit (adresser, VLAN, rutter, vad som når och inte når, väg, routinggrannar, DHCP-lån, namn, HTTPS); kryssa för dem du vill ha. Egna mål går att lägga till: når/når inte, namn, adress, VLAN och trunk, rutt, tjänst, antal enheter, inga fel, går genom en enhet, OSPF- eller BGP-granne, DHCP-lån i ett intervall och HTTPS med giltigt certifikat.
+3. Poäng kan ges för hela uppgiften (allt eller inget) eller per mål. Ledtrådar kan kosta poäng. **Frågor** kan vara flervalsfrågor, fri text eller tal (flera godtagbara svar skiljs med `|`).
+4. Välj **Övning** eller **Prov**, tidsgräns, antal försök, om resultatet visas direkt eller först efter inlämningen, och vilka hjälpmedel som är tillåtna (felsökningen, paketvägen, AI-assistenten). I ett prov är AI:n alltid avstängd och det finns inga ledtrådar.
+5. Spara **lärarfilen** (med mål, svar och facit) och **elevfilen**. Dela bara ut elevfilen.
+
+**Övning och prov.** I en övning rättas målen på elevens dator och eleven får besked direkt, så elevfilen innehåller målen och svaren: den som vill kan läsa dem. I ett prov innehåller elevfilen bara uppgiften, startnätet och frågorna utan svar, och du rättar. Antalet försök räknas på elevens dator och går att kringgå, liksom tidsgränsen.
+
+**Eleven** öppnar elevfilen under **Egna uppdrag och slumpade fel…**, löser uppgiften och trycker **Lämna in uppgiften**. Har nätet byggts trycker eleven först **Ta med det byggda nätet**, som kör ett allmänt urval av läsande prov (ping, portar, traceroute, routinggrannar, DHCP-adresser, namn och HTTPS) och lägger resultaten i inlämningen. Sedan skriver eleven sitt namn (får utelämnas) och sparar en `.natsvar`-fil.
+
+**2. Rätta.** Samla filerna i en mapp, ange lärarfilen och mappen och tryck **Läs in**. Varje inlämning rättas om på ritningen (och med resultaten från det byggda nätet). Tabellen visar poäng, tid, försök och varningar, de vanligaste felen listas, och per elev visas varje mål, elevens ritning, facit och en jämförelse mellan dem. Du kan justera poängen och skriva en kommentar (sparas i `klassrum-bedomning.json` i mappen). Exportera som CSV (öppnas i kalkylprogram) eller HTML (skriv ut till PDF).
+
+**Vad det inte skyddar mot.** Filerna är inte signerade. En summa i inlämningen visar om den ändrats av misstag, och överblicken varnar, men den som vet hur kan räkna om den. Ritningen rättas alltid om hos dig, men resultaten från det byggda nätet kommer från elevens dator och kan vara påhittade. Mål om byggda nät som inte finns i inlämningen rättas bara mot ritningen, och det står i varningarna. Ritningen i en inlämning följer med som den är, även lösenord eleven skrivit in. Inlämningar behandlas som opålitliga filer: storlek och antal är begränsade, de får inte peka på datorns egna gränssnitt eller liknande, och inget i dem körs.
+
+```
+natlabb klassrum elevfil LARARFIL ELEVFIL
+natlabb uppdrag lamna-in ELEVFIL labb.json --ut kim.natsvar [--namn Kim] [--svar TEXT]... [--live]
+natlabb klassrum ratta LARARFIL MAPP [--json|--csv] [--html rapport.html]
+```
+
 ## Labbrapport
 
 **Arkiv → Exportera rapport…** eller `natlabb report lab.json --ut rapport.html` skriver en fristående HTML-fil om nätet: ritningen, enheterna, adressplanen, VLAN, rutter, NAT och tunnlar, DHCP, brandväggsregler, tjänster och resultatet av kontrollen och felsökningen (på ritningen, inte på ett byggt nät). Öppna filen i webbläsaren och skriv ut till PDF. Den har inga skript och hämtar inget utifrån.

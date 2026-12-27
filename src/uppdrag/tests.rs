@@ -193,3 +193,58 @@ fn sparade_filer_har_inga_datamappar() {
     });
     assert!(!e.to_json().unwrap().contains("abc123"));
 }
+
+#[test]
+fn klassrumsfalten_begransas() {
+    let q = |answer: &str, options: &[&str]| Question {
+        text: "Vad?".into(),
+        options: options.iter().map(|o| o.to_string()).collect(),
+        answer: Some(answer.into()),
+        points: 1,
+    };
+    rejected("poängen per mål", |e| e.tasks[0].goal_points = vec![1]);
+    rejected("kostnader", |e| e.tasks[0].hint_costs = vec![1]);
+    rejected("frågor", |e| e.tasks[0].questions = vec![q("a", &[]); 21]);
+    rejected("alternativ", |e| e.tasks[0].questions = vec![q("a", &["a"; 9])]);
+    rejected("bland alternativen", |e| {
+        e.tasks[0].questions = vec![q("c", &["a", "b"])];
+    });
+    rejected("rätt svar", |e| e.tasks[0].questions = vec![q(" ", &[])]);
+    rejected("försök", |e| e.attempts = Some(0));
+    rejected("id", |e| e.id = "../x".into());
+    rejected("prov kan", |e| e.closed = true);
+    rejected("DHCP", |e| {
+        e.tasks[0].goals = vec![Check::Lan {
+            enhet: "pc1".into(),
+            granssnitt: "eth0".into(),
+            forsta: "10.0.0.9".into(),
+            sista: "10.0.0.1".into(),
+        }];
+    });
+    rejected("Ogiltigt namn", |e| {
+        e.tasks[0].goals = vec![Check::Https {
+            fran: "pc1".into(),
+            namn: "-k".into(),
+        }];
+    });
+    rejected("datorn själv", |e| {
+        let mut f = e.tasks[0].start.clone();
+        f.nodes[0].ns.in_root = true;
+        e.tasks[0].facit = Some(f);
+    });
+    // Gamla filer läses och får samma hjälpmedel och poäng som förut.
+    let old = example();
+    assert_eq!(old.allowed(), Aids::ALL);
+    assert_eq!(old.max_points(), old.tasks.iter().map(|t| t.points).sum::<u32>());
+    let text = old.to_json().unwrap();
+    for new in [
+        "goal_points",
+        "hide_result",
+        "aids",
+        "closed",
+        "questions",
+        "facit",
+    ] {
+        assert!(!text.contains(new), "{new}");
+    }
+}

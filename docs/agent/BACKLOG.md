@@ -1385,12 +1385,19 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) IP-telefoni.
   En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
   och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.
-- [ ] (claimed: claude) Klassrumsläge.
+- [x] Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
+  Klart: redigeraren har facit, mål ur facit, poäng per mål, ledtrådar som kostar, frågor, hjälpmedel, försök, Övning och Prov;
+  nya mål för väg, OSPF/BGP-granne, DHCP-lån och HTTPS; inlämning `.natsvar` med summor; Hjälp, Klassrum rättar en mapp med översikt,
+  vanliga fel, jämförelse, bedömning, CSV och HTML; `natlabb klassrum ratta|elevfil`, `uppdrag lamna-in`; två exempel.
+  Gränser: inget signeras (byggda nätets resultat kommer från elevens dator), ingen PDF (skriv ut HTML:en), inget MCP-verktyg för att
+  göra uppdrag, DHCP-klienters adress saknas i ritningen så regler med avsändare prövas bara i det byggda nätet.
+  Riktiga testet: `tests/real_klassrum.rs`, godkänt på kärna 6.8 och 7.0 (FRR 8.4.4). OSPF-grannen prövas där,
+  BGP-grannen och klassrumsfönstret på en riktig skärm är inte prövade.
 - [x] SD-WAN.
   Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
-  Klart: SD-WAN mellan 2-8 routrar (nav eller fullt nät) med WireGuard per underlag, agenten `natlabb sdwan-agent` (förlust, fördröjning, jitter, MOS), klasser med krav, hysteres och lastdelning, inspektör, fönstret SD-WAN, `show sdwan`, `natlabb sdwan`, MCP (`natlabb_sdwan`, `set_sdwan`), ögonblicksbild, rapport, vägspårning och mall. Gränser: bara IPv4; bara näten bakom kontoren går i tunnlarna (ingen valbar lokal utgång per klass); inte i delade labb eller med VRF, EVPN eller MPLS; vägen ritas inte särskilt på ritytan; spårningen känner inte DSCP. `tests/real_sdwan.rs` har körts och gått igenom på 6.8 och 7.0, men inte på 7.3. Gränssnittet är inte kontrollerat visuellt.
+  Klart: SD-WAN mellan 2-8 routrar (nav eller fullt nät) med WireGuard per underlag, agenten `natlabb sdwan-agent` (förlust, fördröjning, jitter, MOS), klasser med krav, hysteres och lastdelning, inspektör, fönstret SD-WAN, `show sdwan`, `natlabb sdwan`, MCP (`natlabb_sdwan`, `set_sdwan`), ögonblicksbild, rapport, vägspårning och mall. Gränser: bara IPv4; bara näten bakom kontoren går i tunnlarna (ingen valbar lokal utgång per klass); inte i delade labb eller med VRF, EVPN eller MPLS; vägen ritas inte särskilt på ritytan; spårningen känner inte DSCP. `tests/real_sdwan.rs` har körts och gått igenom på 6.8 och 7.0, men inte på 7.3.
 - [ ] (claimed: claude) RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.

@@ -561,7 +561,9 @@ fn firewall_on_path(
     let first = hops.first()?;
     let src = iface_addr(t, first.node, &first.out_iface)
         .map(|a| a.0)
-        .or_else(|| all_addrs(t).into_iter().find(|a| a.0 == first.node).map(|a| a.2))?;
+        .or_else(|| all_addrs(t).into_iter().find(|a| a.0 == first.node).map(|a| a.2))
+        // En DHCP-klient har ingen adress i ritningen: regler utan avsändare gäller ändå.
+        .unwrap_or(Ipv4Addr::UNSPECIFIED);
     for (i, h) in hops.iter().enumerate().skip(1) {
         let last = i + 1 == hops.len();
         let to_here = last && to_node == Some(h.node);
@@ -694,7 +696,8 @@ fn listens(n: &crate::model::Node, udp: bool, port: u16) -> bool {
         proto_ok
             && (own == port
                 || (s.kind == K::Mail && port == 143)
-                || (s.kind == K::FlowCollector && port == crate::flode::SFLOW_PORT))
+                || (s.kind == K::FlowCollector && port == crate::flode::SFLOW_PORT)
+                || (crate::webcert::enabled(s) && port == crate::webcert::HTTPS_PORT))
     })
 }
 
