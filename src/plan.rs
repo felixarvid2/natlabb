@@ -3871,6 +3871,13 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
         }
     }
+    // Telefonerna före växeln: de avanmäler sig när de stoppas, och utan svar
+    // från växeln dröjer det en halv minut innan de avslutas.
+    for n in t.nodes.iter().filter(|n| n.ns.phone.is_some() && t.is_here(n.id)) {
+        if dirty(n.id) || sel.svc.contains(&n.id) {
+            c.push(ign(cmd_v(voip::phone::stop_argv(&n.name))));
+        }
+    }
     let mut any = false;
     let mut all = true;
     for n in t.nodes.iter().filter(|n| has_services(n) && t.is_here(n.id)) {
@@ -3892,9 +3899,6 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             } else {
                 c.push(ign(cmd_v(stop)));
             }
-        }
-        if n.ns.phone.is_some() {
-            c.push(ign(cmd_v(voip::phone::stop_argv(&n.name))));
         }
         if ntp::has_client(n) {
             c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
