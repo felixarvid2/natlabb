@@ -2394,11 +2394,27 @@ En **Kubernetes-nod** (paletten) är en container som kör k3s: en nod per enhet
 
 - **Appar.** Namn, avbild, repliker, port och eventuellt NodePort. Nätlabb skriver manifestet själv; egen YAML går inte. Att lägga till, skala eller ta bort en app startar inte om klustret.
 - **Avbilder.** Saknade avbilder hämtas på datorn när nätet byggs (med ditt godkännande), sparas i `/var/lib/natlabb/k8s/avbilder` och läggs in i noderna. Själva labbet behöver inget internet. Poddar kan därför bara använda avbilder som står bland apparna.
-- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`.
+- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`. `natlabb_kubernetes` i AI-kopplingen läser samma sak och kan prova en app mot en annan.
 - **Fel.** Dra ur en nods kabel (eller kör ett feltest på den): efter någon minut är noden `NotReady`, och poddarna flyttas efter 300 sekunder (**Flytta poddar efter** ändrar det).
 - **Behov.** Räkna med 1 GB minne för servern och 0,5 GB per agent (uppmätt i tomgång: ungefär 450 MB för servern och 130 till 190 MB per agent), och 250 till 300 MB disk per nod. Kärnan behöver `overlay`, `br_netfilter`, `vxlan`, `nf_conntrack` och iptables eller nftables.
 
-**Det här går inte:** bara en server per kluster (ingen etcd-replikering), bara versionen i listan, inga egna manifest, ingen Ingress, LoadBalancer eller lagring (traefik, servicelb, local-storage och metrics-server är avstängda), noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
+### Flera servrar
+
+Ett kluster har en, tre eller fem servrar. Med flera startar den första i ritningen k3s inbyggda etcd (`--cluster-init`) och de andra ansluter till den. Mer än hälften av servrarna måste svara (**kvorum**), annars går klustret inte att ändra: tre servrar tål att en stannar, fem att två stannar. Två eller fyra servrar går att bygga men ger en varning, eftersom de inte tål fler fel än en och tre. Agenterna ansluter till den första servern och får sedan alla servrars adresser. Fönstret Kubernetes och panelen visar hur många servrar som är redo. Mallen **Kubernetes med tre servrar** har tre servrar och en agent och behöver ungefär 4 GB minne.
+
+Att lägga till eller ta bort en agent, eller gå från tre till fem servrar, lämnar klustret igång. Ändras en server som redan finns (till exempel dess adress), eller går klustret från en till flera servrar, byggs hela klustret om.
+
+### Ingress, regler och lagring
+
+Mallen **Kubernetes: Ingress, regler och lagring** har en server och tre appar.
+
+- **Ingress.** Ge en app ett **värdnamn** (och eventuellt en sökväg). Då startar Nätlabb traefik, samma avbild som k3s har med sig, som en egen DaemonSet på port 80 på varje nod. Den inbyggda traefik startas med Helm och kräver ytterligare två avbilder, därför används inte den. Från en dator utanför: `curl -H 'Host: web.lab' http://10.60.0.11/`. Sökvägen skickas vidare oförändrad till appen. Det finns ingen TLS.
+- **Regler (NetworkPolicy).** Per app: nås av **alla i klustret**, **bara valda appar** eller **ingen app**. Med ett värdnamn släpps Ingressen också in. Reglerna gäller trafik in till appen, inte vart den själv får gå. En begränsad app går inte säkert att nå på NodePort. Fönstret Kubernetes visar vem som får nå vad, och **Prova** gör ett riktigt försök från en podd till en annan (`wget` i avbilden) och säger om det gick och vad ritningen säger. Samma sak med `sudo natlabb k8s-prova FIL k3s gast db`.
+- **Volymer (local-path).** En app kan få en volym med storlek och sökväg i containern. Filerna **finns kvar när appen eller podden startas om**, men **försvinner när nätet rivs** och när klustret byggs om: de ligger i nodens datakatalog. Storleken begränsar inte vad som skrivs, och en ändrad storlek ger en ny, tom volym. Med flera repliker hamnar alla på samma nod.
+
+Den **första** regeln eller volymen i ett byggt kluster slår på k3s policykontroll respektive local-path på servrarna, och då byggs klustret om (data försvinner). Därefter ändras regler, volymer och värdnamn utan omstart.
+
+**Det här går inte:** bara versionen i listan, inga egna manifest, ingen LoadBalancer eller TLS, ingen metrics-server, noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
 
 ## Ett labb över flera datorer
 

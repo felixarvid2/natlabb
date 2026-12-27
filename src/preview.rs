@@ -273,6 +273,24 @@ pub fn preview_with(
             resource: None,
         });
     }
+    if let Some(old) = current {
+        // En server som byggs om får en tom datakatalog, och volymerna ligger där.
+        for name in crate::k8s::cluster_names(old) {
+            let rebuilt = commands
+                .iter()
+                .filter_map(|c| crate::k8s::RunSpec::parse(&c.argv))
+                .any(|s| {
+                    s.cluster == name && crate::k8s::servers(old, &name).any(|n| n.container_name() == s.name)
+                });
+            if rebuilt && crate::k8s::cluster(old, &name).has_volume() {
+                risks.push(Risk {
+                    level: RiskLevel::Warning,
+                    text: format!("Klustret `{name}` byggs om: filerna i apparnas volymer försvinner."),
+                    resource: None,
+                });
+            }
+        }
+    }
     ownership_risks(&commands, &creates, &deletes, &changes, owners, live, &mut risks);
     if deletes.len() >= LARGE_DELETE {
         risks.push(Risk {

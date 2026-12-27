@@ -2388,6 +2388,7 @@ fn k8s_apps(t: &Topology, sel: &Sel) -> Vec<Cmd> {
             server.container_name(),
             k8s::members(t, &name).count(),
             &k8s::manifest(&cluster),
+            cluster.has_extras() || sel.apps_prune.contains(&name),
         )));
     }
     c
@@ -2946,6 +2947,9 @@ struct Sel {
     mlag: bool,
     /// Kubernetes-kluster vars appar ska skrivas om (noderna kör vidare).
     apps: HashSet<String>,
+    /// Kluster som hade Ingress, regler eller volymer före ändringen: det
+    /// som tagits bort ska också bort ur klustret.
+    apps_prune: HashSet<String>,
     /// Switchar vars DHCP snooping byggs om (`None` = alla).
     snoop: Option<HashSet<NodeId>>,
     /// Switchar vars portspegling byggs om (`None` = alla).
@@ -2993,6 +2997,7 @@ impl Sel {
             wifi: true,
             sdwan: true,
             apps: HashSet::new(),
+            apps_prune: HashSet::new(),
         }
     }
     /// Urvalet inskränkt till noderna på datorn delplanen gäller och kablarna
@@ -3042,6 +3047,7 @@ impl Sel {
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
+            apps_prune: self.apps_prune.clone(),
             pppoe: nodes(&self.pppoe),
             acl: nodes(&self.acl),
             snoop: chosen(&self.snoop),
@@ -3743,6 +3749,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             wifi: wifi_changed,
             sdwan: sdwan_changed,
             apps: HashSet::new(),
+            apps_prune: HashSet::new(),
         },
     );
     // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
@@ -3817,6 +3824,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             wifi: wifi_changed,
             sdwan: sdwan_changed,
             apps: apps_changed,
+            apps_prune: k8s_extras(old),
         },
     );
     // RPKI-servrar vars ROA:er ändrats får den nya filen. Startas tjänsten
@@ -3884,6 +3892,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             wifi: wifi_changed,
             sdwan: sdwan_changed,
             apps: k8s::cluster_names(old).into_iter().collect(),
+            apps_prune: k8s_extras(new),
         },
     )
     .steps;
@@ -3931,14 +3940,21 @@ fn k8s_diff(old: &Topology, new: &Topology, dn: &mut HashSet<NodeId>) -> (HashSe
     for name in k8s::cluster_names(&new_t) {
         for n in k8s::members(&new_t, &name) {
             let before = old_t.node(n.id).and_then(|o| k8s::run_spec(&old_t, o, None));
-            if before != k8s::run_spec(&new_t, n, None) {
+            let mut after = k8s::run_spec(&new_t, n, None);
+            // Policykontrollen och lagringen får vara kvar när inget längre
+            // använder dem: klustret byggs bara om när de ska slås på.
+            if let (Some(b), Some(a)) = (&before, &mut after) {
+                a.policy |= b.policy;
+                a.storage |= b.storage;
+            }
+            if before != after {
                 dn.insert(n.id);
             }
         }
         let Some(server) = k8s::server(&new_t, &name) else {
             continue;
         };
-        if dn.contains(&server.id) {
+        if k8s_rebuild(&old_t, &new_t, &name, dn) {
             dn.extend(k8s::members(&new_t, &name).map(|n| n.id));
             continue;
         }
@@ -3960,6 +3976,27 @@ fn k8s_diff(old: &Topology, new: &Topology, dn: &mut HashSet<NodeId>) -> (HashSe
         }
     }
     (apps, forget)
+}
+
+/// Klustren med Ingress, regler eller volymer.
+fn k8s_extras(t: &Topology) -> HashSet<String> {
+    k8s::cluster_names(t)
+        .into_iter()
+        .filter(|n| k8s::cluster(t, n).has_extras())
+        .collect()
+}
+
+/// Måste hela klustret byggas om? Ja när en server som redan finns ändras, och
+/// när en ny server ska starta med andra inställningar än de gamla har (k3s
+/// kräver att alla servrar har samma).
+fn k8s_rebuild(old: &Topology, new: &Topology, name: &str, dn: &HashSet<NodeId>) -> bool {
+    let was_server = |id: NodeId| k8s::servers(old, name).any(|n| n.id == id);
+    let changed = k8s::servers(new, name).any(|n| was_server(n.id) && dn.contains(&n.id));
+    let flags = |t: &Topology| k8s::cluster(t, name);
+    let joined = k8s::servers(new, name).any(|n| !was_server(n.id));
+    let differs = flags(old).has_policy() != flags(new).has_policy()
+        || flags(old).has_volume() != flags(new).has_volume();
+    changed || (joined && (differs || k8s::servers(old, name).next().is_none()))
 }
 
 /// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.

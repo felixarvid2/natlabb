@@ -67,6 +67,18 @@ pub fn all() -> Vec<Template> {
             build: kubernetes,
         },
         Template {
+            id: "kubernetes-appar",
+            title: "Kubernetes: Ingress, regler och lagring",
+            description: "En server med tre appar: en webbapp på ett värdnamn, en databas med volym som bara webbappen får nå, och en app som nekas (Docker eller Podman).",
+            build: kubernetes_appar,
+        },
+        Template {
+            id: "kubernetes-ha",
+            title: "Kubernetes med tre servrar",
+            description: "Tre servrar med etcd och en agent: klustret fungerar även när en server stannar. Behöver ungefär 4 GB minne (Docker eller Podman).",
+            build: kubernetes_ha,
+        },
+        Template {
             id: "webbserver",
             title: "Webbserver på en switch",
             description: "En dator med webbserver och en klient på samma switch, nät 10.30.0.0/24.",
@@ -2569,11 +2581,97 @@ fn kubernetes() -> Topology {
         port: 80,
         expose: crate::k8s::Expose::NodePort,
         node_port: 30080,
+        ..Default::default()
     }];
     t.name = "Kubernetes-kluster med k3s".into();
     t.notes = "k8s1 är server, k8s2 och k8s3 är agenter. Webbappen web kör i två repliker och nås från pc1 med \
                curl http://10.60.0.11:30080/ när klustret är redo. Noderna kör med full tillgång till datorn. \
                Kräver Docker eller Podman; avbilderna hämtas första gången."
+        .into();
+    t
+}
+
+/// Ett kluster på en switch, med en router och en dator utanför. Noderna får
+/// adresserna 10.60.0.11 och uppåt.
+fn k8s_net(nodes: &[crate::k8s::Role]) -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [380.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [380.0, 80.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [620.0, 80.0]);
+    let lr = t.add_link(sw, r1);
+    set(&mut t, lr, sw, "v-r1", None);
+    set(&mut t, lr, r1, "eth0", Some("10.60.0.1/24"));
+    let lp = t.add_link(r1, pc);
+    set(&mut t, lp, r1, "eth1", Some("10.60.1.1/24"));
+    set(&mut t, lp, pc, "eth0", Some("10.60.1.10/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "10.60.1.1".into();
+    let left = 380.0 - 100.0 * (nodes.len() as f32 - 1.0);
+    for (i, role) in nodes.iter().enumerate() {
+        let n = t.add_appliance(Appliance::Kubernetes, [left + 200.0 * i as f32, 380.0]);
+        if let Some(k) = &mut t.node_mut(n).unwrap().container.k8s {
+            k.role = *role;
+        }
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(&format!("10.60.0.{}/24", 11 + i)));
+        t.node_mut(n).unwrap().ns.gateway = "10.60.0.1".into();
+    }
+    t
+}
+
+fn kubernetes_appar() -> Topology {
+    use crate::k8s::{Access, App, Volume};
+    let mut t = k8s_net(&[crate::k8s::Role::Server]);
+    let app = |name: &str| App {
+        name: name.into(),
+        image: "nginx:alpine".into(),
+        replicas: 1,
+        port: 80,
+        ..App::default()
+    };
+    crate::k8s::cluster_mut(&mut t, crate::k8s::DEFAULT_CLUSTER).apps = vec![
+        App {
+            host: "web.lab".into(),
+            ..app("web")
+        },
+        App {
+            access: Access::Apps,
+            allowed_from: vec!["web".into()],
+            volume: Some(Volume {
+                size_mb: 100,
+                path: "/data".into(),
+            }),
+            ..app("db")
+        },
+        app("gast"),
+    ];
+    t.name = "Kubernetes: Ingress, regler och lagring".into();
+    t.notes = "En server, k8s1. web nås från pc1 med curl -H 'Host: web.lab' http://10.60.0.11/ . db får bara nås av \
+               web: prova i fönstret Kubernetes från web till db (går) och från gast till db (nekas). Filer i /data i \
+               db finns kvar när appen startas om, men försvinner när nätet rivs. Noden kör med full tillgång till \
+               datorn. Kräver Docker eller Podman; avbilderna hämtas första gången."
+        .into();
+    t
+}
+
+fn kubernetes_ha() -> Topology {
+    use crate::k8s::Role;
+    let mut t = k8s_net(&[Role::Server, Role::Server, Role::Server, Role::Agent]);
+    crate::k8s::cluster_mut(&mut t, crate::k8s::DEFAULT_CLUSTER).apps = vec![crate::k8s::App {
+        name: "web".into(),
+        image: "nginx:alpine".into(),
+        replicas: 2,
+        port: 80,
+        expose: crate::k8s::Expose::NodePort,
+        node_port: 30080,
+        ..Default::default()
+    }];
+    t.name = "Kubernetes med tre servrar".into();
+    t.notes = "k8s1, k8s2 och k8s3 är servrar med etcd, k8s4 är agent. Fönstret Kubernetes visar hur många servrar som \
+               är redo och om kvorum finns. Stoppa en server: klustret svarar fortfarande. Stoppas två går det inte att \
+               ändra. web nås från pc1 med curl http://10.60.0.14:30080/ . Noderna kör med full tillgång till datorn. \
+               Räkna med ungefär 4 GB minne. Kräver Docker eller Podman."
         .into();
     t
 }
@@ -3868,6 +3966,8 @@ mod tests {
                 "nordvik",
                 "containrar",
                 "kubernetes",
+                "kubernetes-appar",
+                "kubernetes-ha",
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",

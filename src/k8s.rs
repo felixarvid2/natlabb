@@ -12,6 +12,15 @@
 //! argumentform [`RunSpec::argv`] skriver; [`allow`](crate::allow) tolkar
 //! tillbaka argumenten och kräver att de blir byte för byte desamma.
 //!
+//! Ett kluster har en server, eller tre eller fem med k3s inbyggda etcd: den
+//! första startar med `--cluster-init` och de andra ansluter till den.
+//!
+//! En app kan få ett värdnamn (Ingress), en begränsning av vem i klustret som
+//! får nå den (NetworkPolicy) och en volym (local-path). Ingressen är traefik,
+//! samma avbild som k3s har med sig, men startad av Nätlabbs eget manifest:
+//! den inbyggda startas med Helm och behöver två avbilder till, och här räcker
+//! en DaemonSet som lyssnar på port 80 på varje nod.
+//!
 //! Appar skrivs som ett Kubernetes-manifest som Nätlabb själv genererar.
 //! Det läggs i servernodens datakatalog, och en bakgrundsprocess i servern
 //! väntar in noderna och kör `kubectl apply --prune`, så att bygget inte
@@ -22,6 +31,7 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::i18n::{tr, trf};
 use crate::model::{Engine, Node, NodeId, NodeKind, Topology};
 
 /// Roten för nodernas data och de sparade avbilderna.
@@ -33,6 +43,11 @@ pub struct Version {
     pub k3s: &'static str,
     pub pause: &'static str,
     pub coredns: &'static str,
+    /// Ingressen.
+    pub traefik: &'static str,
+    /// Lagringen (local-path) och dess hjälpcontainer.
+    pub local_path: &'static str,
+    pub busybox: &'static str,
 }
 
 /// Versionerna att välja bland. Bara de här avbilderna får köras `--privileged`.
@@ -41,6 +56,9 @@ pub const VERSIONS: &[Version] = &[Version {
     k3s: "docker.io/rancher/k3s:v1.33.6-k3s1",
     pause: "docker.io/rancher/mirrored-pause:3.6",
     coredns: "docker.io/rancher/mirrored-coredns-coredns:1.13.1",
+    traefik: "docker.io/rancher/mirrored-library-traefik:3.5.1",
+    local_path: "docker.io/rancher/local-path-provisioner:v0.0.32",
+    busybox: "docker.io/rancher/mirrored-library-busybox:1.36.1",
 }];
 
 pub const DEFAULT_CLUSTER: &str = "k3s";
@@ -57,6 +75,10 @@ pub const AUTO_NODE_PORT: u16 = 30080;
 pub const NODE_PORTS: std::ops::RangeInclusive<u16> = 30000..=32767;
 pub const MAX_REPLICAS: u32 = 10;
 pub const MAX_APPS: usize = 20;
+/// Största volymen, i MB.
+pub const MAX_VOLUME_MB: u32 = 10240;
+/// Namnet på Nätlabbs ingress (traefik); ingen app får heta så.
+pub const INGRESS_NAME: &str = "natlabb-ingress";
 /// Ungefärligt behov per server respektive agent (minne och disk, MB).
 pub const SERVER_MB: u64 = 1024;
 pub const AGENT_MB: u64 = 512;
@@ -116,6 +138,26 @@ pub enum Expose {
     NodePort,
 }
 
+/// Vem i klustret som får nå en app (NetworkPolicy).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    #[default]
+    All,
+    /// Bara apparna i [`App::allowed_from`].
+    Apps,
+    None,
+}
+
+/// En volym som finns kvar när appen startas om.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    pub size_mb: u32,
+    /// Sökvägen i containern.
+    pub path: String,
+}
+
 /// En app: en Deployment och en Service.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
@@ -131,6 +173,18 @@ pub struct App {
     /// NodePort; 0 = väljs av Nätlabb ([`node_port`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub node_port: u16,
+    /// Värdnamnet i Ingress; tomt = ingen Ingress.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// Sökvägen i Ingress (tom = `/`). Skickas vidare oförändrad till appen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "is_all")]
+    pub access: Access,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_from: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<Volume>,
 }
 
 fn one() -> u32 {
@@ -141,6 +195,9 @@ fn eighty() -> u16 {
 }
 fn is_zero(v: &u16) -> bool {
     *v == 0
+}
+fn is_all(v: &Access) -> bool {
+    *v == Access::All
 }
 fn is_zero32(v: &u32) -> bool {
     *v == 0
@@ -205,6 +262,23 @@ impl Cluster {
     pub fn dns_ip(&self) -> Option<Ipv4Addr> {
         let (ip, _) = parse_cidr(self.service_cidr())?;
         Some(Ipv4Addr::from(u32::from(ip).checked_add(10)?))
+    }
+
+    pub fn has_ingress(&self) -> bool {
+        self.apps.iter().any(|a| !a.host.is_empty())
+    }
+
+    pub fn has_policy(&self) -> bool {
+        self.apps.iter().any(|a| a.access != Access::All)
+    }
+
+    pub fn has_volume(&self) -> bool {
+        self.apps.iter().any(|a| a.volume.is_some())
+    }
+
+    /// Används något som behöver mer än Deployments och Services?
+    pub fn has_extras(&self) -> bool {
+        self.has_ingress() || self.has_policy() || self.has_volume()
     }
 
     pub fn failover(&self) -> u32 {
@@ -370,7 +444,17 @@ pub fn overlays(t: &Topology) -> Vec<(NodeId, NodeId, String)> {
     out
 }
 
-/// Klustrets servernod.
+/// Klustrets servernoder, i ritningens ordning. Den första startar klustret.
+pub fn servers<'a>(t: &'a Topology, cluster: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+    members(t, cluster).filter(|n| of(n).is_some_and(|k| k.role == Role::Server))
+}
+
+/// Så många av `n` servrar måste svara för att klustret ska gå att ändra.
+pub fn quorum(n: usize) -> usize {
+    n / 2 + 1
+}
+
+/// Klustrets (första) servernod.
 pub fn server<'a>(t: &'a Topology, cluster: &str) -> Option<&'a Node> {
     t.nodes
         .iter()
@@ -454,11 +538,10 @@ pub fn start_line(argv: &[String]) -> Option<String> {
 
 // ---------------------------------------------------------------- docker run
 
-/// Skriptet noden startar med, i stället för k3s direkt: det väntar på att
-/// Nätlabb kopplat in kabeln och ordnar cgroups. Det skyddar också datorns
-/// kärninställningar: `/proc/sys/kernel` och `vm` blir skrivskyddade, och de
-/// värden kubelet vill ha läggs som filer ovanpå, så att den inte skriver. `$0` = [`BOOT_NAME`], sedan gränssnitt, namnserver och k3s argument.
-pub const BOOT_SCRIPT: &str = r#"# Inte `set -e`: felen hanteras där de uppstår.
+/// Början av nodens startskript.
+macro_rules! boot_head {
+    () => {
+        r#"# Inte `set -e`: felen hanteras där de uppstår.
 iface=$1; dns=$2; shift 2
 i=0
 until ip -4 addr show dev "$iface" 2>/dev/null | grep -q inet && ip route show default | grep -q .; do
@@ -475,8 +558,18 @@ xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2>/d
 sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null
 fi
 printf 'nameserver %s\n' "$dns" > /var/lib/rancher/k3s/natlabb-resolv.conf
-exec /bin/k3s "$@"
-"#;
+"#
+    };
+}
+
+/// Skriptet noden startar med, i stället för k3s direkt: det väntar på att
+/// Nätlabb kopplat in kabeln och ordnar cgroups. Det skyddar också datorns
+/// kärninställningar: `/proc/sys/kernel` och `vm` blir skrivskyddade, och de
+/// värden kubelet vill ha läggs som filer ovanpå, så att den inte skriver. `$0` = [`BOOT_NAME`], sedan gränssnitt, namnserver och k3s argument.
+pub const BOOT_SCRIPT: &str = concat!(boot_head!(), "exec /bin/k3s \"$@\"\n");
+/// Samma, för en server som ansluter till en annan: k3s avslutas om den första
+/// servern inte är redo, eller om en annan just går med i etcd, och startas då om.
+pub const BOOT_JOIN_SCRIPT: &str = concat!(boot_head!(), "while :; do /bin/k3s \"$@\"; sleep 10; done\n");
 pub const BOOT_NAME: &str = "natlabb-k3s";
 
 /// Allt som avgör hur en nod startas.
@@ -496,6 +589,14 @@ pub struct RunSpec {
     pub snapshotter: &'static str,
     /// `None` = server; annars serverns adress.
     pub join: Option<Ipv4Addr>,
+    /// Första servern av flera: startar etcd (`--cluster-init`).
+    pub init: bool,
+    /// En av de andra servrarna: den första serverns adress.
+    pub peer: Option<Ipv4Addr>,
+    /// Bara för servrar: k3s policykontroll (NetworkPolicy).
+    pub policy: bool,
+    /// Bara för servrar: local-path (volymer).
+    pub storage: bool,
     /// Bara för servern.
     pub pod_cidr: String,
     pub service_cidr: String,
@@ -503,6 +604,7 @@ pub struct RunSpec {
 }
 
 const DISABLED: &str = "--disable=traefik,servicelb,metrics-server,local-storage";
+const DISABLED_STORAGE: &str = "--disable=traefik,servicelb,metrics-server";
 
 impl RunSpec {
     pub fn argv(&self) -> Vec<String> {
@@ -535,7 +637,11 @@ impl RunSpec {
             "/bin/sh",
             self.image,
             "-c",
-            BOOT_SCRIPT,
+            if self.peer.is_some() {
+                BOOT_JOIN_SCRIPT
+            } else {
+                BOOT_SCRIPT
+            },
             BOOT_NAME,
             &self.iface,
             &self.nameserver.to_string(),
@@ -549,10 +655,18 @@ impl RunSpec {
                 k(&format!("--cluster-cidr={}", self.pod_cidr));
                 k(&format!("--service-cidr={}", self.service_cidr));
                 k(&format!("--cluster-dns={}", self.dns));
-                k(DISABLED);
+                k(if self.storage { DISABLED_STORAGE } else { DISABLED });
                 k("--disable-helm-controller");
-                k("--disable-network-policy");
+                if !self.policy {
+                    k("--disable-network-policy");
+                }
                 k("--write-kubeconfig-mode=600");
+                if self.init {
+                    k("--cluster-init");
+                }
+                if let Some(p) = self.peer {
+                    k(&format!("--server=https://{p}:{API_PORT}"));
+                }
             }
             Some(s) => {
                 k("agent");
@@ -583,17 +697,19 @@ impl RunSpec {
         let image = VERSIONS.iter().map(|v| v.k3s).find(|i| Some(*i) == s(24))?;
         let iface = s(28)?.to_string();
         let value = |p: &str| argv.iter().skip(30).find_map(|a| a.strip_prefix(p));
-        let join = match s(30)? {
-            "server" => None,
-            "agent" => Some(
-                value("--server=https://")?
-                    .strip_suffix(&format!(":{API_PORT}"))?
-                    .parse()
-                    .ok()?,
-            ),
+        let has = |f: &str| argv.iter().skip(30).any(|a| a == f);
+        let target = |v: &str| -> Option<Ipv4Addr> { v.strip_suffix(&format!(":{API_PORT}"))?.parse().ok() };
+        let server = match s(30)? {
+            "server" => true,
+            "agent" => false,
             _ => return None,
         };
-        let server = join.is_none();
+        let to = match value("--server=https://") {
+            Some(v) => Some(target(v)?),
+            None => None,
+        };
+        let join = if server { None } else { Some(to?) };
+        let peer = if server { to } else { None };
         let pod_cidr = if server {
             value("--cluster-cidr=")?.to_string()
         } else {
@@ -620,6 +736,10 @@ impl RunSpec {
                 _ => return None,
             },
             join,
+            init: server && has("--cluster-init"),
+            peer,
+            policy: server && !has("--disable-network-policy"),
+            storage: server && has(DISABLED_STORAGE),
             dns: if server {
                 value("--cluster-dns=")?.parse().ok()?
             } else {
@@ -644,6 +764,7 @@ impl RunSpec {
             && valid_name(&spec.node)
             && token_ok(&spec.token)
             && crate::dot1x::iface_ok(&spec.iface)
+            && !(spec.init && spec.peer.is_some())
             && (!server || (cidr_ok(&spec.pod_cidr) && cidr_ok(&spec.service_cidr)));
         (ok && spec.argv() == argv).then_some(spec)
     }
@@ -668,11 +789,19 @@ pub fn run_spec(t: &Topology, n: &Node, mark: Option<&str>) -> Option<RunSpec> {
     let c = cluster(t, k.cluster_name());
     let v = c.version()?;
     let (iface, ip, _) = node_addr(t, n)?;
+    let first = self::server(t, k.cluster_name());
     let join = match k.role {
         Role::Server => None,
-        Role::Agent => Some(node_addr(t, server(t, k.cluster_name())?)?.1),
+        Role::Agent => Some(node_addr(t, first?)?.1),
     };
     let server = join.is_none();
+    let several = servers(t, k.cluster_name()).count() > 1;
+    let init = server && several && first.is_some_and(|f| f.id == n.id);
+    let peer = if server && several && !init {
+        Some(node_addr(t, first?)?.1)
+    } else {
+        None
+    };
     Some(RunSpec {
         engine: n.container.engine,
         name: n.container_name().to_string(),
@@ -687,6 +816,10 @@ pub fn run_spec(t: &Topology, n: &Node, mark: Option<&str>) -> Option<RunSpec> {
         token: c.token(),
         snapshotter: host_snapshotter(),
         join,
+        init,
+        peer,
+        policy: server && c.has_policy(),
+        storage: server && c.has_volume(),
         pod_cidr: if server {
             c.pod_cidr().to_string()
         } else {
@@ -744,6 +877,19 @@ i=0; until $K apply --prune -l natlabb=kluster -f /var/lib/rancher/k3s/natlabb-a
 "#;
 pub const APPLY_NAME: &str = "natlabb-k8s-appar";
 
+/// Som [`APPLY_SCRIPT`], när klustret har (eller har haft) Ingress, regler eller
+/// volymer: `apply --prune` får då också ta bort de slagen. Volymernas
+/// PersistentVolumeClaim tas aldrig bort här, så data försvinner inte.
+pub const APPLY_MORE_SCRIPT: &str = r#"e=$1; c=$2; d=$3; want=$4
+mkdir -p "$d" || exit 1
+printf '%s' "$5" > "$d/natlabb-apps.json" || exit 1
+"$e" exec -d "$c" sh -c 'K="kubectl --request-timeout=20s"
+P=""; for k in core/v1/ConfigMap core/v1/Service core/v1/ServiceAccount apps/v1/Deployment apps/v1/DaemonSet networking.k8s.io/v1/Ingress networking.k8s.io/v1/NetworkPolicy rbac.authorization.k8s.io/v1/ClusterRole rbac.authorization.k8s.io/v1/ClusterRoleBinding; do P="$P --prune-allowlist=$k"; done
+i=0; while [ $i -lt 200 ]; do n=$($K get nodes --no-headers 2>/dev/null | grep -cw Ready); [ "$n" -ge "$1" ] && break; sleep 3; i=$((i+1)); done
+i=0; until $K apply --prune $P -l natlabb=kluster -f /var/lib/rancher/k3s/natlabb-apps.json > /var/lib/rancher/k3s/natlabb-apply.log 2>&1; do i=$((i+1)); [ $i -ge 400 ] && exit 1; sleep 3; done' natlabb-apply "$want"
+"#;
+pub const APPLY_MORE_NAME: &str = "natlabb-k8s-appar-mer";
+
 /// Läser in tar-filen i en nod som redan kör (nya avbilder vid en ändring).
 /// Argument: motor, containernamn.
 pub const IMPORT_SCRIPT: &str = r#"i=0
@@ -777,6 +923,13 @@ pub fn cluster_images(c: &Cluster) -> Vec<String> {
         return Vec::new();
     };
     let mut out = vec![v.pause.to_string(), v.coredns.to_string()];
+    if c.has_ingress() {
+        out.push(v.traefik.to_string());
+    }
+    if c.has_volume() {
+        out.push(v.local_path.to_string());
+        out.push(v.busybox.to_string());
+    }
     for a in &c.apps {
         if let Some(i) = full_image(&a.image)
             && !out.contains(&i)
@@ -805,10 +958,15 @@ pub fn images_argv(engine: Engine, cluster: &str, need: u64, images: &[String]) 
     script(IMAGES_SCRIPT, IMAGES_NAME, &args)
 }
 
-pub fn apply_argv(engine: Engine, server: &str, nodes: usize, manifest: &str) -> Vec<String> {
+pub fn apply_argv(engine: Engine, server: &str, nodes: usize, manifest: &str, more: bool) -> Vec<String> {
+    let (body, name) = if more {
+        (APPLY_MORE_SCRIPT, APPLY_MORE_NAME)
+    } else {
+        (APPLY_SCRIPT, APPLY_NAME)
+    };
     script(
-        APPLY_SCRIPT,
-        APPLY_NAME,
+        body,
+        name,
         &[
             engine.program(),
             server,
@@ -857,6 +1015,9 @@ pub fn timeout_secs(name: &str) -> Option<u64> {
 struct Spec {
     failover: u32,
     apps: Vec<App>,
+    /// Ingressens avbild; tom = ingen ingress.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ingress: String,
 }
 
 /// Apparna med fulla avbildsnamn och valda portar, ogiltiga utelämnade.
@@ -869,6 +1030,20 @@ fn resolved(c: &Cluster) -> Vec<App> {
             Some(App {
                 image: full_image(&a.image)?,
                 node_port: node_port(c, i).unwrap_or(0),
+                path: match (a.host.is_empty(), a.path.is_empty()) {
+                    (true, _) => String::new(),
+                    (false, true) => "/".into(),
+                    (false, false) => a.path.clone(),
+                },
+                allowed_from: match a.access {
+                    Access::Apps => a
+                        .allowed_from
+                        .iter()
+                        .filter(|f| c.apps.iter().any(|x| &x.name == *f))
+                        .cloned()
+                        .collect(),
+                    _ => Vec::new(),
+                },
                 ..a.clone()
             })
         })
@@ -878,12 +1053,60 @@ fn resolved(c: &Cluster) -> Vec<App> {
 
 pub fn app_ok(a: &App) -> bool {
     valid_name(&a.name)
+        && a.name != INGRESS_NAME
         && a.name != "natlabb-apps"
         && a.name != "kubernetes"
         && full_image(&a.image).is_some()
         && a.replicas <= MAX_REPLICAS
         && a.port > 0
         && (a.node_port == 0 || NODE_PORTS.contains(&a.node_port))
+        && (a.host.is_empty() || host_ok(&a.host))
+        && (a.path.is_empty() || url_path_ok(&a.path))
+        && a.allowed_from.len() <= MAX_APPS
+        && a.allowed_from.iter().all(|f| valid_name(f))
+        && a.volume
+            .as_ref()
+            .is_none_or(|v| (1..=MAX_VOLUME_MB).contains(&v.size_mb) && mount_path_ok(&v.path))
+}
+
+/// Ett värdnamn i Ingress: delar av små bokstäver, siffror och -, skilda med punkt.
+pub fn host_ok(s: &str) -> bool {
+    s.len() <= 100
+        && s.split('.').all(|p| {
+            !p.is_empty()
+                && p.len() <= 63
+                && !p.starts_with('-')
+                && !p.ends_with('-')
+                && p.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        // Bara siffror och punkter är en adress, och den tar Kubernetes inte.
+        && s.chars().any(|c| c.is_ascii_lowercase())
+}
+
+/// En sökväg i en webbadress.
+pub fn url_path_ok(s: &str) -> bool {
+    s.len() <= 100
+        && s.starts_with('/')
+        && !s.contains("//")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+        && !s.split('/').any(|p| p == "." || p == "..")
+}
+
+/// Sökvägen en volym monteras på: en egen katalog, inte containerns system.
+pub fn mount_path_ok(s: &str) -> bool {
+    url_path_ok(s)
+        && s.len() > 1
+        && !s.ends_with('/')
+        && !["proc", "sys", "dev", "bin", "sbin", "lib", "lib64", "usr", "etc"].contains(&&s[1..])
+        && !["/proc/", "/sys/", "/dev/"].iter().any(|p| s.starts_with(p))
+}
+
+/// Namnet på appens PersistentVolumeClaim. Storleken är med: den går inte att
+/// ändra, så en ny storlek ger en ny volym.
+pub fn claim_name(app: &str, v: &Volume) -> String {
+    format!("data-{app}-{}m", v.size_mb)
 }
 
 fn render(spec: &Spec) -> String {
@@ -903,6 +1126,7 @@ fn render(spec: &Spec) -> String {
         .collect();
     for a in &spec.apps {
         let select = json!({"app": a.name});
+        let at = items.len();
         items.push(json!({
             "apiVersion": "apps/v1",
             "kind": "Deployment",
@@ -931,6 +1155,56 @@ fn render(spec: &Spec) -> String {
                 },
             },
         }));
+        if let Some(v) = &a.volume {
+            let claim = claim_name(&a.name, v);
+            let pod = &mut items[at]["spec"]["template"]["spec"];
+            pod["containers"][0]["volumeMounts"] = json!([{"name": "data", "mountPath": v.path}]);
+            pod["volumes"] = json!([{"name": "data", "persistentVolumeClaim": {"claimName": claim}}]);
+            items.push(json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": meta(&claim),
+                "spec": {
+                    "accessModes": ["ReadWriteOnce"],
+                    "storageClassName": "local-path",
+                    "resources": {"requests": {"storage": format!("{}Mi", v.size_mb)}},
+                },
+            }));
+        }
+        if a.access != Access::All {
+            let mut from: Vec<Value> = a
+                .allowed_from
+                .iter()
+                .map(|f| json!({"podSelector": {"matchLabels": {"app": f}}}))
+                .collect();
+            if !a.host.is_empty() {
+                from.push(json!({"podSelector": {"matchLabels": {"app": INGRESS_NAME}}}));
+            }
+            // En tom `from` betyder alla: utan någon avsändare skrivs ingen regel.
+            let rules = if from.is_empty() {
+                json!([])
+            } else {
+                json!([{"from": from}])
+            };
+            items.push(json!({
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "NetworkPolicy",
+                "metadata": meta(&a.name),
+                "spec": {"podSelector": {"matchLabels": select}, "policyTypes": ["Ingress"], "ingress": rules},
+            }));
+        }
+        if !a.host.is_empty() {
+            items.push(json!({
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "Ingress",
+                "metadata": meta(&a.name),
+                "spec": {"rules": [{"host": a.host, "http": {"paths": [{
+                    "path": a.path,
+                    "pathType": "Prefix",
+                    "backend": {"service": {"name": a.name, "port": {"number": a.port}}},
+                }]}}]},
+            }));
+        }
         let mut port = json!({"port": a.port, "targetPort": a.port, "protocol": "TCP"});
         if a.expose == Expose::NodePort {
             port["nodePort"] = json!(a.node_port);
@@ -946,7 +1220,67 @@ fn render(spec: &Spec) -> String {
             },
         }));
     }
+    if !spec.ingress.is_empty() {
+        items.extend(ingress_items(&spec.ingress));
+    }
     json!({"apiVersion": "v1", "kind": "List", "items": items}).to_string()
+}
+
+/// Traefik som tar emot port 80 på varje nod och följer Ingress-objekten i
+/// `default`. Den ringer inte hem.
+fn ingress_items(image: &str) -> Vec<Value> {
+    let labels = json!({"natlabb": "kluster"});
+    let meta = json!({"name": INGRESS_NAME, "namespace": "default", "labels": labels});
+    let cluster_meta = json!({"name": INGRESS_NAME, "labels": labels});
+    let read = |group: &str, resources: &[&str]| json!({"apiGroups": [group], "resources": resources, "verbs": ["get", "list", "watch"]});
+    let select = json!({"app": INGRESS_NAME});
+    vec![
+        json!({"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta}),
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": cluster_meta,
+            "rules": [
+                read("", &["services", "secrets", "nodes"]),
+                read("discovery.k8s.io", &["endpointslices"]),
+                read("networking.k8s.io", &["ingresses", "ingressclasses"]),
+            ],
+        }),
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": cluster_meta,
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": INGRESS_NAME},
+            "subjects": [{"kind": "ServiceAccount", "name": INGRESS_NAME, "namespace": "default"}],
+        }),
+        json!({
+            "apiVersion": "apps/v1",
+            "kind": "DaemonSet",
+            "metadata": meta,
+            "spec": {
+                "selector": {"matchLabels": select},
+                "template": {
+                    "metadata": {"labels": select},
+                    "spec": {
+                        "serviceAccountName": INGRESS_NAME,
+                        "containers": [{
+                            "name": "traefik",
+                            "image": image,
+                            "imagePullPolicy": "Never",
+                            "args": [
+                                "--entrypoints.web.address=:8000",
+                                "--providers.kubernetesingress=true",
+                                "--providers.kubernetesingress.namespaces=default",
+                                "--global.checknewversion=false",
+                                "--global.sendanonymoususage=false",
+                            ],
+                            "ports": [{"containerPort": 8000, "hostPort": 80}],
+                        }],
+                    },
+                },
+            },
+        }),
+    ]
 }
 
 /// Klustrets manifest.
@@ -954,6 +1288,10 @@ pub fn manifest(c: &Cluster) -> String {
     render(&Spec {
         failover: c.failover(),
         apps: resolved(c),
+        ingress: match c.version() {
+            Some(v) if resolved(c).iter().any(|a| !a.host.is_empty()) => v.traefik.to_string(),
+            _ => String::new(),
+        },
     })
 }
 
@@ -970,7 +1308,11 @@ pub fn manifest_ok(m: &str) -> bool {
                 app_ok(a)
                     && full_image(&a.image).as_deref() == Some(a.image.as_str())
                     && (a.expose == Expose::NodePort) == (a.node_port != 0)
+                    && a.host.is_empty() == a.path.is_empty()
+                    && (a.access == Access::Apps || a.allowed_from.is_empty())
             })
+            && (s.ingress.is_empty() != s.apps.iter().any(|a| !a.host.is_empty()))
+            && (s.ingress.is_empty() || VERSIONS.iter().any(|v| v.traefik == s.ingress))
             && render(&s) == m
     })
 }
@@ -1045,6 +1387,152 @@ pub fn read_kubectl_ok(args: &[&str]) -> bool {
     }
 }
 
+// ---------------------------------------------------------------- Prov
+
+/// Ett riktigt försök från en apps podd till en annan apps tjänst.
+pub fn probe_argv(engine: Engine, server: &str, from: &str, to: &str, port: u16) -> Vec<String> {
+    kubectl_argv(
+        engine,
+        server,
+        &[
+            "exec",
+            &format!("deploy/{from}"),
+            "--",
+            "wget",
+            "-q",
+            "-O",
+            "/dev/null",
+            "-T",
+            "5",
+            &format!("http://{to}:{port}/"),
+        ]
+        .map(String::from),
+    )
+}
+
+/// Argumenten efter `engine`: är det precis [`probe_argv`]?
+pub fn probe_ok(args: &[&str]) -> bool {
+    match args {
+        [
+            "exec",
+            name,
+            "kubectl",
+            "--request-timeout=20s",
+            "exec",
+            from,
+            "--",
+            "wget",
+            "-q",
+            "-O",
+            "/dev/null",
+            "-T",
+            "5",
+            url,
+        ] => {
+            crate::container::valid_name(name)
+                && from.strip_prefix("deploy/").is_some_and(valid_name)
+                && url
+                    .strip_prefix("http://")
+                    .and_then(|u| u.strip_suffix('/'))
+                    .and_then(|u| u.split_once(':'))
+                    .is_some_and(|(to, port)| {
+                        valid_name(to) && port.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == port)
+                    })
+        }
+        _ => false,
+    }
+}
+
+/// Får `from` nå `to` enligt ritningen?
+pub fn allowed_by_design(c: &Cluster, from: &str, to: &str) -> Option<bool> {
+    c.apps.iter().find(|a| a.name == from)?;
+    let to = c.apps.iter().find(|a| a.name == to)?;
+    Some(match to.access {
+        Access::All => true,
+        Access::Apps => to.allowed_from.iter().any(|f| f == from),
+        Access::None => false,
+    })
+}
+
+/// Vem som får nå appen, i klartext.
+pub fn access_text(a: &App) -> String {
+    let mut who = match a.access {
+        Access::All => tr("Alla i klustret").to_string(),
+        Access::Apps if !a.allowed_from.is_empty() => a.allowed_from.join(", "),
+        _ => tr("Ingen app").to_string(),
+    };
+    if !a.host.is_empty() && a.access != Access::All {
+        who = trf(format!("{who} och Ingressen"));
+    }
+    who
+}
+
+/// Resultatet av ett prov.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Probe {
+    /// Gick försöket fram?
+    pub reached: bool,
+    /// Vad ritningen säger.
+    pub allowed: bool,
+    pub message: String,
+}
+
+/// Provar från appen `from` till appen `to`. Fel = provet gick inte att göra.
+pub fn probe(
+    t: &Topology,
+    name: &str,
+    from: &str,
+    to: &str,
+    run: &dyn Fn(Vec<String>) -> crate::exec::Output,
+) -> Result<Probe, String> {
+    let c = cluster(t, name);
+    let allowed = allowed_by_design(&c, from, to).ok_or_else(|| {
+        trf(format!(
+            "Klustret `{name}` har inte både appen {from} och appen {to}."
+        ))
+    })?;
+    let port = c.apps.iter().find(|a| a.name == to).map_or(80, |a| a.port);
+    let mut last = String::new();
+    for server in servers(t, name) {
+        let o = run(probe_argv(
+            server.container.engine,
+            server.container_name(),
+            from,
+            to,
+            port,
+        ));
+        let err = o.stderr.trim().to_string();
+        // Ett HTTP-fel är också ett svar: trafiken kom fram.
+        let reached = o.ok() || err.contains("server returned error");
+        if !reached && err.contains("executable file not found") {
+            return Err(trf(format!(
+                "Avbilden för appen {from} har inget wget, så den kan inte prova."
+            )));
+        }
+        if reached || err.contains("wget:") {
+            let went = if reached {
+                trf(format!("{from} nådde {to} på port {port}."))
+            } else {
+                trf(format!("{from} nådde inte {to} på port {port}."))
+            };
+            let rule = if allowed {
+                tr("Ritningen tillåter det.")
+            } else {
+                tr("Ritningen nekar det.")
+            };
+            return Ok(Probe {
+                reached,
+                allowed,
+                message: format!("{went} {rule}"),
+            });
+        }
+        last = err.lines().last().unwrap_or_default().to_string();
+    }
+    Err(trf(format!("Provet gick inte att göra: {last}")))
+}
+
+// ---------------------------------------------------------------- Läsning av status
+
 /// Läser klustrets noder, poddar, tjänster och varningar genom servern.
 /// `run` kör ett kommando (genom hjälpprocessen eller direkt).
 pub fn read_status(
@@ -1052,23 +1540,30 @@ pub fn read_status(
     name: &str,
     run: &dyn Fn(Vec<String>) -> crate::exec::Output,
 ) -> Result<Status, String> {
-    let server = server(t, name).ok_or_else(|| format!("Klustret `{name}` har ingen server."))?;
-    let mut out = Vec::new();
-    for args in status_args() {
-        let o = run(kubectl_argv(
-            server.container.engine,
-            server.container_name(),
-            &args,
-        ));
-        if !o.ok() {
-            return Err(format!(
-                "Klustret `{name}` svarar inte än: {}",
-                o.stderr.trim().lines().last().unwrap_or_default()
+    let mut error = format!("Klustret `{name}` har ingen server.");
+    // Svarar inte den första servern frågas nästa.
+    'server: for server in servers(t, name) {
+        let mut out = Vec::new();
+        for args in status_args() {
+            let o = run(kubectl_argv(
+                server.container.engine,
+                server.container_name(),
+                &args,
             ));
+            if !o.ok() {
+                error = format!(
+                    "Klustret `{name}` svarar inte än: {}",
+                    o.stderr.trim().lines().last().unwrap_or_default()
+                );
+                continue 'server;
+            }
+            out.push(o.stdout);
         }
-        out.push(o.stdout);
+        let mut status = parse_status(&out[0], &out[1]);
+        status.quorum = Quorum::of(t, name, &status);
+        return Ok(status);
     }
-    Ok(parse_status(&out[0], &out[1]))
+    Err(error)
 }
 
 /// Status för ett eller alla kluster: (lyckades, meddelande, data).
@@ -1102,6 +1597,24 @@ pub fn report(
         return (false, errors.join(" "), Value::Null);
     }
     (true, errors.join(" "), Value::Object(data))
+}
+
+/// [`probe`] som svar till CLI och AI. Utan klusternamn används standardklustret.
+pub fn probe_report(
+    t: &Topology,
+    name: Option<&str>,
+    from: &str,
+    to: &str,
+    run: &dyn Fn(Vec<String>) -> crate::exec::Output,
+) -> (bool, String, Value) {
+    match probe(t, name.unwrap_or(DEFAULT_CLUSTER), from, to, run) {
+        Ok(p) => (
+            true,
+            p.message.clone(),
+            serde_json::to_value(p).unwrap_or_default(),
+        ),
+        Err(e) => (false, e, Value::Null),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1143,6 +1656,41 @@ pub struct Status {
     pub services: Vec<ServiceInfo>,
     /// Varningar ur klustrets händelser, i klartext.
     pub problems: Vec<String>,
+    pub quorum: Quorum,
+}
+
+/// Servrarna i etcd: hur många som är redo, och om de räcker.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Quorum {
+    pub ready: usize,
+    pub servers: usize,
+    pub ok: bool,
+}
+
+impl Quorum {
+    fn of(t: &Topology, name: &str, s: &Status) -> Quorum {
+        let names: Vec<String> = servers(t, name).map(|n| node_name(&n.name)).collect();
+        let ready = s
+            .nodes
+            .iter()
+            .filter(|n| n.ready && names.contains(&n.name))
+            .count();
+        Quorum {
+            ready,
+            servers: names.len(),
+            ok: !names.is_empty() && ready >= quorum(names.len()),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let line = trf(format!("Servrar redo: {} av {}.", self.ready, self.servers));
+        let q = if self.ok {
+            tr("Kvorum finns.")
+        } else {
+            tr("Kvorum saknas: klustret kan inte ändras.")
+        };
+        format!("{line} {q}")
+    }
 }
 
 impl Status {
@@ -1377,14 +1925,7 @@ pub fn problems(t: &Topology, meminfo: &str) -> Vec<Issue> {
                 format!("Klustret `{name}` har ingen server. Sätt rollen server på en av noderna."),
             );
         }
-        if let Some(extra) = servers.get(1) {
-            error(
-                Some(extra.id),
-                format!(
-                    "Klustret `{name}` har flera servrar. Bara en server per kluster stöds; gör de andra till agenter."
-                ),
-            );
-        }
+
         let lab: Vec<(Ipv4Addr, u8)> = t
             .links
             .iter()
@@ -1491,6 +2032,8 @@ pub fn problems(t: &Topology, meminfo: &str) -> Vec<Issue> {
                 );
             }
         }
+        let server_count = servers.len();
+        let server_id = servers.first().map(|n| n.id);
         let mut app_names: Vec<&str> = Vec::new();
         let mut ports: Vec<u16> = Vec::new();
         if c.apps.len() > MAX_APPS {
@@ -1501,7 +2044,7 @@ pub fn problems(t: &Topology, meminfo: &str) -> Vec<Issue> {
                 error(
                     first,
                     format!(
-                        "Appen `{}` i klustret `{name}` är ogiltig: namnet (små bokstäver, siffror och -) ska vara unikt, avbilden giltig, repliker högst {MAX_REPLICAS}, porten 1 till 65535 och NodePort 30000 till 32767.",
+                        "Appen `{}` i klustret `{name}` är ogiltig: namnet (små bokstäver, siffror och -) ska vara unikt, avbilden giltig, repliker högst {MAX_REPLICAS}, porten 1 till 65535 och NodePort 30000 till 32767. Värdnamnet ska vara som web.lab, sökvägarna börja med / och volymen vara 1 till {MAX_VOLUME_MB} MB.",
                         a.name
                     ),
                 );
@@ -1514,6 +2057,69 @@ pub fn problems(t: &Topology, meminfo: &str) -> Vec<Issue> {
                 ports.push(p);
             }
         }
+        let mut routes: Vec<(&str, &str)> = Vec::new();
+        for a in &c.apps {
+            if !a.host.is_empty() {
+                let path = if a.path.is_empty() { "/" } else { &a.path };
+                if routes.contains(&(a.host.as_str(), path)) {
+                    error(
+                        first,
+                        format!(
+                            "Två appar i klustret `{name}` har värdnamnet {} och sökvägen {path}.",
+                            a.host
+                        ),
+                    );
+                }
+                routes.push((&a.host, path));
+            }
+            if a.access == Access::Apps
+                && let Some(bad) = a
+                    .allowed_from
+                    .iter()
+                    .find(|f| !c.apps.iter().any(|x| &x.name == *f))
+            {
+                error(
+                    first,
+                    format!(
+                        "Appen `{}` i klustret `{name}` släpper in appen `{bad}`, som inte finns.",
+                        a.name
+                    ),
+                );
+            }
+        }
+        for a in &c.apps {
+            if a.access != Access::All && a.expose == Expose::NodePort {
+                out.push((
+                    false,
+                    first,
+                    format!(
+                        "Appen `{}` begränsar vem som får nå den. Då går den inte säkert att nå på NodePort.",
+                        a.name
+                    ),
+                ));
+            }
+            if a.volume.is_some() && a.replicas > 1 {
+                out.push((
+                    false,
+                    first,
+                    format!(
+                        "Appen `{}` har en volym och flera repliker: alla hamnar på samma nod och delar filerna.",
+                        a.name
+                    ),
+                ));
+            }
+        }
+        if server_count == 2 || server_count == 4 || server_count > 5 {
+            out.push((
+                false,
+                server_id,
+                format!(
+                    "Klustret `{name}` har {server_count} servrar. Använd 1, 3 eller 5: etcd behöver att mer än hälften svarar, här {} stycken, så ett udda antal tål lika många fel med en server mindre.",
+                    quorum(server_count)
+                ),
+            ));
+        }
+        let mut error = |node: Option<u32>, m: String| out.push((true, node, m));
         if c.failover_seconds != 0 && !(10..=3600).contains(&c.failover_seconds) {
             error(
                 first,

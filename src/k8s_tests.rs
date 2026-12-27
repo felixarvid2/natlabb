@@ -22,6 +22,7 @@ fn lab() -> Topology {
         port: 80,
         expose: Expose::NodePort,
         node_port: 0,
+        ..App::default()
     }];
     t
 }
@@ -290,7 +291,10 @@ fn kontrollen_hittar_felen() {
     has(&x, "ingen server");
     let mut x = t.clone();
     x.nodes[2].container.k8s.as_mut().unwrap().role = Role::Server;
-    has(&x, "flera servrar");
+    // Två servrar går att bygga, men med en varning om kvorum.
+    assert_eq!(errors(&x), Vec::<String>::new());
+    let w = problems(&x, "MemAvailable: 100000000 kB\n");
+    assert!(w.iter().any(|p| !p.0 && p.2.contains("2 servrar")), "{w:?}");
     let mut x = t.clone();
     x.nodes[1].ns.gateway.clear();
     has(&x, "gateway");
@@ -396,4 +400,334 @@ fn poddnatet_ritas_mellan_alla_noder() {
     // Sju noder: bara tunnlarna till servern.
     assert_eq!(overlays(&t).len(), 6);
     assert!(overlays(&Topology::default()).is_empty());
+}
+
+/// Tre servrar och en agent.
+fn ha() -> Topology {
+    template("kubernetes-ha")
+}
+
+fn template(id: &str) -> Topology {
+    let t = crate::templates::all().into_iter().find(|x| x.id == id).unwrap();
+    (t.build)()
+}
+
+fn runs(p: &plan::Plan) -> Vec<RunSpec> {
+    argvs(p)
+        .iter()
+        .filter(|a| is_privileged_run(a))
+        .map(|a| RunSpec::parse(a).expect("formen ska kunna tolkas tillbaka"))
+        .collect()
+}
+
+#[test]
+fn en_server_planeras_som_forut() {
+    let t = lab();
+    let p = plan::build_plan(&t, &PlanOptions::detect(None));
+    let server = argvs(&p).into_iter().find(|a| is_privileged_run(a)).unwrap();
+    for flag in [
+        "--disable=traefik,servicelb,metrics-server,local-storage",
+        "--disable-network-policy",
+    ] {
+        assert!(server.iter().any(|a| a == flag), "{flag}");
+    }
+    assert!(!server.iter().any(|a| a == "--cluster-init"));
+    assert!(server.iter().any(|a| a == BOOT_SCRIPT));
+    let m = manifest(&cluster(&t, DEFAULT_CLUSTER));
+    assert!(!m.contains("ingress") && !m.contains("NetworkPolicy") && !m.contains("PersistentVolume"));
+    assert!(argvs(&p).iter().all(|a| !a.iter().any(|x| x == APPLY_MORE_NAME)));
+    let json = serde_json::to_string(&t).unwrap();
+    assert!(
+        !json.contains("access") && !json.contains("host\"") && !json.contains("volume"),
+        "{json}"
+    );
+}
+
+#[test]
+fn tre_servrar_startar_etcd_och_ansluter() {
+    let t = ha();
+    let p = plan::build_plan(&t, &PlanOptions::detect(None));
+    let r = runs(&p);
+    assert_eq!(r.len(), 4);
+    assert!(r[0].init && r[0].peer.is_none());
+    for s in &r[1..3] {
+        assert!(!s.init);
+        assert_eq!(s.peer.unwrap().to_string(), "10.60.0.11");
+        assert!(s.argv().iter().any(|a| a == BOOT_JOIN_SCRIPT));
+    }
+    assert_eq!(r[3].join.unwrap().to_string(), "10.60.0.11");
+    for a in &argvs(&p) {
+        assert!(allowed(a), "{a:?}");
+    }
+    // Fel form: annan port, både start och anslutning, omstartsskriptet hos fel nod.
+    let join = r[1].argv();
+    for bad in [
+        join.iter().map(|a| a.replace(":6443", ":22")).collect::<Vec<_>>(),
+        [join.clone(), vec!["--cluster-init".into()]].concat(),
+        r[0].argv()
+            .iter()
+            .map(|a| {
+                if a == BOOT_SCRIPT {
+                    BOOT_JOIN_SCRIPT.to_string()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect(),
+    ] {
+        assert!(!allowed(&bad), "{bad:?}");
+    }
+    assert_eq!((quorum(1), quorum(3), quorum(5)), (1, 2, 3));
+}
+
+#[test]
+fn andrade_servrar_bygger_om_nar_det_behovs() {
+    let one = lab();
+    let mut two = one.clone();
+    two.nodes[2].container.k8s.as_mut().unwrap().role = Role::Server;
+    // Första servern får starta etcd: hela klustret byggs om.
+    let p = plan::diff_plan(&one, &two, &PlanOptions::detect(None));
+    assert_eq!(runs(&p).len(), 2);
+    // En agent till i ett HA-kluster startar bara den.
+    let t = ha();
+    let mut t2 = t.clone();
+    let sw = t2.nodes[0].id;
+    let id = t2.add_appliance(Appliance::Kubernetes, [900.0, 380.0]);
+    t2.add_link(sw, id);
+    t2.links.last_mut().unwrap().b.iface.addrs = vec!["10.60.0.20/24".into()];
+    t2.node_mut(id).unwrap().ns.gateway = "10.60.0.1".into();
+    let p = plan::diff_plan(&t, &t2, &PlanOptions::detect(None));
+    assert_eq!(runs(&p).len(), 1);
+}
+
+#[test]
+fn regler_och_volym_slas_pa_en_gang() {
+    let mut old = lab();
+    cluster_mut(&mut old, DEFAULT_CLUSTER).apps.push(App {
+        name: "db".into(),
+        image: "nginx:alpine".into(),
+        replicas: 1,
+        port: 80,
+        ..App::default()
+    });
+    let mut new = old.clone();
+    cluster_mut(&mut new, DEFAULT_CLUSTER).apps[1].access = Access::None;
+    // Första regeln slår på policykontrollen: klustret byggs om.
+    let p = plan::diff_plan(&old, &new, &PlanOptions::detect(None));
+    let r = runs(&p);
+    assert!(r.len() == 2 && r[0].policy && !r[0].storage, "{r:?}");
+    // Tas regeln bort körs klustret vidare, och regeln rensas bort.
+    let p = plan::diff_plan(&new, &old, &PlanOptions::detect(None));
+    assert!(runs(&p).is_empty());
+    assert!(argvs(&p).iter().any(|a| a.iter().any(|x| x == APPLY_MORE_NAME)));
+    for a in &argvs(&p) {
+        assert!(allowed(a), "{a:?}");
+    }
+    // Ingressen behöver ingen omstart.
+    let mut web = old.clone();
+    cluster_mut(&mut web, DEFAULT_CLUSTER).apps[0].host = "web.lab".into();
+    let p = plan::diff_plan(&old, &web, &PlanOptions::detect(None));
+    assert!(runs(&p).is_empty());
+    assert!(
+        argvs(&p)
+            .iter()
+            .any(|a| a.iter().any(|x| x == VERSIONS[0].traefik))
+    );
+}
+
+#[test]
+fn manifestet_med_ingress_regler_och_volym() {
+    let t = template("kubernetes-appar");
+    let c = cluster(&t, DEFAULT_CLUSTER);
+    let m = manifest(&c);
+    assert!(manifest_ok(&m), "{m}");
+    let v: serde_json::Value = serde_json::from_str(&m).unwrap();
+    let items = v["items"].as_array().unwrap();
+    let find = |kind: &str, name: &str| {
+        items
+            .iter()
+            .find(|i| i["kind"] == kind && i["metadata"]["name"] == name)
+    };
+    let ingress = find("Ingress", "web").unwrap();
+    assert_eq!(ingress["spec"]["rules"][0]["host"], "web.lab");
+    assert_eq!(ingress["spec"]["rules"][0]["http"]["paths"][0]["path"], "/");
+    assert!(find("DaemonSet", INGRESS_NAME).is_some());
+    let claim = find("PersistentVolumeClaim", "data-db-100m").unwrap();
+    assert_eq!(claim["spec"]["storageClassName"], "local-path");
+    let policy = find("NetworkPolicy", "db").unwrap();
+    assert_eq!(policy["spec"]["ingress"][0]["from"].as_array().unwrap().len(), 1);
+    assert!(find("NetworkPolicy", "web").is_none() && find("NetworkPolicy", "gast").is_none());
+    // Ingen avsändare ger ingen regel alls (en tom `from` hade släppt in alla).
+    let mut none = c.clone();
+    none.apps[1].access = Access::None;
+    let m2 = manifest(&none);
+    assert!(manifest_ok(&m2));
+    assert!(m2.contains("\"ingress\":[]"), "{m2}");
+    for evil in [
+        m.replace("web.lab", "web.lab\\\" x"),
+        m.replace(
+            "\"storageClassName\":\"local-path\"",
+            "\"storageClassName\":\"annan\"",
+        ),
+        m.replace(VERSIONS[0].traefik, "docker.io/library/alpine:latest"),
+        m.replace("\"hostPort\":80", "\"hostPort\":22"),
+        m.replace("\"ingress\":[{\"from\"", "\"ingress\":[{},{\"from\""),
+    ] {
+        assert!(evil != m && !manifest_ok(&evil), "{evil}");
+    }
+    let images = cluster_images(&c);
+    for i in [VERSIONS[0].traefik, VERSIONS[0].local_path, VERSIONS[0].busybox] {
+        assert!(images.iter().any(|x| x == i), "{i}");
+    }
+}
+
+#[test]
+fn namn_vardnamn_och_sokvagar_kontrolleras() {
+    for ok in ["web", "web.lab", "a-1.it.example"] {
+        assert!(host_ok(ok), "{ok}");
+    }
+    for bad in [
+        "", "Web.lab", "10.0.0.1", "a..b", "-a", "a b", "a/b", "*.lab", "a\"b",
+    ] {
+        assert!(!host_ok(bad), "{bad}");
+    }
+    assert!(url_path_ok("/") && url_path_ok("/butik/v1.0"));
+    for bad in ["", "butik", "/a b", "/a/../b", "//a", "/a?b", "/`x`"] {
+        assert!(!url_path_ok(bad), "{bad}");
+    }
+    assert!(mount_path_ok("/data") && mount_path_ok("/var/lib/mysql"));
+    for bad in ["/", "/data/", "/etc", "/proc/x", "data", "/a:b"] {
+        assert!(!mount_path_ok(bad), "{bad}");
+    }
+    let t = template("kubernetes-appar");
+    assert_eq!(errors(&t), Vec::<String>::new());
+    let has = |change: &dyn Fn(&mut Vec<App>), part: &str| {
+        let mut x = t.clone();
+        change(&mut cluster_mut(&mut x, DEFAULT_CLUSTER).apps);
+        let e = errors(&x);
+        assert!(e.iter().any(|m| m.contains(part)), "{part}: {e:?}");
+    };
+    has(&|a| a[0].host = "X".into(), "ogiltig");
+    has(&|a| a[1].volume.as_mut().unwrap().size_mb = 0, "ogiltig");
+    has(&|a| a[2].name = INGRESS_NAME.into(), "ogiltig");
+    has(&|a| a[2].host = "web.lab".into(), "Två appar");
+    has(&|a| a[1].allowed_from.push("borta".into()), "som inte finns");
+}
+
+#[test]
+fn provet_har_en_enda_form() {
+    let argv = probe_argv(Engine::Podman, "k8s1", "web", "db", 80);
+    assert!(allowed(&argv), "{argv:?}");
+    let change = |i: usize, v: &str| {
+        let mut a = argv.clone();
+        a[i] = v.into();
+        a
+    };
+    let url = argv.len() - 1;
+    for bad in [
+        change(5, "deploy/web;id"),
+        change(5, "pod/x"),
+        change(7, "sh"),
+        change(url, "http://example.com:80/"),
+        change(url, "http://db:80/x"),
+        change(url, "http://db:080/"),
+        [argv.clone(), vec!["-O".into()]].concat(),
+    ] {
+        assert!(!allowed(&bad), "{bad:?}");
+    }
+    let c = cluster(&template("kubernetes-appar"), DEFAULT_CLUSTER);
+    assert_eq!(allowed_by_design(&c, "web", "db"), Some(true));
+    assert_eq!(allowed_by_design(&c, "gast", "db"), Some(false));
+    assert_eq!(allowed_by_design(&c, "gast", "web"), Some(true));
+    assert_eq!(allowed_by_design(&c, "borta", "web"), None);
+}
+
+#[test]
+fn provet_tolkar_svaret_och_byter_server() {
+    let t = template("kubernetes-appar");
+    let answer = |code: i32, stderr: &str| {
+        let stderr = stderr.to_string();
+        move |_: Vec<String>| crate::exec::Output {
+            code: Some(code),
+            stdout: String::new(),
+            stderr: stderr.clone(),
+        }
+    };
+    let p = probe(
+        &t,
+        DEFAULT_CLUSTER,
+        "gast",
+        "db",
+        &answer(1, "wget: download timed out"),
+    )
+    .unwrap();
+    assert!(!p.reached && !p.allowed, "{p:?}");
+    let p = probe(&t, DEFAULT_CLUSTER, "web", "db", &answer(0, "")).unwrap();
+    assert!(p.reached && p.allowed);
+    let p = probe(
+        &t,
+        DEFAULT_CLUSTER,
+        "web",
+        "db",
+        &answer(1, "wget: server returned error: HTTP/1.1 404"),
+    )
+    .unwrap();
+    assert!(p.reached);
+    assert!(
+        probe(
+            &t,
+            DEFAULT_CLUSTER,
+            "web",
+            "db",
+            &answer(1, "error: unable to upgrade connection")
+        )
+        .is_err()
+    );
+
+    // Första servern svarar inte: statusen läses från nästa.
+    let t = ha();
+    let run = |argv: Vec<String>| {
+        let dead = argv[2] == "k8s1";
+        let node = |n: &str, ready: &str| {
+            format!(
+                r#"{{"kind":"Node","metadata":{{"name":"{n}","labels":{{"node-role.kubernetes.io/control-plane":"true"}}}},"status":{{"conditions":[{{"type":"Ready","status":"{ready}"}}]}}}}"#
+            )
+        };
+        crate::exec::Output {
+            code: Some(i32::from(dead)),
+            stdout: format!(
+                r#"{{"items":[{},{},{}]}}"#,
+                node("k8s1", "Unknown"),
+                node("k8s2", "True"),
+                node("k8s3", "True")
+            ),
+            stderr: String::new(),
+        }
+    };
+    let s = read_status(&t, DEFAULT_CLUSTER, &run).unwrap();
+    assert_eq!((s.quorum.ready, s.quorum.servers, s.quorum.ok), (2, 3, true));
+}
+
+#[test]
+fn ombyggnad_varnar_for_volymerna() {
+    let t = template("kubernetes-appar");
+    let mut moved = t.clone();
+    let server = server(&t, DEFAULT_CLUSTER).unwrap().id;
+    for l in &mut moved.links {
+        for e in [&mut l.a, &mut l.b] {
+            if e.node == server {
+                e.iface.addrs = vec!["10.60.0.99/24".into()];
+            }
+        }
+    }
+    let lost = |new: &Topology| {
+        crate::preview::preview(Some(&t), new, &PlanOptions::detect(None), None, None)
+            .risks
+            .iter()
+            .any(|r| r.text.contains("volymer försvinner"))
+    };
+    assert!(lost(&moved));
+    let mut scaled = t.clone();
+    cluster_mut(&mut scaled, DEFAULT_CLUSTER).apps[0].replicas = 2;
+    assert!(!lost(&scaled));
 }

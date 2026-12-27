@@ -15,6 +15,7 @@
 - **Mätvärden:** Prometheus samlar värden från alla enheter och larmar, och Grafana visar dem i två färdiga paneler. Fönstret Mätvärden, `natlabb matt` och mallen `matvarden`.
 - **IPv6 i fler funktioner:** access-listor för IPv6 (`ipv6 access-list` och `ipv6 traffic-filter`), IPv6 genom GRE- och DMVPN-tunnlar, och IPv6 över MPLS (6VPE) och Segment Routing.
 - **IoT-nät med MQTT:** en mäklare (Mosquitto) med TLS, användare och ACL, sensorer som skickar mätvärden, styrdon (lampa, fläkt, lås, ventil), regler, fönstret IoT och `natlabb iot`.
+- **Mer Kubernetes:** Ingress med värdnamn, åtkomstregler mellan appar (NetworkPolicy) med en knapp som provar dem, volymer som finns kvar när en app startas om, och kluster med tre eller fem servrar.
 
 ## 0.12.0
 

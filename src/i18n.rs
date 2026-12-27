@@ -142,6 +142,7 @@ catalog![
     "ipv6",
     "gre",
     "kubernetes",
+    "k8smer",
     "sr",
     "import",
     "sdwan",

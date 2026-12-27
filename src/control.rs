@@ -1095,6 +1095,11 @@ pub enum Request {
     Kubernetes {
         #[serde(default)]
         cluster: Option<String>,
+        /// Med `to`: prova på riktigt från appen `from` till appen `to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
     },
     /// Spara ritningen (och det byggda nätets läge) som en ögonblicksbild.
     SnapshotSave { name: String },
