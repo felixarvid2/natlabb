@@ -296,7 +296,9 @@ fn iot_maklare_sensorer_regler_och_isolering() {
                 .all(|d| d.online == Some(true) && !d.value.is_empty())
     });
     assert!(r.problems.is_empty(), "{:?}", r.problems);
-    let temp: f64 = value(&r, "temp").parse().unwrap();
+    // Värdet visas med enheten efter.
+    let shown = value(&r, "temp");
+    let temp: f64 = shown.split_whitespace().next().unwrap().parse().unwrap();
     assert!((10.0..35.0).contains(&temp), "{temp}");
     assert!(iot::used(&t));
     check_unprivileged();
