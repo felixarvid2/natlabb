@@ -34,6 +34,7 @@
 "bara de första raderna lästes": "only the first lines were read",
 "avstängd med deactivate": "turned off with deactivate",
 "stöds inte": "not supported",
+"\"{text}\" stöds inte": "\"{text}\" is not supported",
 "gruppen finns inte": "the group does not exist",
 "för många ärvda inställningar; resten hoppades över": "too many inherited settings; the rest were skipped",
 "{file}: inget host-name i inställningen, filens namn används.": "{file}: no host-name in the configuration, the file name is used.",
