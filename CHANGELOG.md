@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.12.0
 
 - **Kubernetes (k3s):** Kubernetes-noder i Docker eller Podman blir ett kluster i ritningens nät, med appar, repliker och NodePort. Tunnlarna mellan noderna syns i ritningen, och paketflödet visar vägen genom VXLAN till podden. Labbet behöver inget internet när avbilderna är hämtade. Noderna kör med full tillgång till datorn (`--privileged`), och det godkänner du när du bygger. Ny mall: `kubernetes`. `natlabb kubectl`.
 - **Trafikgenerator:** webbsurfning, samtal, video, nedladdningar, DNS-frågor och säkerhetskopiering samtidigt mellan labbets enheter. Takt, svarstid, förlust, jitter och uppskattad samtalskvalitet (MOS) per ström, och en jämförelse före och efter en ändring. Ny mall: `trafik`. `natlabb trafik`.
@@ -10,6 +10,8 @@
 - **Access-listor (ACL)** på routrar och på switchar med `interface vlan`: numrerade och namngivna, standard och extended, in och ut, med träffräknare. Samma rader som i Cisco, i panelen och i kommandoraden. NAT kan begränsas med en lista, och listorna följer med vid import från Cisco. Ny mall: `acl`.
 - **Policybaserad routing** väljer även på källport, portintervall och DSCP, kan göra undantag eller kasta, spårar nästa hopp och räknar träffar. Ny mall: `policyrouting`.
 - **Fler Cisco-kommandon:** `route-map` och `ip policy`, namn på VLAN, `interface vlan` på en switch, `standby` och `vrrp`, `interface TunnelN`, `speed` och fler `show`-kommandon.
+- Rättat: med flera internetleverantörer kunde routern sluta växla väg, för att vakten skrev över sin egen lista.
+- Rättat: när en router byggdes om kunde bygget stanna med "File exists", för att kärnan städar den gamla kabeln i efterhand.
 
 ## 0.11.0
 
