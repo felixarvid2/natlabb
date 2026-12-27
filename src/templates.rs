@@ -283,6 +283,12 @@ pub fn all() -> Vec<Template> {
             build: tradlost,
         },
         Template {
+            id: "tradlost-kontor",
+            title: "Trådlöst kontor: roaming och gästnät",
+            description: "Två accesspunkter med ett kontorsnät (VLAN 10) och ett gästnät (VLAN 20, bara internet) och en dator som byter mellan dem.",
+            build: tradlost_kontor,
+        },
+        Template {
             id: "pppoe",
             title: "PPPoE mot en leverantör",
             description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
@@ -343,6 +349,115 @@ fn tradlost() -> Topology {
                ap1 och pinga server (10.80.0.10) från pc1. Byt skydd till WPA3, eller ge pc2 fel \
                lösenord på länken, och bygg igen. Radiokorten är simulerade (mac80211_hwsim); datorns \
                egna wifi rörs inte."
+        .into();
+    t
+}
+
+/// Två accesspunkter i en roaminggrupp med två nät i var sitt VLAN, en router
+/// på en pinne och en access-lista som håller gästerna borta från kontoret.
+fn tradlost_kontor() -> Topology {
+    let mut t = Topology::default();
+    let net = node(&mut t, NodeKind::Pc, "internet", [120.0, 80.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [320.0, 80.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [320.0, 260.0]);
+    let srv = node(&mut t, NodeKind::Pc, "intranat", [120.0, 260.0]);
+    let up = t.add_link(r1, net);
+    set(&mut t, up, r1, "eth1", Some("203.0.113.1/24"));
+    set(&mut t, up, net, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(net).unwrap().ns.gateway = "203.0.113.1".into();
+    let trunk = VlanMode::Trunk(vec![10, 20]);
+    let lr = t.add_link(sw1, r1);
+    set(&mut t, lr, r1, "eth0", None);
+    end(&mut t, lr, sw1).vlan = trunk.clone();
+    end(&mut t, lr, r1).vlans = [10, 20]
+        .map(|vid| SubIface {
+            vid,
+            addrs: vec![format!("10.70.{vid}.1/24")],
+            ..Default::default()
+        })
+        .to_vec();
+    let ls = t.add_link(sw1, srv);
+    set(&mut t, ls, srv, "eth0", Some("10.70.10.10/24"));
+    end(&mut t, ls, sw1).vlan = VlanMode::Access(10);
+    t.node_mut(srv).unwrap().ns.gateway = "10.70.10.1".into();
+    let mut aps = Vec::new();
+    for (name, channel, x) in [("ap1", 1, 540.0), ("ap2", 11, 540.0)] {
+        let ap = t.add_appliance(
+            Appliance::Accesspunkt,
+            [x, if channel == 1 { 140.0 } else { 380.0 }],
+        );
+        let n = t.node_mut(ap).unwrap();
+        n.name = name.into();
+        n.ns.ap = Some(crate::wifi::ApConfig {
+            ssid: "Kontor".into(),
+            channel,
+            vlan: Some(10),
+            group: "kontor".into(),
+            extra: vec![crate::wifi::Ssid {
+                ssid: "Gäst".into(),
+                password: "gastnatet2024".into(),
+                vlan: Some(20),
+                isolate: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let l = t.add_link(sw1, ap);
+        end(&mut t, l, ap).name = "eth0".into();
+        end(&mut t, l, sw1).vlan = trunk.clone();
+        aps.push(ap);
+    }
+    for (name, ap, ssid, pos) in [
+        ("laptop", aps[0], "", [760.0, 140.0]),
+        ("gast", aps[1], "Gäst", [760.0, 380.0]),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(pc, ap);
+        let i = end(&mut t, l, pc);
+        i.dhcp = true;
+        if let Some(w) = &mut i.wifi {
+            w.ssid = ssid.into();
+        }
+    }
+    let r = &mut t.node_mut(r1).unwrap().ns;
+    r.forwarding = true;
+    r.dhcp_servers = [10, 20]
+        .map(|vid| DhcpServer {
+            iface: format!("eth0.{vid}"),
+            pool_start: format!("10.70.{vid}.100"),
+            pool_end: format!("10.70.{vid}.150"),
+            gateway: format!("10.70.{vid}.1"),
+            dns: Vec::new(),
+            lease_secs: 3600,
+            pxe: None,
+        })
+        .to_vec();
+    let mut list = crate::acl::Acl {
+        name: "GAST".into(),
+        extended: true,
+        entries: Vec::new(),
+    };
+    for line in [
+        "deny ip 10.70.20.0 0.0.0.255 10.70.10.0 0.0.0.255",
+        "permit ip any any",
+    ] {
+        if let Ok(e) = crate::acl::parse_entry(line, true) {
+            let _ = list.insert(e);
+        }
+    }
+    r.acls = vec![list];
+    r.acl_bind = vec![crate::acl::AclBind {
+        iface: "eth0.20".into(),
+        out: false,
+        acl: "GAST".into(),
+    }];
+    t.name = "Trådlöst kontor: roaming och gästnät".into();
+    t.notes = "ap1 (kanal 1) och ap2 (kanal 11) sänder kontorsnätet (VLAN 10) och gästnätet (VLAN 20, \
+               isolerat, lösenord gastnatet2024) i roaminggruppen kontor. laptop kommer först till \
+               ap1. Starta nätet, markera laptop och tryck Flytta till ap2, eller stäng av ap1 med \
+               feltestet: datorn byter av sig själv. gast når internet (203.0.113.10) men inte intranat \
+               (10.70.10.10), eftersom r1 har access-listan GAST. Radiokorten är simulerade \
+               (mac80211_hwsim); datorns egna wifi rörs inte."
         .into();
     t
 }
@@ -3190,6 +3305,7 @@ mod tests {
                 "trafik",
                 "flode",
                 "tradlost",
+                "tradlost-kontor",
                 "pppoe",
                 "qinq",
                 "mstp",

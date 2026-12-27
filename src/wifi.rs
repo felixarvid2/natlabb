@@ -20,9 +20,11 @@
 //!   dem ett och ett först: tas en trådlös dators namnrymd bort medan kortet
 //!   finns flyttar kärnan det till datorns egen namnrymd.
 //!
-//! Alla kort som skapas i en accesspunkts namnrymd hör till samma radiogrupp i
-//! kärnan, även efter att de flyttats. Därför hör bara accesspunkten och dess
-//! egna datorer varandra, och olika accesspunkter och labb stör inte varandra.
+//! Alla kort som skapas i samma namnrymd hör till samma radiogrupp i kärnan,
+//! även efter att de flyttats. Alla kort i en roaminggrupp skapas därför i den
+//! första accesspunktens namnrymd, så att en dator hör alla accesspunkter i sin
+//! grupp men aldrig andra gruppers eller labbs. En accesspunkt utan grupp är en
+//! egen grupp. Flera nätnamn och roaming finns i [`crate::wifi_roam`].
 //!
 //! Lösenorden står bara i filer (0600) under `/run/natlabb/wifi/<nod>/`.
 
@@ -48,6 +50,8 @@ pub const SHOW_NAME: &str = "natlabb-wifi-show";
 pub const AP_IFACE: &str = "wlan0";
 /// Bryggan för ett SSID med VLAN.
 pub const VLAN_BRIDGE: &str = "wlanbr";
+/// Så många nätnamn kan en accesspunkt ha.
+pub const MAX_SSIDS: usize = 4;
 /// Lösenordet en ny accesspunkt får.
 pub const DEFAULT_PASSWORD: &str = "natlabb123";
 pub const DEFAULT_SSID: &str = "natlabb";
@@ -90,6 +94,63 @@ pub struct ApConfig {
     /// VLAN på kablarna för det trådlösa nätet. `None` = otaggat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vlan: Option<u16>,
+    /// Nätnamnet skickas inte ut (dolt nät).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Datorerna i nätet når inte varandra genom accesspunkten.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub isolate: bool,
+    /// Fler nätnamn utöver det första (högst [`MAX_SSIDS`] allt som allt).
+    #[serde(rename = "ssids", skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<Ssid>,
+    /// Roaminggrupp. Accesspunkter med samma grupp hörs av samma datorer. Tom =
+    /// ingen grupp.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// Snabb övergång (802.11r) i gruppen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
+}
+
+/// Ett nätnamn utöver accesspunktens första.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Ssid {
+    pub ssid: String,
+    pub security: Security,
+    /// Som [`ApConfig::password`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub isolate: bool,
+}
+
+/// Ett av accesspunktens nät, det första eller ett extra.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Net<'a> {
+    /// 0 är det första.
+    pub index: usize,
+    pub ssid: &'a str,
+    pub security: Security,
+    pub password: &'a str,
+    pub vlan: Option<u16>,
+    pub hidden: bool,
+    pub isolate: bool,
+}
+
+impl<'a> Net<'a> {
+    /// Lösenordet som används.
+    pub fn key(&self) -> &'a str {
+        if self.password.is_empty() {
+            DEFAULT_PASSWORD
+        } else {
+            self.password
+        }
+    }
 }
 
 impl Default for ApConfig {
@@ -100,6 +161,11 @@ impl Default for ApConfig {
             password: String::new(),
             channel: 6,
             vlan: None,
+            hidden: false,
+            isolate: false,
+            extra: Vec::new(),
+            group: String::new(),
+            fast: false,
         }
     }
 }
@@ -113,6 +179,63 @@ impl ApConfig {
             &self.password
         }
     }
+
+    /// Alla nät som accesspunkten sänder, det första först.
+    pub fn nets(&self) -> Vec<Net<'_>> {
+        let mut out = vec![Net {
+            index: 0,
+            ssid: &self.ssid,
+            security: self.security,
+            password: &self.password,
+            vlan: self.vlan,
+            hidden: self.hidden,
+            isolate: self.isolate,
+        }];
+        out.extend(self.extra.iter().enumerate().map(|(i, s)| Net {
+            index: i + 1,
+            ssid: &s.ssid,
+            security: s.security,
+            password: &s.password,
+            vlan: s.vlan,
+            hidden: s.hidden,
+            isolate: s.isolate,
+        }));
+        out
+    }
+
+    /// Nätet som en dator med valet `ssid` loggar in på (tomt = det första).
+    pub fn net(&self, ssid: &str) -> Option<Net<'_>> {
+        let nets = self.nets();
+        if ssid.is_empty() {
+            return nets.first().copied();
+        }
+        nets.into_iter().find(|n| n.ssid == ssid)
+    }
+
+    /// Roaminggruppen utan blanktecken runt om.
+    pub fn group(&self) -> &str {
+        self.group.trim()
+    }
+
+    /// VLAN:en i näten, en gång var och i nätens ordning.
+    pub fn vlans(&self) -> Vec<u16> {
+        let mut out: Vec<u16> = Vec::new();
+        for v in self.nets().iter().filter_map(|n| n.vlan) {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    /// Bryggan för nät med VLAN `vid`.
+    pub fn vlan_bridge(&self, vid: u16) -> String {
+        if self.vlan == Some(vid) {
+            VLAN_BRIDGE.into()
+        } else {
+            format!("{VLAN_BRIDGE}{vid}")
+        }
+    }
 }
 
 /// Datorns ände av en trådlös länk.
@@ -122,6 +245,9 @@ pub struct WifiLogin {
     /// Lösenordet datorn använder. Tomt = accesspunktens.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub password: String,
+    /// Nätet datorn loggar in på. Tomt = accesspunktens första.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ssid: String,
 }
 
 /// Ett lösenord för WPA2 eller WPA3 som går att skriva i båda konfigurationerna.
@@ -140,10 +266,14 @@ pub fn ap(n: &Node) -> Option<&ApConfig> {
     let c = n.ns.ap.as_ref()?;
     (n.kind == NodeKind::Host
         && n.creates_netns()
-        && ssid_ok(&c.ssid)
         && CHANNELS.contains(&c.channel)
-        && (c.security == Security::Open || password_ok(c.key()))
-        && c.vlan.is_none_or(|v| (1..=4094).contains(&v)))
+        && c.extra.len() < MAX_SSIDS
+        && c.nets().iter().all(|x| {
+            ssid_ok(x.ssid)
+                && (x.security == Security::Open || password_ok(x.key()))
+                && x.vlan.is_none_or(|v| (1..=4094).contains(&v))
+        })
+        && !crate::wifi_roam::duplicate_ssid(c))
     .then_some(c)
 }
 
@@ -236,49 +366,112 @@ pub fn dir_ok(d: &str) -> bool {
 /// `hostapd.conf` för accesspunkten.
 pub fn hostapd_conf(n: &Node, c: &ApConfig) -> String {
     let dir = node_dir(&n.name);
-    let bridge = if c.vlan.is_some() {
-        VLAN_BRIDGE
-    } else {
-        n.ns.bridge_name()
+    let bridge = |vlan: Option<u16>| match vlan {
+        Some(v) => c.vlan_bridge(v),
+        None => n.ns.bridge_name().to_string(),
     };
     let mode = if c.channel > 14 { "a" } else { "g" };
-    let mut out = format!(
-        "# Nätlabb: accesspunkten.\ninterface={AP_IFACE}\ndriver=nl80211\nbridge={bridge}\n\
-         ctrl_interface={dir}/ctrl\nssid={}\nhw_mode={mode}\nchannel={}\nieee80211n=1\nwmm_enabled=1\n\
-         auth_algs=1\n",
-        c.ssid, c.channel
-    );
-    match c.security {
-        Security::Open => {}
-        Security::Wpa2 => out.push_str(&format!(
-            "wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase={}\n",
-            c.key()
-        )),
-        Security::Wpa3 => out.push_str(&format!(
-            "wpa=2\nwpa_key_mgmt=SAE\nrsn_pairwise=CCMP\nieee80211w=2\nsae_password={}\n",
-            c.key()
-        )),
+    let mut out = String::new();
+    for net in c.nets() {
+        if net.index == 0 {
+            out.push_str(&format!(
+                "# Nätlabb: accesspunkten.\ninterface={AP_IFACE}\ndriver=nl80211\nbridge={}\n\
+                 ctrl_interface={dir}/ctrl\nssid={}\nhw_mode={mode}\nchannel={}\nieee80211n=1\nwmm_enabled=1\n\
+                 auth_algs=1\n",
+                bridge(net.vlan),
+                net.ssid,
+                c.channel
+            ));
+        } else {
+            out.push_str(&format!(
+                "bss={}\nbridge={}\nctrl_interface={dir}/ctrl\nssid={}\nwmm_enabled=1\nauth_algs=1\n",
+                crate::wifi_roam::bss_iface(net.index),
+                bridge(net.vlan),
+                net.ssid
+            ));
+        }
+        let fast = c.fast && !c.group().is_empty() && net.security != Security::Open;
+        match net.security {
+            Security::Open => {}
+            Security::Wpa2 => out.push_str(&format!(
+                "wpa=2\nwpa_key_mgmt=WPA-PSK{}\nrsn_pairwise=CCMP\nwpa_passphrase={}\n",
+                if fast { " FT-PSK" } else { "" },
+                net.key()
+            )),
+            Security::Wpa3 => out.push_str(&format!(
+                "wpa=2\nwpa_key_mgmt=SAE{}\nrsn_pairwise=CCMP\nieee80211w=2\nsae_password={}\n",
+                if fast { " FT-SAE" } else { "" },
+                net.key()
+            )),
+        }
+        if crate::wifi_roam::fixed_bssid(c) {
+            out.push_str(&format!(
+                "bssid={}\n",
+                crate::wifi_roam::bssid(&n.name, net.index)
+            ));
+        }
+        if net.hidden {
+            out.push_str("ignore_broadcast_ssid=1\n");
+        }
+        if net.isolate {
+            out.push_str("ap_isolate=1\n");
+        }
+        if fast {
+            out.push_str(&crate::wifi_roam::ft_conf(n, c, &net));
+        }
     }
     out
 }
 
-/// `wpa_supplicant`-konfigurationen för en trådlös dator.
-pub fn supplicant_conf(node: &str, c: &ApConfig, login: &WifiLogin) -> String {
+/// `wpa_supplicant`-konfigurationen för en trådlös dator. `roam` är det som
+/// behövs när accesspunkten ingår i en roaminggrupp.
+pub fn supplicant_conf(
+    node: &str,
+    c: &ApConfig,
+    login: &WifiLogin,
+    roam: Option<&crate::wifi_roam::Roaming>,
+) -> String {
     let dir = node_dir(node);
+    // Ett nät som inte finns ger en dator som inte kommer in (validate säger till).
+    let net = c.net(&login.ssid).unwrap_or(Net {
+        ssid: &login.ssid,
+        ..c.nets()[0]
+    });
     let password = if login.password.is_empty() {
-        c.key()
+        net.key()
     } else {
         &login.password
     };
-    let security = match c.security {
+    let fast = if roam.is_some_and(|r| r.fast) { "FT-" } else { "" };
+    let security = match net.security {
         Security::Open => "  key_mgmt=NONE\n".to_string(),
-        Security::Wpa2 => format!("  key_mgmt=WPA-PSK\n  proto=RSN\n  psk=\"{password}\"\n"),
-        Security::Wpa3 => format!("  key_mgmt=SAE\n  ieee80211w=2\n  sae_password=\"{password}\"\n"),
+        Security::Wpa2 => {
+            let mgmt = if fast.is_empty() { "WPA-PSK" } else { "FT-PSK" };
+            format!("  key_mgmt={mgmt}\n  proto=RSN\n  psk=\"{password}\"\n")
+        }
+        Security::Wpa3 => {
+            format!("  key_mgmt={fast}SAE\n  ieee80211w=2\n  sae_password=\"{password}\"\n")
+        }
     };
+    let mut more = String::new();
+    if net.hidden {
+        more.push_str("  scan_ssid=1\n");
+    }
+    let mut freqs = frequency(c.channel).to_string();
+    if let Some(r) = roam {
+        freqs = r
+            .frequencies
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        // Första anslutningen går till accesspunkten i ritningen; startskriptet
+        // tar sedan bort valet så att datorn kan byta.
+        more.push_str(&format!("  bssid={}\n", r.preferred));
+    }
     format!(
-        "# Nätlabb: trådlös dator.\nctrl_interface={dir}/ctrl\nnetwork={{\n  ssid=\"{}\"\n  scan_freq={}\n{security}}}\n",
-        c.ssid,
-        frequency(c.channel)
+        "# Nätlabb: trådlös dator.\nctrl_interface={dir}/ctrl\nnetwork={{\n  ssid=\"{}\"\n  scan_freq={freqs}\n{security}{more}}}\n",
+        net.ssid
     )
 }
 
@@ -425,7 +618,7 @@ else
     iw dev "$2" link 2>/dev/null || true
 fi
 echo "--- logg ---"
-tail -n 30 "$d/log" 2>/dev/null || true
+tail -n 300 "$d/log" 2>/dev/null || true
 "#
 }
 
@@ -465,14 +658,19 @@ pub fn ap_setup_argv(n: &Node, c: &ApConfig) -> Vec<String> {
     )
 }
 
-pub fn sta_setup_argv(node: &str, c: &ApConfig, login: &WifiLogin) -> Vec<String> {
+pub fn sta_setup_argv(
+    node: &str,
+    c: &ApConfig,
+    login: &WifiLogin,
+    roam: Option<&crate::wifi_roam::Roaming>,
+) -> Vec<String> {
     script_argv(
         setup_script(),
         SETUP_NAME,
         &[
             &node_dir(node),
             "wpa.conf",
-            &base64(&supplicant_conf(node, c, login)),
+            &base64(&supplicant_conf(node, c, login, roam)),
         ],
     )
 }
@@ -508,7 +706,9 @@ pub fn start_line(argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, "sh", "-c", script, ..] if *script == ap_script() => {
             Some(format!("startar accesspunkten på {ns}"))
         }
-        ["ip", "netns", "exec", ns, "sh", "-c", script, ..] if *script == sta_script() => {
+        ["ip", "netns", "exec", ns, "sh", "-c", script, ..]
+            if *script == sta_script() || *script == crate::wifi_roam::start_script() =>
+        {
             Some(format!("kopplar upp {ns} trådlöst"))
         }
         _ => None,
@@ -532,6 +732,8 @@ pub struct Status {
     pub clients: Vec<Client>,
     /// Datorns anslutning: SSID, om den är ansluten.
     pub ssid: Option<String>,
+    /// Accesspunktens adress (BSSID), om datorn är ansluten.
+    pub bssid: Option<String>,
     pub signal: Option<i32>,
     pub log: Vec<String>,
 }
@@ -560,7 +762,10 @@ pub fn parse_status(out: &str) -> Status {
             });
             continue;
         }
-        connected |= l.starts_with("Connected to ");
+        if let Some(rest) = l.strip_prefix("Connected to ") {
+            connected = true;
+            s.bssid = rest.split_whitespace().next().map(String::from);
+        }
         let t = l.trim();
         if let Some(v) = t.strip_prefix("SSID: ") {
             s.ssid = Some(v.to_string());
@@ -620,17 +825,25 @@ pub fn problems(t: &Topology, module: bool, programs: bool) -> Vec<(bool, NodeId
             )));
         }
         let mut wrong = |m: &str| out.push((true, n.id, format!("Accesspunkten {name}: {m}")));
-        if !ssid_ok(&c.ssid) {
-            wrong("SSID ska vara 1 till 32 byte utan citattecken och bakstreck.");
-        }
         if !CHANNELS.contains(&c.channel) {
             wrong("kanalen ska vara 1-11, 36, 40, 44 eller 48.");
         }
-        if c.security != Security::Open && !password_ok(c.key()) {
-            wrong("lösenordet ska vara 8 till 63 vanliga tecken utan citattecken och bakstreck.");
+        if c.extra.len() >= MAX_SSIDS {
+            wrong("högst fyra nätnamn (SSID).");
         }
-        if c.vlan.is_some_and(|v| !(1..=4094).contains(&v)) {
-            wrong("VLAN ska vara 1 till 4094.");
+        if crate::wifi_roam::duplicate_ssid(c) {
+            wrong("två nät har samma SSID.");
+        }
+        for net in c.nets() {
+            if !ssid_ok(net.ssid) {
+                wrong("SSID ska vara 1 till 32 byte utan citattecken och bakstreck.");
+            }
+            if net.security != Security::Open && !password_ok(net.key()) {
+                wrong("lösenordet ska vara 8 till 63 vanliga tecken utan citattecken och bakstreck.");
+            }
+            if net.vlan.is_some_and(|v| !(1..=4094).contains(&v)) {
+                wrong("VLAN ska vara 1 till 4094.");
+            }
         }
         let cables: Vec<_> = t.links_of(n.id).filter(|l| !l.is_radio()).collect();
         if cables.is_empty() {
@@ -706,6 +919,7 @@ pub fn problems(t: &Topology, module: bool, programs: bool) -> Vec<(bool, NodeId
             ));
         }
     }
+    crate::wifi_roam::problems(t, &mut out);
     out
 }
 
@@ -1057,7 +1271,7 @@ mod tests {
         assert_eq!(crate::allow::check(&other), Ok(()));
         *other.iter_mut().rfind(|a| *a == "nl-pc1").unwrap() = "phy0".into();
         deny(other);
-        let mut setup = sta_setup_argv("pc1", &ApConfig::default(), &WifiLogin::default());
+        let mut setup = sta_setup_argv("pc1", &ApConfig::default(), &WifiLogin::default(), None);
         setup[4] = "/etc/wpa_supplicant".into();
         deny(setup);
         assert!(!args_ok(&v(&["add", "nl-"])));

@@ -140,7 +140,8 @@ catalog![
     "kubernetes",
     "sr",
     "import",
-    "sdwan"
+    "sdwan",
+    "wifi_roam"
 ];
 
 fn files() -> Vec<(String, String)> {

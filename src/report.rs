@@ -728,18 +728,33 @@ fn wifi(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in &t.nodes {
         let Some(c) = &n.ns.ap else { continue };
-        let clients: Vec<String> = crate::wifi::stations(t, n.id)
-            .iter()
-            .filter_map(|s| name(&s.node.name))
-            .collect();
-        rows.push(vec![
-            n.name.clone(),
-            name(&c.ssid).unwrap_or_default(),
-            tr(c.security.label()).into(),
-            c.channel.to_string(),
-            c.vlan.map(|v| v.to_string()).unwrap_or_default(),
-            clients.join(", "),
-        ]);
+        let stations = crate::wifi::stations(t, n.id);
+        for net in c.nets() {
+            let clients: Vec<String> = stations
+                .iter()
+                .filter(|s| c.net(&s.login.ssid).is_some_and(|x| x.index == net.index))
+                .filter_map(|s| name(&s.node.name))
+                .collect();
+            let mut security = tr(net.security.label()).to_string();
+            for (on, what) in [
+                (net.hidden, tr("dolt")),
+                (net.isolate, tr("klientisolering")),
+                (c.fast && !c.group().is_empty(), "802.11r"),
+            ] {
+                if on {
+                    security.push_str(&format!(", {what}"));
+                }
+            }
+            rows.push(vec![
+                n.name.clone(),
+                name(net.ssid).unwrap_or_default(),
+                security,
+                c.channel.to_string(),
+                net.vlan.map(|v| v.to_string()).unwrap_or_default(),
+                name(c.group()).unwrap_or_default(),
+                clients.join(", "),
+            ]);
+        }
     }
     rows
 }
@@ -1344,6 +1359,7 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Skydd"),
             tr("Kanal"),
             tr("VLAN"),
+            tr("Roaminggrupp"),
             tr("Datorer"),
         ],
         &wifi(t),
@@ -2258,6 +2274,9 @@ mod tests {
             plant(&mut a.password, secret());
             let mut ap = crate::wifi::ApConfig::default();
             plant(&mut ap.password, secret());
+            let mut extra = crate::wifi::Ssid::default();
+            plant(&mut extra.password, secret());
+            ap.extra.push(extra);
             let mut tunnel = crate::gre::Gre {
                 name: "tunnel0".into(),
                 ..Default::default()

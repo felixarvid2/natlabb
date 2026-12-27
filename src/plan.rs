@@ -55,6 +55,7 @@ use crate::vrrp;
 use crate::wan;
 use crate::webcert;
 use crate::wifi;
+use crate::wifi_roam;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -938,18 +939,25 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     steps.extend(step(&title, c));
 
     // Radiokorten skapas i accesspunktens namnrymd och flyttas sedan till
-    // datorerna, så att datorns egna namnrymd aldrig ser dem.
+    // datorerna, så att datorns egna namnrymd aldrig ser dem. En roaminggrupps
+    // kort skapas alla i den första accesspunktens namnrymd, så att de hör
+    // varandra.
     let mut ifaces: Vec<KIface> = Vec::new();
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         let ap_ns = Some(n.name.as_str());
-        c.push(in_ns_v(ap_ns, wifi::radio_argv("add", &n.name)));
+        let lead = wifi_roam::leader(phys, n.id).map_or(n.name.as_str(), |l| l.name.as_str());
+        let lead_ns = Some(lead);
+        c.push(in_ns_v(lead_ns, wifi::radio_argv("add", &n.name)));
+        if lead != n.name {
+            c.push(in_ns_v(lead_ns, wifi::move_argv(&n.name, &n.name)));
+        }
         c.push(in_ns_v(ap_ns, wifi::iface_argv(&n.name, wifi::AP_IFACE)));
         for s in wifi::stations(phys, n.id) {
             let ns = s.node.netns();
-            c.push(in_ns_v(ap_ns, wifi::radio_argv("add", &s.node.name)));
-            c.push(in_ns_v(ap_ns, wifi::move_argv(&s.node.name, &s.node.name)));
+            c.push(in_ns_v(lead_ns, wifi::radio_argv("add", &s.node.name)));
+            c.push(in_ns_v(lead_ns, wifi::move_argv(&s.node.name, &s.node.name)));
             c.push(in_ns_v(ns, wifi::iface_argv(&s.node.name, s.iface)));
             if let Some((ep, _)) = s.link.ends_for(s.node.id) {
                 ifaces.push(KIface {
@@ -960,12 +968,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 });
             }
         }
-        // Ett SSID med VLAN får en egen brygga med taggade undergränssnitt på
-        // kablarna.
-        if cfg.vlan.is_some() {
-            let br = wifi::VLAN_BRIDGE;
-            c.push(in_ns(ap_ns, &["ip", "link", "add", "name", br, "type", "bridge"]));
-            c.push(in_ns(ap_ns, &["ip", "link", "set", br, "up"]));
+        // Varje VLAN bland näten får en egen brygga med taggade
+        // undergränssnitt på kablarna.
+        for vid in cfg.vlans() {
+            let br = cfg.vlan_bridge(vid);
+            c.push(in_ns(
+                ap_ns,
+                &["ip", "link", "add", "name", &br, "type", "bridge"],
+            ));
+            c.push(in_ns(ap_ns, &["ip", "link", "set", &br, "up"]));
         }
     }
     steps.extend(step("Trådlösa radiokort", c));
@@ -1818,7 +1829,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         let ns = Some(n.name.as_str());
-        if let Some(vid) = cfg.vlan {
+        for vid in cfg.vlans() {
+            let br = cfg.vlan_bridge(vid);
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
                 let Some(p) = port else { continue };
@@ -1830,10 +1842,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         "ip", "link", "add", "link", &p.ifname, "name", &sub, "type", "vlan", "id", &id,
                     ],
                 ));
-                c.push(in_ns(
-                    ns,
-                    &["ip", "link", "set", &sub, "master", wifi::VLAN_BRIDGE],
-                ));
+                c.push(in_ns(ns, &["ip", "link", "set", &sub, "master", &br]));
                 c.push(in_ns(ns, &["ip", "link", "set", &sub, "up"]));
             }
         }
@@ -1843,11 +1852,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         for s in wifi::stations(phys, n.id) {
-            c.push(cmd_v(wifi::sta_setup_argv(&s.node.name, cfg, s.login)));
-            c.push(in_ns_v(
-                s.node.netns(),
-                wifi::sta_start_argv(&s.node.name, s.iface),
-            ));
+            let roam = wifi_roam::roaming(phys, n.id, &s.login.ssid);
+            c.push(cmd_v(wifi::sta_setup_argv(
+                &s.node.name,
+                cfg,
+                s.login,
+                roam.as_ref(),
+            )));
+            let start = if roam.is_some() {
+                wifi_roam::start_argv(&s.node.name, s.iface)
+            } else {
+                wifi::sta_start_argv(&s.node.name, s.iface)
+            };
+            c.push(in_ns_v(s.node.netns(), start));
         }
     }
     steps.extend(step("Trådlöst nät", c));
@@ -3691,7 +3708,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(wifi::stop_argv(&n.name))));
         c.push(ign(in_ns_v(ns, wifi::radio_argv("del", &n.name))));
         c.push(ign(cmd(&["rm", "-rf", &wifi::node_dir(&n.name)])));
-        if let Some(vid) = cfg.vlan.filter(|_| !dirty(n.id)) {
+        for vid in cfg.vlans().into_iter().filter(|_| !dirty(n.id)) {
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
                 if let Some(p) = port {
@@ -3699,7 +3716,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                     c.push(ign(in_ns(ns, &["ip", "link", "del", &sub])));
                 }
             }
-            c.push(ign(in_ns(ns, &["ip", "link", "del", wifi::VLAN_BRIDGE])));
+            c.push(ign(in_ns(ns, &["ip", "link", "del", &cfg.vlan_bridge(vid)])));
         }
     }
     if !c.is_empty() {

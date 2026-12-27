@@ -7,6 +7,7 @@
 - **SD-WAN:** krypterade tunnlar (WireGuard) mellan upp till åtta routrar med flera förbindelser. Varje programklass får den väg som håller dess krav på förlust, fördröjning och jitter, och byter själv när en förbindelse blir dålig. Fönstret SD-WAN, `show sdwan`, `natlabb sdwan` och ny mall: `sdwan`.
 - **Klassrumsläge:** läraren gör uppdrag och prov med facit, poäng, ledtrådar och frågor. Eleverna lämnar in en `.natsvar`-fil, och Nätlabb rättar en hel mapp med översikt, vanliga fel och export till CSV och HTML. Inget skickas över nätet. `natlabb klassrum`.
 - **IP-telefoni:** en telefonväxel (Asterisk) och IP-telefoner (baresip) som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Fönstret Telefoni ringer, mäter förlust, jitter och MOS och spelar upp ljudet som kom fram. Nytt kommando: `natlabb ring`. Ny mall: `telefoni`.
+- **Trådlöst:** upp till fyra nätnamn (SSID) per accesspunkt med egna VLAN, roaming mellan accesspunkter med Flytta till och 802.11r, feltest för accesspunkter och `show wlan summary`. Ny mall: `tradlost-kontor`.
 
 ## 0.12.0
 

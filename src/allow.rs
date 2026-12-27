@@ -2927,6 +2927,8 @@ enum Script {
     WifiSta,
     WifiStop,
     WifiShow,
+    WifiStaRoam,
+    WifiRoam,
     Pcap,
     Fdb,
     AzInstall,
@@ -3295,6 +3297,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::wifi::sta_script(), Script::WifiSta),
             (crate::wifi::stop_script(), Script::WifiStop),
             (crate::wifi::show_script(), Script::WifiShow),
+            (crate::wifi_roam::start_script(), Script::WifiStaRoam),
+            (crate::wifi_roam::roam_script(), Script::WifiRoam),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
             (crate::frr::neighbors6_script(), Script::FrrShow),
@@ -4689,6 +4693,28 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                     need_name("Gränssnittet", iface)
                 }
                 _ => Err("skriptet tar nodens katalog, gränssnittet och ap eller sta".into()),
+            }
+        }
+        Script::WifiStaRoam => {
+            need_ns(ctx, "den trådlösa datorns startskript")?;
+            match rest {
+                [n, dir, iface] if n == crate::wifi_roam::START_NAME && crate::wifi::dir_ok(dir) => {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("startskriptet tar nodens katalog och gränssnittet".into()),
+            }
+        }
+        Script::WifiRoam => {
+            need_ns(ctx, "skriptet som byter accesspunkt")?;
+            match rest {
+                [n, dir, iface, bssid]
+                    if n == crate::wifi_roam::ROAM_NAME
+                        && crate::wifi::dir_ok(dir)
+                        && crate::wifi_roam::bssid_ok(bssid) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("bytet tar nodens katalog, gränssnittet och ett BSSID".into()),
             }
         }
         Script::PsGuard => {

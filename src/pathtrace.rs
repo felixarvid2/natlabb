@@ -772,6 +772,7 @@ fn edit_iface(
         dot1x_password: None,
         wifi: None,
         wifi_password: None,
+        wifi_ssid: None,
         stp_cost: None,
         stp_priority: None,
         voice_vlan: None,
@@ -865,6 +866,7 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         dot1x_password: None,
         wifi: None,
         wifi_password: None,
+        wifi_ssid: None,
         stp_cost: None,
         stp_priority: None,
         voice_vlan: None,
@@ -4409,6 +4411,9 @@ fn trace_with(
     // Varje bond är en enda kabel.
     let logical = crate::bond::logical(t);
     let t: &Topology = &logical;
+    // Trådlösa datorer spåras via den accesspunkt de är anslutna till.
+    let moved = live.map(|l| crate::wifi_roam::associated(t, &l.wifi));
+    let t: &Topology = moved.as_deref().unwrap_or(t);
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }

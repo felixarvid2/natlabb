@@ -98,6 +98,8 @@ pub enum Fault {
     Vrrp(NodeId, bool),
     /// En routingdemon (FRR) i noden stoppas eller kraschar (`true`).
     Daemon(NodeId, String, bool),
+    /// Accesspunkten slutar sända (dess hostapd stoppas).
+    AccessPoint(NodeId),
 }
 
 fn name_of(t: &Topology, id: NodeId) -> String {
@@ -176,6 +178,7 @@ pub fn spec(t: &Topology, f: &Fault) -> String {
             let verb = if *crash { "krascha" } else { "tjanst" };
             format!("{verb} {}:{d}", name_of(t, *n))
         }
+        Fault::AccessPoint(n) => format!("accesspunkt {}", name_of(t, *n)),
     }
 }
 
@@ -195,6 +198,7 @@ pub fn label(t: &Topology, f: &Fault) -> String {
         }
         Fault::Switch(n) => format!("Stäng av switchen {}", name_of(t, *n)),
         Fault::Router(n) => format!("Stäng av routern {}", name_of(t, *n)),
+        Fault::AccessPoint(n) => format!("Stäng av accesspunkten {}", name_of(t, *n)),
         Fault::Service(n, i) => {
             let what = t
                 .node(*n)
@@ -228,6 +232,12 @@ pub fn choices(t: &Topology) -> Vec<Fault> {
             .iter()
             .filter(|n| is_router(n))
             .map(|n| Fault::Router(n.id)),
+    );
+    v.extend(
+        t.nodes
+            .iter()
+            .filter(|n| crate::wifi::ap(n).is_some())
+            .map(|n| Fault::AccessPoint(n.id)),
     );
     for n in t.nodes.iter().filter(|n| n.creates_netns()) {
         v.extend((0..n.ns.services.len()).map(|i| Fault::Service(n.id, i)));
@@ -291,6 +301,10 @@ pub fn parse_fault(t: &Topology, s: &str) -> Result<Fault> {
         "router" => {
             let n = node_named(t, rest)?;
             all.iter().find(|f| **f == Fault::Router(n.id)).cloned()
+        }
+        "accesspunkt" => {
+            let n = node_named(t, rest)?;
+            all.iter().find(|f| **f == Fault::AccessPoint(n.id)).cloned()
         }
         "tjanst" | "tjänst" | "daemon" | "stoppa" | "krascha" => {
             let kind = kind.to_lowercase();
@@ -459,6 +473,11 @@ pub fn commands(t: &Topology, opts: &PlanOptions, faults: &[Fault], live: &Live)
                 }
                 c.fault.push(in_ns(&ns, kill));
                 stopped.push(in_ns(&ns, start));
+            }
+            Fault::AccessPoint(id) => {
+                let ns = name_of(t, *id);
+                c.fault.push(in_ns(&ns, crate::wifi::stop_argv(&ns)));
+                stopped.push(in_ns(&ns, crate::wifi::ap_start_argv(&ns)));
             }
         }
     }
@@ -760,12 +779,14 @@ pub fn guard_cmd_ok(restore: bool, a: &[String]) -> bool {
                 |s: &str, name: &str| matches!(rest, ["sh", "-c", x, n, ..] if *x == s && *n == name);
             if restore {
                 script(frr::start_script(), frr::RESTART_NAME)
+                    || script(crate::wifi::ap_script(), crate::wifi::AP_NAME)
                     || script(vrrp::start_script(), vrrp::START_NAME)
                     || script(probe::clean_script(), probe::CLEAN_NAME)
                     || services::pid_in_argv(rest).is_some()
                         && !script(services::stop_script(), services::STOP_NAME)
             } else {
                 matches!(rest, ["pkill", "-F", _] | ["pkill", "-9", "-F", _])
+                    || script(crate::wifi::stop_script(), crate::wifi::STOP_NAME)
                     || script(vrrp::stop_script(), vrrp::STOP_NAME)
                     || script(probe::crash_script(), probe::CRASH_NAME)
             }
@@ -974,13 +995,28 @@ fn connected(t: &Topology, faults: &[Fault], a: NodeId, b: NodeId) -> bool {
     let dead: BTreeSet<NodeId> = faults
         .iter()
         .filter_map(|f| match f {
-            Fault::Switch(n) | Fault::Router(n) => Some(*n),
+            Fault::Switch(n) | Fault::Router(n) | Fault::AccessPoint(n) => Some(*n),
             _ => None,
         })
         .collect();
+    // En dator vars accesspunkt försvinner går över till en annan i gruppen.
+    let mut at = BTreeMap::new();
+    for f in faults {
+        let Fault::AccessPoint(ap) = f else { continue };
+        for s in crate::wifi::stations(t, *ap) {
+            let other = crate::wifi_roam::targets(t, *ap, &s.login.ssid)
+                .into_iter()
+                .find(|x| !dead.contains(&x.ap));
+            if let Some(x) = other {
+                at.insert(s.node.name.clone(), x.name);
+            }
+        }
+    }
+    let t = &crate::wifi_roam::associated(t, &at);
     let forwards = |id: NodeId| {
-        t.node(id)
-            .is_some_and(|n| n.kind.is_switch() || n.kind == NodeKind::External || is_router(n))
+        t.node(id).is_some_and(|n| {
+            n.kind.is_switch() || n.kind == NodeKind::External || n.ns.ap.is_some() || is_router(n)
+        })
     };
     let mut seen = BTreeSet::from([a]);
     let mut queue = VecDeque::from([a]);
@@ -1025,6 +1061,11 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
                 out.insert(protocol(d).into());
             }
             Fault::Service(..) => {}
+            Fault::AccessPoint(n) => {
+                if crate::wifi_roam::members(t, *n).len() > 1 {
+                    out.insert("roaming".into());
+                }
+            }
         }
     }
     for g in &groups {

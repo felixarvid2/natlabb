@@ -98,6 +98,9 @@ pub struct NodeState {
     /// LLDP-grannarna: `"port: namn port"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lldp: BTreeSet<String>,
+    /// Trådlösa datorers anslutning: `"ansluten till ap1 (Kontor)"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub wifi: BTreeSet<String>,
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
@@ -437,6 +440,9 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             continue;
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
+        if !s.missing {
+            s.wifi = crate::wifi_roam::snapshot_lines(t, n.id, run);
+        }
         if !s.missing
             && crate::nat64::of(n).is_some()
             && let Ok(out) = run(&crate::nat64::show_argv(&n.name))
@@ -1280,6 +1286,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.lldp.difference(&x.lldp) {
             d.add(name, format!("LLDP-granne ny: {new}"));
+        }
+        for gone in x.wifi.difference(&y.wifi) {
+            d.add(name, format!("Trådlöst inte längre {gone}"));
+        }
+        for new in y.wifi.difference(&x.wifi) {
+            d.add(name, format!("Trådlöst nu {new}"));
         }
         for gone in x.isis.difference(&y.isis) {
             d.add(name, format!("IS-IS-granne borta: {gone}"));

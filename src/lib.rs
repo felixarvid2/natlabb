@@ -122,6 +122,7 @@ pub mod vrrp;
 pub mod wan;
 pub mod webcert;
 pub mod wifi;
+pub mod wifi_roam;
 
 #[cfg(feature = "gui")]
 pub mod gui;
