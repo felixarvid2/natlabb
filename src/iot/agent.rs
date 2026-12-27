@@ -228,7 +228,7 @@ fn device(c: &DeviceConfig) -> anyhow::Result<()> {
         user: c.user.clone(),
         password: c.password.clone(),
     };
-    retry(|| {
+    retry(crate::trafik::agent::namespace_alive, || {
         let will = Will {
             topic: &c.status_topic,
             payload: "offline",
@@ -241,10 +241,10 @@ fn device(c: &DeviceConfig) -> anyhow::Result<()> {
 }
 
 /// Ansluter om efter ett fel, tills namnrymden är borta.
-fn retry(mut session: impl FnMut() -> anyhow::Result<()>) {
+fn retry(running: impl Fn() -> bool, mut session: impl FnMut() -> anyhow::Result<()>) {
     let mut wait = 1;
     let mut last = String::new();
-    while crate::trafik::agent::namespace_alive() {
+    while running() {
         let start = Instant::now();
         if let Err(e) = session() {
             let text = format!("{e:#}");
@@ -263,6 +263,40 @@ fn retry(mut session: impl FnMut() -> anyhow::Result<()>) {
 }
 
 // ------------------------------------------------------------ motorn
+
+/// Mäklarens process enligt pid-filen. Motorn slutar när den är borta, så att
+/// det räcker att stoppa mäklaren (som när ett bygge ångras).
+pub struct Watch {
+    file: std::path::PathBuf,
+    pid: String,
+}
+
+impl Watch {
+    pub fn new(file: &Path) -> Watch {
+        Watch {
+            file: file.to_path_buf(),
+            pid: read_pid(file),
+        }
+    }
+    /// Falskt när filen är borta eller pekar på en annan process, eller när
+    /// processen har slutat.
+    pub fn alive(&self) -> bool {
+        !self.pid.is_empty()
+            && read_pid(&self.file) == self.pid
+            && std::fs::read_to_string(format!("/proc/{}/stat", self.pid))
+                .is_ok_and(|s| !s.rsplit_once(") ").is_some_and(|x| x.1.starts_with(['Z', 'X'])))
+    }
+}
+
+fn read_pid(file: &Path) -> String {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let pid = text.trim();
+    if pid.bytes().all(|b| b.is_ascii_digit()) {
+        pid.to_string()
+    } else {
+        String::new()
+    }
+}
 
 /// Är villkoret uppfyllt av meddelandet? `None` om fältet saknas.
 pub fn holds(rule: &Rule, payload: &str) -> Option<bool> {
@@ -333,7 +367,8 @@ fn emit(truncate: bool, lines: &[String]) -> bool {
         .is_ok()
 }
 
-fn engine(c: &EngineConfig) -> anyhow::Result<()> {
+fn engine(c: &EngineConfig, broker: Option<&Watch>) -> anyhow::Result<()> {
+    let running = || crate::trafik::agent::namespace_alive() && broker.is_none_or(Watch::alive);
     let mut log = Log::default();
     let mut active = vec![false; c.rules.len()];
     let link = Link {
@@ -344,11 +379,11 @@ fn engine(c: &EngineConfig) -> anyhow::Result<()> {
         user: c.user.clone(),
         password: c.password.clone(),
     };
-    retry(|| {
+    retry(running, || {
         let mut client = open(&link, "natlabb-motor", None)?;
         client.subscribe(&["#"])?;
         note("ansluten");
-        while crate::trafik::agent::namespace_alive() {
+        while running() {
             let Some(m) = client.poll()? else { continue };
             let (truncate, lines) = log.add(&m, now());
             ensure!(emit(truncate, &lines), "kunde inte skriva loggen");
@@ -384,7 +419,8 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
     let pid = std::process::id();
     match args.as_slice() {
         ["device"] => device(&config()?),
-        ["motor"] => engine(&config()?),
+        ["motor"] => engine(&config()?, None),
+        ["motor", pid_file] => engine(&config()?, Some(&Watch::new(Path::new(pid_file)))),
         ["send", topic, payload] => {
             ensure!(crate::iot::topic_ok(topic, false), "ogiltigt ämne");
             let mut client = open(&config()?, &format!("natlabb-send-{pid}"), None)?;

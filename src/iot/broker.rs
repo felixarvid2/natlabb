@@ -260,6 +260,7 @@ fi
 setpriv --reuid="$u" --regid="$g" --clear-groups --no-new-privs -- \
     mosquitto -c "$d/etc/mosquitto.conf" </dev/null >>"$d/error.log" 2>&1 &
 echo $! > "$d/service.pid"
+chmod 644 "$d/service.pid"
 i=0
 while ! ss -ltnH "sport = :$port" | grep -q .; do
     i=$((i + 1))
@@ -269,7 +270,8 @@ while ! ss -ltnH "sport = :$port" | grep -q .; do
     fi
     sleep 0.1
 done
-"$exe" iot-agent motor <"$d/motor.json" >>"$d/motor.jsonl" 2>>"$d/motor.log" &
+# Motorn slutar själv när mäklarens process är borta.
+"$exe" iot-agent motor "$d/service.pid" <"$d/motor.json" >>"$d/motor.jsonl" 2>>"$d/motor.log" &
 echo $! > "$d/motor.pid"
 "#
 }

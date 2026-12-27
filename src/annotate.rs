@@ -967,7 +967,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 || *script == crate::iot::device::start_script() =>
         {
             // Startskripten skriver pid-filen i katalogen. Regelmotorn hos
-            // mäklaren slutar själv när namnrymden är borta.
+            // mäklaren slutar själv när mäklarens process är borta.
             let pid = a
                 .get(4)
                 .map(|d| format!("{d}/service.pid"))

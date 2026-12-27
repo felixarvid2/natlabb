@@ -307,6 +307,19 @@ fn iot_maklare_sensorer_regler_och_isolering() {
     check_commands(&t);
     check_last_will(&t);
 
+    step("mäklaren stoppas");
+    let engine = std::fs::read_to_string("/run/natlabb/svc/mqtt/s0/motor.pid").unwrap();
+    let engine = format!("/proc/{}/cmdline", engine.trim());
+    let running = || std::fs::read(&engine).is_ok_and(|c| !c.is_empty());
+    assert!(running(), "{}", logs());
+    // Så ångras ett bygge: bara mäklaren stoppas, och motorn följer med.
+    assert!(common::run(&["pkill", "-F", "/run/natlabb/svc/mqtt/s0/service.pid"]).ok);
+    let end = Instant::now() + Duration::from_secs(30);
+    while running() {
+        assert!(Instant::now() < end, "regelmotorn blev kvar\n{}", logs());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
     step("river");
     lab.teardown();
     for n in NS {

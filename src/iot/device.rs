@@ -48,7 +48,9 @@ pub fn config(t: &Topology, n: &Node) -> Option<DeviceConfig> {
         } else {
             iot::password_or_default(&c.password).to_string()
         },
-        client_id: n.name.chars().take(23).collect(),
+        // Hela namnet: mosquitto tar längre än 23 tecken, och två enheter får
+        // aldrig samma klientnamn.
+        client_id: n.name.clone(),
         kind: c.kind,
         data_topic: iot::data_topic(n),
         status_topic: iot::status_topic(n),

@@ -441,3 +441,33 @@ fn varje_start_har_ett_angra_och_skripten_ar_fasta() {
         }
     }
 }
+
+#[test]
+fn langa_namn_ger_olika_klientnamn() {
+    let (mut t, _, sensor, lamp) = lab();
+    t.node_mut(sensor).unwrap().name = "temperatur-i-lagret-vaning-ett".into();
+    t.node_mut(lamp).unwrap().name = "temperatur-i-lagret-vaning-tva".into();
+    let id = |n| device::config(&t, t.node(n).unwrap()).unwrap().client_id;
+    assert_ne!(id(sensor), id(lamp));
+}
+
+#[test]
+fn motorn_slutar_nar_maklaren_ar_borta() {
+    let file = std::env::temp_dir().join(format!("natlabb-iot-pid-{}", std::process::id()));
+    assert!(!agent::Watch::new(&file).alive());
+    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    std::fs::write(&file, format!("{}\n", child.id())).unwrap();
+    let watch = agent::Watch::new(&file);
+    assert!(watch.alive());
+    // Ett nytt bygge skriver en annan process i filen.
+    std::fs::write(&file, format!("{}\n", std::process::id())).unwrap();
+    assert!(!watch.alive());
+    std::fs::write(&file, format!("{}\n", child.id())).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!watch.alive());
+    std::fs::remove_file(&file).unwrap();
+    assert!(!watch.alive());
+    // Startskriptet ger motorn mäklarens pid-fil.
+    assert!(broker::start_script().contains(r#"iot-agent motor "$d/service.pid""#));
+}
