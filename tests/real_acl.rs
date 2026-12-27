@@ -7,6 +7,7 @@ mod common;
 use std::process::{Child, Command, Stdio};
 
 use common::*;
+use natlabb::acl::v6::{self, Acl6};
 use natlabb::acl::{self, Acl, AclBind};
 use natlabb::deps;
 use natlabb::model::{NodeKind, Topology};
@@ -246,4 +247,180 @@ fn listorna_filtrerar_in_och_ut_och_andras_som_skillnad() {
     drop((_web, _client));
     lab.teardown();
     assert!(!netns_exists(&r), "namnrymden {r} finns kvar");
+}
+
+/// IPv6-adresser på samma labb: `c` är 2001:db8:1::10, `g` 2001:db8:3::11 och
+/// servern 2001:db8:2::10.
+fn acl6_lab(p: &str) -> Topology {
+    let mut t = acl_lab(p);
+    let v6 = |ip: &str| -> String {
+        let net: u8 = ip.split('.').nth(2).unwrap().parse().unwrap();
+        let host = ip.rsplit('.').next().unwrap().split('/').next().unwrap();
+        format!("2001:db8:{net}::{host}/64")
+    };
+    for l in &mut t.links {
+        for e in [&mut l.a, &mut l.b] {
+            let more = v6(&e.iface.addrs[0]);
+            e.iface.addrs.push(more);
+        }
+    }
+    for n in &mut t.nodes {
+        n.ns.disable_ipv6 = false;
+        if !n.ns.gateway.is_empty() {
+            let net: u8 = n.ns.gateway.split('.').nth(2).unwrap().parse().unwrap();
+            n.ns.gateway6 = format!("2001:db8:{net}::1");
+        }
+    }
+    t
+}
+
+fn list6(t: &mut Topology, router: &str, name: &str, lines: &[&str], binds: &[(&str, bool)]) {
+    let mut a = Acl6 {
+        name: name.into(),
+        entries: Vec::new(),
+    };
+    for l in lines {
+        a.insert(v6::parse_entry(l).unwrap()).unwrap();
+    }
+    let n = t.nodes.iter_mut().find(|n| n.name == router).unwrap();
+    n.ns.acls6.push(a);
+    for &(iface, out) in binds {
+        n.ns.acl6_bind.push(AclBind {
+            iface: iface.into(),
+            out,
+            acl: name.into(),
+        });
+    }
+}
+
+fn hits6(router: &str, name: &str, seq: Option<u32>) -> u64 {
+    let argv = v6::counters_argv(router);
+    let o = run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(o.ok, "kunde inte läsa tabellen: {}", o.text());
+    acl::parse_counters(&o.stdout)
+        .iter()
+        .find(|c| c.acl == name && c.seq == seq)
+        .map_or_else(
+            || panic!("ingen räknare för {name} {seq:?}:\n{}", o.stdout),
+            |c| c.packets,
+        )
+}
+
+/// En TCP-server på IPv6, eller en klient som skickar ett destinationsval
+/// (utökningshuvud) före TCP.
+const LISTEN6: &str = "import socket,sys\ns=socket.socket(socket.AF_INET6)\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(('::',int(sys.argv[1])));s.listen()\nwhile True:\n c,_=s.accept();c.sendall(b'hej');c.close()\n";
+const CONNECT6: &str = "import socket,sys\ns=socket.socket(socket.AF_INET6)\nif len(sys.argv)>3: s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_DSTOPTS,bytes([0,0,1,4,0,0,0,0]))\ns.settimeout(2)\ns.connect((sys.argv[1],int(sys.argv[2])))\nsys.exit(0 if s.recv(3)==b'hej' else 1)\n";
+
+fn connects6(from: &str, to: &str, port: u16, extension: bool) -> bool {
+    let port = port.to_string();
+    let mut a = vec!["python3", "-I", "-c", CONNECT6, to, &port];
+    if extension {
+        a.push("x");
+    }
+    ns(from, &a).ok
+}
+
+#[test]
+fn ipv6_listorna_filtrerar_slapper_grannfragor_och_andras() {
+    if !real("ipv6_listorna_filtrerar_slapper_grannfragor_och_andras") {
+        return;
+    }
+    for prog in ["nft", "ping", "python3", "ss"] {
+        if deps::find_in_path(prog).is_none() {
+            println!("SKIPPAR: {prog} saknas");
+            return;
+        }
+    }
+    if !std::path::Path::new("/proc/net/if_inet6").exists() {
+        println!("SKIPPAR: kärnan saknar IPv6");
+        return;
+    }
+    let p = "al6";
+    let (r, c, g, s) = (format!("{p}r"), format!("{p}c"), format!("{p}g"), format!("{p}s"));
+    let web = "2001:db8:2::10";
+    let mut lab = Lab::new();
+    let server = |name: &str| {
+        let child = Command::new("ip")
+            .args(["netns", "exec", name, "python3", "-I", "-c", LISTEN6, "80"])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("kunde inte starta python3");
+        let server = Server(child);
+        for _ in 0..50 {
+            if ns(name, &["ss", "-ltn"]).stdout.contains(":80 ") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        server
+    };
+
+    // 1. In från c: bara webben. Grannfrågorna släpps av de dolda reglerna.
+    let mut first = acl6_lab(p);
+    list6(
+        &mut first,
+        &r,
+        "WEBB6",
+        &["permit tcp any host 2001:db8:2::10 eq 80"],
+        &[("eth0", false)],
+    );
+    lab.apply(&first);
+    passes(&g, web);
+    refused(&c, web);
+    let _web = server(&s);
+    wait_until("webben nås från c", || connects6(&c, web, 80, false));
+    assert!(
+        connects6(&c, web, 80, true),
+        "utökningshuvudet ska inte hindra att TCP känns igen"
+    );
+    assert!(hits6(&r, "WEBB6", Some(10)) >= 2);
+    assert!(hits6(&r, "WEBB6", None) >= 2);
+    // IPv4 berörs inte.
+    passes(&c, WEB);
+
+    // 2. Skillnad: ut mot servern, med en ekorad och en deny före.
+    let mut second = acl6_lab(p);
+    list6(
+        &mut second,
+        &r,
+        "UT6",
+        &[
+            "deny icmp host 2001:db8:3::11 any echo-request",
+            "permit icmp any any echo-request",
+        ],
+        &[("eth1", true)],
+    );
+    lab.apply_diff(&first, &second);
+    passes(&c, web);
+    refused(&g, web);
+    assert!(!connects6(&c, web, 80, false), "TCP står inte i listan ut");
+    passes(&r, web); // routerns egna paket prövas inte ut
+    assert!(hits6(&r, "UT6", Some(10)) >= 2);
+    assert!(hits6(&r, "UT6", Some(20)) >= 1);
+    assert!(hits6(&r, "UT6", None) >= 1);
+    assert!(!ns(&r, &["nft", "list", "table", "ip", "natlabb_acl"]).ok);
+
+    let argv = v6::reset_argv(&r);
+    assert!(run(&argv.iter().map(String::as_str).collect::<Vec<_>>()).ok);
+    assert_eq!(hits6(&r, "UT6", None), 0);
+
+    // 3. Utan listor finns ingen tabell kvar.
+    let last = acl6_lab(p);
+    lab.apply_diff(&second, &last);
+    passes(&g, web);
+    assert!(!ns(&r, &["nft", "list", "table", "ip6", "natlabb_acl"]).ok);
+
+    drop(_web);
+    lab.teardown();
+    assert!(!netns_exists(&r), "namnrymden {r} finns kvar");
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    for _ in 0..60 {
+        if ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    panic!("väntade förgäves på {what}");
 }

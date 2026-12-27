@@ -155,7 +155,11 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ),
         (
             "access-listor",
-            !ns.acls.is_empty() || !ns.acl_bind.is_empty() || !ns.nat_list.is_empty(),
+            !ns.acls.is_empty()
+                || !ns.acl_bind.is_empty()
+                || !ns.acls6.is_empty()
+                || !ns.acl6_bind.is_empty()
+                || !ns.nat_list.is_empty(),
         ),
         ("DHCP", !ns.dhcp_servers.is_empty() || ns.dhcp_relay.is_some()),
         ("router advertisements", !ns.ra.is_empty()),

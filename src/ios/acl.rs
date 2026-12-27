@@ -1,10 +1,13 @@
 //! Access-listorna i kommandoraden: `access-list`, `ip access-list` med sitt
-//! eget läge, `ip access-group`, `show access-lists` och `show ip interface`.
+//! eget läge, `ip access-group`, `show access-lists` och `show ip interface`,
+//! och för IPv6 `ipv6 access-list`, `ipv6 traffic-filter` och
+//! `show ipv6 access-list`.
 
 use serde_json::{Value, json};
 
 use super::switching::{routed, target, vlan_name_of};
 use super::{Env, Mode, Reply, Show, ifname, show};
+use crate::acl::v6::{self, Acl6};
 use crate::acl::{self, Acl, Action};
 use crate::control::Edit;
 use crate::i18n::{tr, trl};
@@ -133,16 +136,32 @@ fn current(e: &Env) -> Result<Acl, String> {
 
 /// `permit ...`, `deny ...`, `remark ...` eller `10 permit ...` i listans läge.
 pub(super) fn entry(e: &mut Env, w: &[String]) -> R {
+    if let Mode::Acl6(name) = &e.s.mode {
+        let name = name.clone();
+        return add6(e, &name, &w.join(" "));
+    }
+    if w[0] == "sequence" {
+        return Err("% sequence används bara i IPv6-listor; skriv radnumret först.".into());
+    }
     let list = current(e)?;
     add(e, list, &w.join(" "))
 }
 
 /// `no 20`
 pub(super) fn no_seq(e: &mut Env, w: &[String]) -> R {
-    let mut a = current(e)?;
     let seq: u32 = last(w)
         .parse()
         .map_err(|_| "% Radnumret är för stort.".to_string())?;
+    if let Mode::Acl6(name) = &e.s.mode {
+        let mut a = list6(e, name)?;
+        let before = a.entries.len();
+        a.entries.retain(|x| x.seq != seq);
+        if a.entries.len() == before {
+            return Err(format!("% Det finns ingen rad {seq} i listan."));
+        }
+        return save6(e, &a);
+    }
+    let mut a = current(e)?;
     let before = a.entries.len();
     a.entries.retain(|x| x.seq != seq);
     if a.entries.len() == before {
@@ -153,6 +172,16 @@ pub(super) fn no_seq(e: &mut Env, w: &[String]) -> R {
 
 /// `no permit ...`, `no deny ...`, `no remark ...`: raden tas bort efter innehållet.
 pub(super) fn no_entry(e: &mut Env, w: &[String]) -> R {
+    if let Mode::Acl6(name) = &e.s.mode {
+        let mut a = list6(e, name)?;
+        let want = v6::parse_entry(&w[1..].join(" ")).map_err(percent)?.body();
+        let before = a.entries.len();
+        a.entries.retain(|x| x.body() != want);
+        if a.entries.len() == before {
+            return Err("% Den raden finns inte i listan.".into());
+        }
+        return save6(e, &a);
+    }
     let mut a = current(e)?;
     let want = acl::parse_entry(&w[1..].join(" "), a.extended)
         .map_err(percent)?
@@ -362,6 +391,149 @@ pub(super) fn clear(e: &mut Env, _: &[String]) -> R {
     )))
 }
 
+// ---------------------------------------------------------------- IPv6
+
+/// IPv6-listan `name` på enheten, eller en ny tom.
+fn list6(e: &Env, name: &str) -> Result<Acl6, String> {
+    if !acl::name_ok(name) || acl::number_kind(name).is_some() {
+        return Err(format!(
+            "% \"{name}\" är inget giltigt namn på en IPv6-access-lista (bokstäver, siffror, _ - ., inte bara siffror)."
+        ));
+    }
+    Ok(v6::find(&routed(e)?, name).cloned().unwrap_or_else(|| Acl6 {
+        name: name.to_string(),
+        entries: Vec::new(),
+    }))
+}
+
+fn save6(e: &Env, a: &Acl6) -> R {
+    let lines: Vec<String> = a.entries.iter().map(v6::Entry6::line).collect();
+    edit(
+        json!({"op": "set_acl", "device": routed(e)?.name, "name": a.name, "ipv6": true, "entries": lines}),
+        "",
+    )
+}
+
+fn add6(e: &Env, name: &str, line: &str) -> R {
+    let mut a = list6(e, name)?;
+    let entry = v6::parse_entry(line).map_err(percent)?;
+    if entry.seq == 0
+        && a.entries
+            .iter()
+            .any(|x| x.action != Action::Remark && x.body() == entry.body())
+    {
+        return text("");
+    }
+    a.insert(entry).map_err(percent)?;
+    save6(e, &a)
+}
+
+/// `ipv6 access-list NAMN`
+pub(super) fn named6(e: &mut Env, w: &[String]) -> R {
+    let name = last(w).to_string();
+    let list = list6(e, &name)?;
+    let exists = v6::find(&routed(e)?, &name).is_some();
+    e.s.mode = Mode::Acl6(name);
+    if exists { text("") } else { save6(e, &list) }
+}
+
+pub(super) fn no_named6(e: &mut Env, w: &[String]) -> R {
+    let name = last(w);
+    if v6::find(&routed(e)?, name).is_none() {
+        return Err(format!("% Det finns ingen IPv6-access-lista som heter {name}."));
+    }
+    edit(
+        json!({"op": "set_acl", "device": routed(e)?.name, "name": name, "ipv6": true}),
+        "",
+    )
+}
+
+fn set_group6(e: &Env, direction: &str, name: &str, note: String) -> R {
+    let (n, iface) = target(e)?;
+    edit(
+        json!({"op": "set_access_group", "device": n.name, "iface": iface, "direction": direction, "acl": name, "ipv6": true}),
+        note,
+    )
+}
+
+/// `ipv6 traffic-filter NAMN {in|out}`
+pub(super) fn group6(e: &mut Env, w: &[String]) -> R {
+    let (name, direction) = (w[2].clone(), w[3].clone());
+    let note = if v6::find(&target(e)?.0, &name).is_some_and(Acl6::has_rules) {
+        String::new()
+    } else {
+        format!("IPv6-access-listan {name} har inga regler än, så allt släpps igenom.")
+    };
+    set_group6(e, &direction, &name, note)
+}
+
+pub(super) fn no_group6(e: &mut Env, w: &[String]) -> R {
+    let (name, direction) = (&w[3], &w[4]);
+    let (n, iface) = target(e)?;
+    let out = direction == "out";
+    if !n
+        .ns
+        .acl6_bind
+        .iter()
+        .any(|b| b.iface == iface && b.out == out && b.acl == *name)
+    {
+        return Err(format!(
+            "% IPv6-access-listan {name} ligger inte {direction} på gränssnittet."
+        ));
+    }
+    set_group6(e, direction, "", String::new())
+}
+
+/// `show ipv6 access-list [NAMN]`
+pub(super) fn show_lists6(e: &mut Env, w: &[String]) -> R {
+    let only = w.get(3).cloned();
+    let drawn = routed(e)?;
+    let built = e.ctx.built.and_then(|t| t.node(drawn.id)).cloned();
+    let node = built.clone().unwrap_or(drawn);
+    let acls: Vec<Acl6> = node
+        .ns
+        .acls6
+        .iter()
+        .filter(|a| only.as_ref().is_none_or(|o| *o == a.name))
+        .cloned()
+        .collect();
+    if acls.is_empty() {
+        return match only {
+            Some(o) => Err(format!("% Det finns ingen IPv6-access-lista som heter {o}.")),
+            None => text("Inga IPv6-access-listor. Skapa en med ipv6 access-list."),
+        };
+    }
+    let reads = match (&built, node.netns()) {
+        (Some(_), Some(ns)) => vec![v6::counters_argv(ns)],
+        _ => Vec::new(),
+    };
+    Ok(Reply::Show(Show::new(reads, move |out| {
+        let counters = match out.first() {
+            Some(Ok(s)) => acl::parse_counters(s),
+            _ => Vec::new(),
+        };
+        v6::show_text(&acls, &counters).join("\n")
+    })))
+}
+
+/// `clear ipv6 access-list [NAMN]` (alla listors räknare nollställs).
+pub(super) fn clear6(e: &mut Env, _: &[String]) -> R {
+    let id = routed(e)?.id;
+    let built = e.ctx.built.ok_or("% Nätet är inte byggt.")?;
+    let node = built.node(id).ok_or("% Nätet är inte byggt.")?;
+    let ns = node.netns().ok_or("% Enheten har inga räknare.")?;
+    if v6::script(built, node).is_empty() {
+        return text("");
+    }
+    Ok(Reply::Show(Show::new(
+        vec![v6::reset_argv(ns)],
+        |out| match out.first() {
+            Some(Err(err)) => trl(&format!("% Kunde inte nollställa: {}", err.trim())).into_owned(),
+            _ => String::new(),
+        },
+    )))
+}
+
 // ---------------------------------------------------------------- running-config
 
 /// Listorna som de skrivs i konfigurationen. En numrerad lista med vanliga
@@ -386,11 +558,25 @@ pub(super) fn config_lines(n: &Node, out: &mut Vec<String>) {
         }
         out.push("!".into());
     }
+    for a in &n.ns.acls6 {
+        out.push(format!("ipv6 access-list {}", a.name));
+        for (i, e) in a.entries.iter().enumerate() {
+            if e.seq == 10 * (i as u32 + 1) {
+                out.push(format!(" {}", e.body()));
+            } else {
+                out.push(format!(" sequence {} {}", e.seq, e.body()));
+            }
+        }
+        out.push("!".into());
+    }
 }
 
 /// `ip access-group`-raderna under ett gränssnitt.
 pub(super) fn group_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
     for b in n.ns.acl_bind.iter().filter(|b| b.iface == iface) {
         out.push(format!(" ip access-group {} {}", b.acl, b.direction()));
+    }
+    for b in n.ns.acl6_bind.iter().filter(|b| b.iface == iface) {
+        out.push(format!(" ipv6 traffic-filter {} {}", b.acl, b.direction()));
     }
 }

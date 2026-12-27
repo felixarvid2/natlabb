@@ -246,3 +246,108 @@ fn kontoren_hittar_varandra_direkt_och_nya_kontor_laggs_till() {
             && now.3.is_subset(&before.3)
     });
 }
+
+/// Mallen med IPv6 i tunneln och bakom kontoren: `fd00:ff::N` i tunneln,
+/// `fd00:N::/64` bakom nod N och statiska rutter via navet.
+fn lab6() -> Topology {
+    let mut t = lab(false);
+    for l in &mut t.links {
+        for e in [&mut l.a, &mut l.b] {
+            let more = e.iface.addrs.first().and_then(|a| {
+                let rest = a.strip_prefix("10.")?.split('/').next()?;
+                let (site, tail) = rest.split_once('.')?;
+                Some(format!("fd00:{site}::{}/64", tail.strip_prefix("0.")?))
+            });
+            e.iface.addrs.extend(more);
+        }
+    }
+    for n in &mut t.nodes {
+        n.ns.disable_ipv6 = false;
+        if let Some(site) = n.ns.gateway.strip_prefix("10.").and_then(|r| r.split('.').next()) {
+            n.ns.gateway6 = format!("fd00:{site}::1");
+        }
+        let Some(d) = &mut n.ns.dmvpn else { continue };
+        let me: u8 = d.address.split(['.', '/']).nth(3).unwrap().parse().unwrap();
+        d.address6 = format!("fd00:ff::{me}/64");
+        for site in (0..4).filter(|s| s + 1 != me) {
+            // Navet går till kontoret, kontoren via navet.
+            let via = if me == 1 { site + 1 } else { 1 };
+            n.ns.routes.push(natlabb::model::Route {
+                dest: format!("fd00:{site}::/64"),
+                via: format!("fd00:ff::{via}"),
+                ..Default::default()
+            });
+        }
+    }
+    t
+}
+
+/// IPv6 genom DMVPN: kontoren registrerar sig med båda familjerna, IPv6 går
+/// mellan kontoren över samma IPv4-underlag och navet hittar tillbaka när
+/// kärnan glömmer en granne.
+#[test]
+fn ipv6_gar_genom_tunneln_mellan_kontoren() {
+    if !real("ipv6_gar_genom_tunneln_mellan_kontoren") {
+        return;
+    }
+    if !natlabb::frr::installed(&["zebra", "nhrpd", "ospfd", "ospf6d"]) {
+        eprintln!("SKIPPAR DMVPN med IPv6: FRR (med nhrpd och ospf6d) saknas");
+        return;
+    }
+    for m in ["ip_gre", "nfnetlink_log", "nft_log"] {
+        let _ = run(&["modprobe", m]);
+    }
+    if !std::path::Path::new("/sys/module/ip_gre").exists() {
+        eprintln!("SKIPPAR DMVPN med IPv6: kärnan saknar modulen ip_gre");
+        return;
+    }
+    let t = lab6();
+    let mut lab_ = Lab::new();
+    lab_.apply(&t);
+    let cache = || {
+        let argv = natlabb::dmvpn::nhrp6_argv("dmnav");
+        natlabb::allow::check(&argv).unwrap();
+        run(&argv.iter().map(String::as_str).collect::<Vec<_>>()).text()
+    };
+    wait_for("kontoren registrerade med IPv6", || {
+        let c = cache();
+        ["fd00:ff::2", "fd00:ff::3", "fd00:ff::4"]
+            .iter()
+            .all(|a| c.contains(a))
+    });
+    for (from, to) in [
+        ("dmpc1", "fd00:2::10"),
+        ("dmpc0", "fd00:1::10"),
+        ("dmpc1", "fd00:3::10"),
+    ] {
+        wait_for(&format!("IPv6-ping {from} -> {to}"), || ping_ok(from, to).ok);
+    }
+    // IPv4 går som förut bredvid.
+    wait_for("IPv4 mellan kontoren", || ping_ok("dmpc1", "10.2.0.10").ok);
+
+    // Kärnan glömmer k1 i navet.
+    assert!(ns("dmnav", &["ip", "neigh", "del", "fd00:ff::2", "dev", "dmvpn0"]).ok);
+    wait_for("navet hittar tillbaka till k1", || {
+        ping_ok("dmnav", "fd00:ff::2").ok
+    });
+    // Trafiken ska hålla även efter en stund (genvägsförsöken stör inte).
+    std::thread::sleep(Duration::from_secs(20));
+    wait_for("IPv6 mellan kontoren igen", || ping_ok("dmpc1", "fd00:2::10").ok);
+    let o = ns("dmpc1", &["ping", "-n", "-c", "5", "-W", "2", "fd00:2::10"]);
+    assert!(o.text().contains(" 0% packet loss"), "{}\n{}", o.text(), diag());
+
+    let runner = |argv: &[String]| -> anyhow::Result<String> {
+        let o = run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+        anyhow::ensure!(o.ok, "{}", o.text());
+        Ok(o.stdout)
+    };
+    let live = natlabb::inspect::collect(&t, &runner);
+    let pc = t.nodes.iter().find(|n| n.name == "dmpc1").unwrap().id;
+    let tr = natlabb::pathtrace::trace(&t, pc, "fd00:2::10", Some(&live)).unwrap();
+    assert_eq!(tr.outcome, Outcome::Reached, "{:#?}\n{}", tr.hops, diag());
+
+    lab_.teardown();
+    for n in NAMES {
+        assert!(!netns_exists(n), "{n} finns kvar");
+    }
+}

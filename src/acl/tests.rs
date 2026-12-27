@@ -319,3 +319,105 @@ fn gamla_labbfiler_far_inga_nya_falt() {
     let back = Topology::from_json(&t.to_json().unwrap()).unwrap();
     assert_eq!(back.nodes, t.nodes);
 }
+
+#[test]
+fn ipv6_raderna_tolkas_och_skrivs_likadant() {
+    use super::v6::parse_entry;
+    for line in [
+        "permit tcp 2001:db8:1::/64 host 2001:db8:2::10 eq 80 443",
+        "permit tcp any any established",
+        "deny icmp any any nd-na",
+        "permit icmp host fe80::1 any echo-request",
+        "deny udp any range 1000 2000 2001:db8::/32 dscp ef log",
+        "permit ipv6 any any",
+        "remark bara webben",
+    ] {
+        assert_eq!(parse_entry(line).unwrap().body(), line);
+    }
+    // IOS skriver radnumret sist eller med `sequence` först.
+    for line in [
+        "15 permit ipv6 any any",
+        "sequence 15 permit ipv6 any any",
+        "permit ipv6 any any sequence 15",
+    ] {
+        assert_eq!(parse_entry(line).unwrap().line(), "15 permit ipv6 any any");
+    }
+    // Bitar utanför prefixet tas bort.
+    assert_eq!(
+        parse_entry("permit ipv6 2001:db8::1/64 any").unwrap().body(),
+        "permit ipv6 2001:db8::/64 any"
+    );
+    for line in [
+        "permit ip any any",
+        "permit ipv6 10.0.0.0/8 any",
+        "permit ipv6 2001:db8::1 any",
+        "permit ipv6 2001:db8::/129 any",
+        "permit udp any any established",
+        "permit ipv6 any any eq 80",
+    ] {
+        assert!(parse_entry(line).is_err(), "{line}");
+    }
+}
+
+fn list6(lines: &[&str]) -> super::v6::Acl6 {
+    let mut a = super::v6::Acl6 {
+        name: "SEX".into(),
+        entries: Vec::new(),
+    };
+    for l in lines {
+        a.insert(super::v6::parse_entry(l).unwrap()).unwrap();
+    }
+    a
+}
+
+#[test]
+fn ipv6_slappar_grannfragorna_fore_det_dolda_nekandet() {
+    use super::v6::Packet6;
+    let (a, b) = (
+        "2001:db8:1::10".parse().unwrap(),
+        "2001:db8:2::10".parse().unwrap(),
+    );
+    let l = list6(&["permit tcp any any eq 80"]);
+    assert!(l.check(&Packet6::ports(6, a, 5000, b, 80)).permit);
+    let echo = l.check(&Packet6::icmp(a, b, 128));
+    assert_eq!((echo.permit, echo.seq), (false, None));
+    for nd in [135, 136] {
+        assert!(l.check(&Packet6::icmp(a, b, nd)).permit);
+    }
+    // En egen deny går före det underförstådda tillståndet.
+    let l = list6(&["deny icmp any any nd-ns"]);
+    assert!(!l.check(&Packet6::icmp(a, b, 135)).permit);
+    assert!(list6(&[]).check(&Packet6::icmp(a, b, 128)).permit);
+}
+
+#[test]
+fn ipv6_nft_for_in_och_ut() {
+    let mut t = lab(list(true, &["permit ip any any"]), false, "eth0");
+    let n = t.nodes.iter_mut().find(|n| n.kind == NodeKind::Router).unwrap();
+    n.ns.acls6 = vec![list6(&[
+        "deny icmp 2001:db8:1::/64 any echo-request log",
+        "permit tcp any host 2001:db8:2::10 eq 80",
+    ])];
+    let bind = |out: bool, iface: &str| AclBind {
+        iface: iface.into(),
+        out,
+        acl: "SEX".into(),
+    };
+    n.ns.acl6_bind = vec![bind(false, "eth0"), bind(true, "eth1")];
+    let s = script(&t, router(&t));
+    for want in [
+        "table ip natlabb_acl {",
+        "table ip6 natlabb_acl {",
+        "ip6 saddr 2001:db8:1::/64 meta l4proto 58 icmpv6 type 128 log prefix \"natlabb acl SEX 10 \" counter name \"c.SEX.10\" reject with icmpv6 type admin-prohibited",
+        "ip6 daddr 2001:db8:2::10 tcp dport { 80 } counter name \"c.SEX.20\" return",
+        "icmpv6 type { 135, 136 } return",
+        "iifname \"eth0\" jump in0",
+        "oifname \"eth1\" jump pre1",
+        "counter name \"c.SEX.deny\" drop",
+    ] {
+        assert!(s.contains(want), "{want} saknas:\n{s}");
+    }
+    // Den tömda familjens tabell tas bort av ändringen.
+    assert!(super::delete_script(true).contains("delete table ip6 natlabb_acl"));
+    assert!(!super::delete_script(false).contains("ip6"));
+}

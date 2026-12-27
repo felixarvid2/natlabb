@@ -1830,9 +1830,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         let mut script = crate::acl::script(t, n);
         if changed {
-            if script.is_empty() {
-                script = crate::acl::delete_script();
-            }
+            // Båda familjernas tabeller tas bort först, så att en tömd familj inte blir kvar.
+            script = crate::acl::delete_script(t.ipv6_on(n.id) || !n.ns.acls6.is_empty()) + &script;
             let nat = crate::nat::table_script(n);
             if !nat.is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", &nat]));
@@ -3138,7 +3137,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Utom EVPN, vars bryggor och loopback byggs med noden.
                 o2.ns.routing.evpn = o.ns.routing.evpn.clone();
                 // Och MPLS-loopbacken, när den byts (annars blir den gamla kvar).
-                let loopback = |n: &Node| crate::mpls::underlay_loopback(n);
+                let loopback = |n: &Node| (crate::mpls::underlay_loopback(n), crate::mpls::loopback6(n));
                 if loopback(o) != loopback(n) {
                     o2.ns.routing.mpls = o.ns.routing.mpls.clone();
                 }

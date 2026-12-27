@@ -633,6 +633,40 @@ fn brygga_utan_vlan_filter_har_portarna_i_vlan_1() {
 }
 
 #[test]
+fn ipv6_access_listor() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nipv6 access-list WEBB6\nremark webben\npermit tcp any host 2001:db8:2::10 eq www\nsequence 40 deny ipv6 any any log\n15 permit icmp any any echo-request");
+    assert_eq!(c.s.prompt(&c.t), "r1(config-ipv6-acl)#");
+    c.ok("no sequence 15\nno permit tcp any host 2001:db8:2::10 eq 80\npermit tcp any any eq 443 sequence 50\nexit");
+    assert!(c.run("ipv6 access-list 101").contains('%'));
+    c.ok("interface gi0/0\nipv6 traffic-filter WEBB6 in\nipv6 traffic-filter WEBB6 out\nno ipv6 traffic-filter WEBB6 out\nend");
+    let r = c.t.node(id(&c.t, "r1")).unwrap();
+    let list = crate::acl::v6::find(r, "WEBB6").unwrap();
+    assert_eq!(
+        list.entries.iter().map(|e| e.line()).collect::<Vec<_>>(),
+        [
+            "10 remark webben",
+            "40 deny ipv6 any any log",
+            "50 permit tcp any any eq 443"
+        ]
+    );
+    assert_eq!(r.ns.acl6_bind.len(), 1);
+    let config = running_config(&c.t, r.id);
+    for want in [
+        "ipv6 access-list WEBB6",
+        " sequence 40 deny ipv6 any any log",
+        " ipv6 traffic-filter WEBB6 in",
+    ] {
+        assert!(config.contains(want), "{want} saknas:\n{config}");
+    }
+    let shown = crate::acl::v6::show_text(std::slice::from_ref(list), &[]).join("\n");
+    assert!(
+        shown.contains("IPv6 access list WEBB6") && shown.contains("eq 443 sequence 50"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn access_listor() {
     let mut c = Cli::new("r1");
     c.ok("en\nconf t\naccess-list 1 permit 10.0.0.0 0.0.0.255\naccess-list 1 deny any log");

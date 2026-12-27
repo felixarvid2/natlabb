@@ -697,7 +697,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&d.tunnel).unwrap_or_default(),
                 name(&d.local).unwrap_or_default(),
                 addr(&d.hub_underlay).unwrap_or_default(),
-                addr(&d.address).unwrap_or_default(),
+                [addr(&d.address), addr(&d.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 format!(
                     "DMVPN {}{}",
                     tr(d.role.label()),
@@ -711,7 +715,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&g.name).unwrap_or_default(),
                 name(&g.local).unwrap_or_default(),
                 addr(&g.remote).unwrap_or_default(),
-                addr(&g.address).unwrap_or_default(),
+                [addr(&g.address), addr(&g.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if g.ipsec { "GRE + IPsec" } else { "GRE" }.into(),
             ]);
         }
@@ -1042,7 +1050,11 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
                 .collect();
             Some(vec![
                 n.name.clone(),
-                addr(&m.loopback).unwrap_or_default(),
+                [addr(&m.loopback), addr(&m.loopback6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 ifaces.join(", "),
                 m.peers
                     .iter()
@@ -1761,6 +1773,29 @@ fn access_lists(o: &mut String, t: &Topology) {
                 .filter(|e| e.action != crate::acl::Action::Remark)
             {
                 rows.push(vec![a.name.clone(), e.line(a.extended), on.join(", ")]);
+            }
+        }
+        table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);
+    }
+    for n in &t.nodes {
+        if n.ns.acls6.is_empty() {
+            continue;
+        }
+        let _ = writeln!(b, "<h3>{} (IPv6)</h3>", esc(&n.name));
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for a in n.ns.acls6.iter().filter(|a| crate::acl::name_ok(&a.name)) {
+            let on: Vec<String> =
+                n.ns.acl6_bind
+                    .iter()
+                    .filter(|x| x.acl == a.name)
+                    .map(|x| format!("{} {}", name(&x.iface).unwrap_or_default(), x.direction()))
+                    .collect();
+            for e in a
+                .entries
+                .iter()
+                .filter(|e| e.action != crate::acl::Action::Remark)
+            {
+                rows.push(vec![a.name.clone(), e.line(), on.join(", ")]);
             }
         }
         table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);

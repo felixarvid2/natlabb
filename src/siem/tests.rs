@@ -327,3 +327,29 @@ fn portkrockar_och_onabart_siem() {
         "{p:?}"
     );
 }
+
+#[test]
+fn ipv6_listornas_nekade_paket_loggas() {
+    use crate::acl::v6::{Acl6, parse_entry};
+    let mut t = template();
+    let id = id(&t, "brandvagg");
+    let iface = "eth0".to_string();
+    let n = t.node_mut(id).unwrap();
+    n.ns.disable_ipv6 = false;
+    let mut acl = Acl6 {
+        name: "in6".into(),
+        ..Acl6::default()
+    };
+    acl.insert(parse_entry("deny tcp any any eq 23").unwrap())
+        .unwrap();
+    acl.insert(parse_entry("permit ipv6 any any").unwrap()).unwrap();
+    n.ns.acls6 = vec![acl];
+    n.ns.acl6_bind = vec![crate::acl::AclBind {
+        iface,
+        out: false,
+        acl: "in6".into(),
+    }];
+    let script = crate::acl::v6::script(&t, t.node(id).unwrap());
+    // Raden som nekar och den dolda sista raden, men inte den som släpper fram.
+    assert_eq!(script.matches("prefix \"siem neka acl \"").count(), 2, "{script}");
+}

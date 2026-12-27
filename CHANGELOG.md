@@ -13,6 +13,7 @@
 - **Zero trust:** en åtkomstgateway släpper in användare till varje program efter certifikat och grupp, inte efter var i nätet de sitter. Certifikat går att dra in, och varje beslut loggas. `natlabb zerotrust` och mallen `zerotrust`.
 - **SIEM:** loggar från brandväggar, IDS, servrar och switchar samlas och tolkas till händelser i samma fönster, med regler som larmar och en utredning per larm. `natlabb siem` och en mall.
 - **Mätvärden:** Prometheus samlar värden från alla enheter och larmar, och Grafana visar dem i två färdiga paneler. Fönstret Mätvärden, `natlabb matt` och mallen `matvarden`.
+- **IPv6 i fler funktioner:** access-listor för IPv6 (`ipv6 access-list` och `ipv6 traffic-filter`), IPv6 genom GRE- och DMVPN-tunnlar, och IPv6 över MPLS (6VPE) och Segment Routing.
 
 ## 0.12.0
 

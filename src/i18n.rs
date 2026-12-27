@@ -138,6 +138,7 @@ catalog![
     "policy",
     "trafik",
     "flode",
+    "ipv6",
     "gre",
     "kubernetes",
     "sr",

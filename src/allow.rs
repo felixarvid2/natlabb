@@ -3374,6 +3374,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::pim::show_script(), Script::FrrShow),
             (crate::dmvpn::nhrp_script(), Script::FrrShow),
             (crate::dmvpn::dmvpn_script(), Script::FrrShow),
+            (crate::dmvpn::nhrp6_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
