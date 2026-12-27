@@ -262,7 +262,7 @@ fn varden_mal_larm_och_nedrivning() {
         .as_mut()
         .unwrap()
         .probes
-        .truncate(0);
+        .clear();
     let server_pids = pids("prometheus");
     lab.apply_diff(&t, &new_t);
     assert_eq!(pids("prometheus"), server_pids, "Prometheus startades om");
