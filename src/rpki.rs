@@ -203,6 +203,8 @@ pub fn setup_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: skriver RPKI-serverns ROA-fil.
 set -e
+# Servern kör som nobody: den ska nå och läsa filen men inte kunna skriva den.
+umask 022
 d="$1"
 mkdir -p "$d"
 printf '%s' "$2" | base64 -d > "$d/roas.new"
@@ -223,7 +225,7 @@ if ! command -v stayrtr >/dev/null 2>&1; then
     echo "Nätlabb: stayrtr är inte installerat, RPKI-servern startas inte" | tee -a "$d/error.log" >&2
     exit 0
 fi
-stayrtr -bind ":$2" -cache "$d/roas.json" -checktime=false -metrics.addr "" -disable.aspa -disable.bgpsec -refresh 3600 -rtr.refresh 60 -rtr.retry 5 -rtr.expire 600 </dev/null >>"$d/error.log" 2>&1 &
+setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs stayrtr -bind ":$2" -cache "$d/roas.json" -checktime=false -metrics.addr "" -disable.aspa -disable.bgpsec -refresh 3600 -rtr.refresh 60 -rtr.retry 5 -rtr.expire 600 </dev/null >>"$d/error.log" 2>&1 &
 p=$!
 echo "$p" > "$d/service.pid"
 sleep 0.3

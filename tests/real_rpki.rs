@@ -241,6 +241,10 @@ fn andrade_roa_slar_igenom_utan_omstart() {
     let stayrtr = services::paths("rkrpki", 0).pid;
     let pids = (pid(&bgpd), pid(&stayrtr));
     assert!(!pids.0.is_empty() && !pids.1.is_empty(), "{pids:?}");
+    // stayrtr kör utan rättigheter (nobody).
+    let proc_status = std::fs::read_to_string(format!("/proc/{}/status", pids.1)).unwrap();
+    let uid = proc_status.lines().find(|l| l.starts_with("Uid:")).unwrap();
+    assert!(uid.split_whitespace().skip(1).all(|u| u == "65534"), "{uid}");
 
     // En ROA ger AS 65002 rätt till sitt nät: rutten ska komma fram.
     let allowed = set(&t, |_, server| {
