@@ -3160,6 +3160,7 @@ mod tests {
                 "qos",
                 "trafik",
                 "flode",
+                "siem",
                 "tradlost",
                 "pppoe",
                 "qinq",

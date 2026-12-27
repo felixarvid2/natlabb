@@ -40,6 +40,14 @@ fn processes() -> Vec<String> {
     v
 }
 
+/// Visar hur långt testet kommit, och när (virtuella maskiner utan KVM är
+/// långsamma).
+fn step(what: &str) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let secs = START.get_or_init(Instant::now).elapsed().as_secs();
+    eprintln!("siem +{secs} s: {what}");
+}
+
 fn state(t: &Topology) -> State {
     siem::read(t, &run_local).map(|s| s.0).unwrap_or_default()
 }
@@ -105,6 +113,7 @@ fn siem_samlar_larmar_och_stadar() {
         }
     }
     rstpd::set_exe(Path::new(BIN));
+    step("börjar");
     let t = template();
     let mut lab = Lab::new();
     lab.apply(&t);
@@ -113,6 +122,7 @@ fn siem_samlar_larmar_och_stadar() {
         assert!(Instant::now() < end, "kontoret når inte servernätet");
     }
 
+    step("byggt");
     // En rad från `logger` i en nod: väntar tills insamlaren lyssnar.
     let line = "Failed password for bo from 10.10.1.21";
     let end = Instant::now() + Duration::from_secs(60);
@@ -133,6 +143,7 @@ fn siem_samlar_larmar_och_stadar() {
         "{e:?}"
     );
 
+    step("logger framme");
     // Tre nekade portar: händelserna tolkas, men inget larm.
     for port in [21, 22, 23] {
         connect(port);
@@ -157,6 +168,7 @@ fn siem_samlar_larmar_och_stadar() {
     );
     assert_eq!(scans(&s), 0, "{:?}", s.alarms);
 
+    step("under gränsen");
     // Över gränsen: ett enda larm, även när det fortsätter.
     for port in [25, 110, 143, 443, 3306, 3389, 8080] {
         connect(port);
@@ -168,6 +180,7 @@ fn siem_samlar_larmar_och_stadar() {
     let a = s.alarms.iter().find(|a| a.rule == "Portskanning").unwrap();
     assert_eq!(a.who, "10.10.1.21");
 
+    step("portskanningen larmade");
     // IDS-larm och en tillåten anslutning från samma adress.
     let end = Instant::now() + Duration::from_secs(90);
     loop {
@@ -189,6 +202,7 @@ fn siem_samlar_larmar_och_stadar() {
                 .collect::<Vec<_>>()
         );
     }
+    step("IDS-larmet kom");
     // RADIUS nekar pc2:s fel lösenord.
     wait(&t, "RADIUS nej saknas", |s| {
         s.events
@@ -196,6 +210,7 @@ fn siem_samlar_larmar_och_stadar() {
             .any(|e| e.source == Source::Login && e.kind == Kind::LoginFailed && e.user == "anna")
     });
 
+    step("RADIUS nej");
     // Kommandoraden.
     let file = std::env::temp_dir().join(format!("natlabb-siem-{}.json", std::process::id()));
     t.save(&file).unwrap();
@@ -203,6 +218,31 @@ fn siem_samlar_larmar_och_stadar() {
     let _ = std::fs::remove_file(&file);
     assert!(out.ok && out.stdout.contains("Portskanning"), "{}", out.text());
 
+    step("kommandoraden");
+    // Ändrade regler startar om insamlaren: den gamla är borta och inget
+    // dubbleras.
+    let mut before = processes();
+    before.sort();
+    assert_eq!(before, ["siem-kalla", "siem-samlare"]);
+    let mut changed = t.clone();
+    let server = changed
+        .nodes
+        .iter_mut()
+        .flat_map(|n| n.ns.services.iter_mut())
+        .find(|s| siem::is_siem(s))
+        .unwrap();
+    server.siem_rules = siem::rules_of(server);
+    server.siem_rules.truncate(1);
+    lab.apply_diff(&t, &changed);
+    let t = changed;
+    wait(&t, "insamlaren kom inte igång igen", |s| {
+        s.alarms.is_empty() && s.started_ms > 0
+    });
+    let mut after = processes();
+    after.sort();
+    assert_eq!(after, before);
+
+    step("omstartad");
     lab.teardown();
     let end = Instant::now() + Duration::from_secs(20);
     while !processes().is_empty() {

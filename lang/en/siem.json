@@ -109,5 +109,9 @@
 "SIEM:et på {} måste ligga på den här datorn: det läses inte från en annan.": "The SIEM on {} must be on this computer: it is not read from another one.",
 "{}: SIEM:et (körs bara i Nätlabb)": "{}: the SIEM (only runs in Nätlabb)",
 "SIEM-larm borta: {gone}": "SIEM alarm gone: {gone}",
-"SIEM-larm nytt: {new}": "New SIEM alarm: {new}"
+"SIEM-larm nytt: {new}": "New SIEM alarm: {new}",
+"SIEM: händelser och larm i det byggda nätet": "SIEM: events and alarms in the built network",
+"Visa larmen med händelserna bakom dem": "Show the alarms with the events behind them",
+"Bara händelser med den här texten": "Only events with this text",
+"Bara de senaste minuterna": "Only the last minutes"
 }
