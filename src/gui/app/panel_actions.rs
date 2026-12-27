@@ -47,6 +47,7 @@ impl App {
         for a in actions {
             match a {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
+                InspectorAction::OpenZeroTrust => self.zt.win.open = true,
                 InspectorAction::Kommandorad(n) => self.term.win.open(n),
                 InspectorAction::StartVm(n) => self.vm_start(n, None),
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),

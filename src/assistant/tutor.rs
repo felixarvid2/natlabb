@@ -66,6 +66,8 @@ pub fn allows(r: &Request) -> bool {
             | Request::Neighbors { .. }
             | Request::Trace { .. }
             | Request::Flows { .. }
+            | Request::ZeroTrust {}
+            | Request::ZeroTrustProbe { .. }
             | Request::Diagnose { .. }
             | Request::Grade
     )

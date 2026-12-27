@@ -291,6 +291,8 @@ impl App {
         let log = match &req {
             Request::Routes { device } => trf(format!("routingtabellen i {device}")),
             Request::Flows { .. } => tr("flödena").into(),
+            Request::ZeroTrust {} => tr("åtkomstgatewayen").into(),
+            Request::ZeroTrustProbe { user, app, .. } => trf(format!("åtkomsten för {user} till {app}")),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -406,6 +408,24 @@ fn ai_read_blocking(
     match req {
         Request::Routes { device } => table(device, 0),
         Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
+        Request::ZeroTrust {} => zero_trust(topo, applied, exec),
+        Request::ZeroTrustProbe { user, app, device } => {
+            let (Some(_), Some(exec)) = (applied, exec) else {
+                return resp(false, tr("Nätet är inte byggt än."));
+            };
+            let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+                exec.run_cancellable(argv.to_vec(), timeout, cancel)
+            };
+            match crate::zerotrust::probe(topo, user, device.as_deref(), app, Some(crate::zerotrust::hour_now()), &run)
+            {
+                Ok(p) => Response {
+                    ok: true,
+                    message: trl(&p.line()).into_owned(),
+                    data: serde_json::to_value(&p).unwrap_or_default(),
+                },
+                Err(e) => resp(false, trl(&e).into_owned()),
+            }
+        }
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
@@ -445,6 +465,24 @@ fn ai_read_blocking(
             }
         }
         _ => resp(false, tr("Okänd förfrågan.")),
+    }
+}
+
+/// Matrisen och gatewayens beslut, för `natlabb_zero_trust`.
+fn zero_trust(topo: &Topology, applied: Option<&Topology>, exec: Option<&Executor>) -> Response {
+    let run = exec.filter(|_| applied.is_some()).map(|exec| {
+        move |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+            exec.run_cancellable(argv.to_vec(), timeout, cancel)
+        }
+    });
+    let log = run.as_ref().map(|r| crate::zerotrust::read_log(topo, 200, r));
+    match crate::zerotrust::overview(topo, log, Some(crate::zerotrust::hour_now())) {
+        Ok(o) => Response {
+            ok: true,
+            message: o.lines().iter().map(|l| trl(l).into_owned()).collect::<Vec<_>>().join("\n"),
+            data: serde_json::to_value(&o).unwrap_or_default(),
+        },
+        Err(e) => resp(false, trl(&e).into_owned()),
     }
 }
 

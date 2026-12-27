@@ -195,6 +195,120 @@ pub struct ZtConfig {
     pub short_lived: bool,
 }
 
+/// En användare med datorerna angivna med namn (för MCP).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpecUser {
+    pub name: String,
+    pub groups: Vec<String>,
+    pub cert: ZtCert,
+    pub devices: Vec<String>,
+}
+
+/// Ett program med backenden angiven med namn (för MCP).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpecApp {
+    pub name: String,
+    pub dns: String,
+    pub backend: String,
+    pub port: u16,
+    pub https: bool,
+    pub groups: Vec<String>,
+    pub sources: Vec<String>,
+    pub from_hour: u8,
+    pub to_hour: u8,
+    pub managed_only: bool,
+    /// Utelämnad = skyddad.
+    pub protect: Option<bool>,
+}
+
+/// Gatewayens policy med namn i stället för nodnummer (för MCP).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ZtSpec {
+    pub users: Vec<SpecUser>,
+    pub apps: Vec<SpecApp>,
+    pub managed: Vec<String>,
+    pub short_lived: bool,
+}
+
+/// Gör om namnen till nodnummer och kontrollerar värdena.
+pub fn from_spec(t: &Topology, spec: &ZtSpec) -> Result<ZtConfig, String> {
+    let find = |name: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.name == name && n.creates_netns())
+            .map(|n| n.id)
+            .ok_or_else(|| format!("Det finns ingen dator eller server som heter {name}."))
+    };
+    if spec.users.len() > MAX_USERS || spec.apps.len() > MAX_APPS {
+        return Err(format!(
+            "Gatewayen tar högst {MAX_USERS} användare och {MAX_APPS} program."
+        ));
+    }
+    let groups = |g: &[String]| -> Result<Vec<String>, String> {
+        g.iter()
+            .map(|g| {
+                if name_ok(g) {
+                    Ok(g.clone())
+                } else {
+                    Err(format!("Gruppnamnet \"{g}\" går inte att använda."))
+                }
+            })
+            .collect()
+    };
+    let mut c = ZtConfig {
+        short_lived: spec.short_lived,
+        ..ZtConfig::default()
+    };
+    for u in &spec.users {
+        if !user_ok(&u.name) {
+            return Err(format!("Användarnamnet \"{}\" går inte att använda.", u.name));
+        }
+        c.users.push(ZtUser {
+            name: u.name.clone(),
+            groups: groups(&u.groups)?,
+            cert: u.cert,
+            devices: u.devices.iter().map(|d| find(d)).collect::<Result<_, _>>()?,
+        });
+    }
+    for a in &spec.apps {
+        let app = ZtApp {
+            name: a.name.clone(),
+            dns: a.dns.trim().to_ascii_lowercase(),
+            backend: find(&a.backend)?,
+            port: a.port,
+            https: a.https,
+            groups: groups(&a.groups)?,
+            sources: a.sources.clone(),
+            from_hour: a.from_hour,
+            to_hour: a.to_hour,
+            managed_only: a.managed_only,
+            protect: a.protect.unwrap_or(true),
+        };
+        if !name_ok(&app.name) || dns_of(&app).is_none() {
+            return Err(format!(
+                "Programmet \"{}\" behöver ett enkelt namn och ett DNS-namn.",
+                a.name
+            ));
+        }
+        if app.from_hour > 24 || app.to_hour > 24 {
+            return Err("Timmarna ska vara 0-24.".into());
+        }
+        if let Some(bad) = app
+            .sources
+            .iter()
+            .find(|n| crate::postgres::network_ok(n).is_none())
+        {
+            return Err(format!("\"{bad}\" är inte ett giltigt nät."));
+        }
+        c.apps.push(app);
+    }
+    c.managed = spec.managed.iter().map(|d| find(d)).collect::<Result<_, _>>()?;
+    Ok(c)
+}
+
 /// Är `s` en åtkomstgateway?
 pub fn is_gateway(s: &Service) -> bool {
     s.kind == ServiceKind::AccessGateway
@@ -1119,6 +1233,107 @@ pub fn probe(
     Err(format!("Det finns inget program som heter {app}."))
 }
 
+impl Probe {
+    /// En rad med resultatet och vad ritningen säger.
+    pub fn line(&self) -> String {
+        let got = if self.allowed { "tillåten" } else { "nekad" };
+        let want = if self.expected { "tillåten" } else { "nekad" };
+        format!(
+            "{} på {} till {}: {got} ({}). Ritningen säger {want} ({}).",
+            self.user, self.device, self.app, self.reason, self.expected_reason
+        )
+    }
+}
+
+/// Klockslagets timme (0-23) i datorns tidszon, som nginx använder.
+pub fn hour_now() -> u8 {
+    // SAFETY: time och localtime_r skriver bara i det vi ger dem.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        u8::try_from(tm.tm_hour).unwrap_or(0)
+    }
+}
+
+/// Matrisen, statistiken och de senaste besluten.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Overview {
+    pub apps: Vec<String>,
+    pub matrix: Vec<Row>,
+    /// (program, tillåtna, nekade).
+    pub stats: Vec<(String, u32, u32)>,
+    /// De nyaste besluten, nyaste sist.
+    pub decisions: Vec<Entry>,
+    /// Varför loggen inte kunde läsas.
+    pub log_error: Option<String>,
+}
+
+impl Overview {
+    /// Rader för text- och kommandoradsutskrifter.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in &self.matrix {
+            for c in &r.cells {
+                let got = if c.allowed { "tillåten" } else { "nekad" };
+                out.push(format!(
+                    "{} på {} till {}: {got} ({})",
+                    r.user, r.device, c.app, c.reason
+                ));
+            }
+        }
+        for (app, ok, no) in &self.stats {
+            out.push(format!("{app}: {ok} tillåtna, {no} nekade"));
+        }
+        for e in self.decisions.iter().rev().take(20).rev() {
+            out.push(format!(
+                "{} {} {} {}: {}",
+                e.tid,
+                if e.anvandare.is_empty() { &e.kalla } else { &e.anvandare },
+                e.app,
+                e.resultat,
+                e.skal
+            ));
+        }
+        if let Some(e) = &self.log_error {
+            out.push(e.clone());
+        }
+        out
+    }
+}
+
+/// Matrisen ur ritningen, med loggen när den finns.
+pub fn overview(
+    t: &Topology,
+    log: Option<Result<Vec<Entry>, String>>,
+    hour: Option<u8>,
+) -> Result<Overview, String> {
+    let gws = gateways(t);
+    if gws.is_empty() {
+        return Err("Det finns ingen åtkomstgateway i ritningen.".into());
+    }
+    let mut o = Overview::default();
+    for (n, i) in gws {
+        let s = &n.ns.services[i];
+        for a in apps(&config_of(s)) {
+            if !o.apps.contains(&a.name) {
+                o.apps.push(a.name.clone());
+            }
+        }
+        o.matrix.extend(matrix(t, s, hour));
+    }
+    match log {
+        Some(Ok(l)) => {
+            o.stats = stats(&l);
+            let skip = l.len().saturating_sub(200);
+            o.decisions = l.into_iter().skip(skip).collect();
+        }
+        Some(Err(e)) => o.log_error = Some(e),
+        None => o.log_error = Some("Nätet är inte byggt än.".into()),
+    }
+    Ok(o)
+}
+
 /// En rad ur beslutsloggen.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1286,9 +1501,6 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                     }
                 }
             }
-        }
-        if crate::deps::find_in_path("openssl").is_none() {
-            warn("`openssl` saknas, så inga certifikat kan skapas.".into());
         }
     }
     out

@@ -564,6 +564,10 @@ pub enum Edit {
         /// flödesinsamlare. Tom `collector` stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flow_export: Option<FlowSettings>,
+        /// Gör nodens första tjänst till en åtkomstgateway (zero trust) och
+        /// ersätter dess användare och program.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_zero_trust: Option<Box<crate::zerotrust::ZtSpec>>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -810,6 +814,16 @@ pub enum Request {
         node: Option<String>,
         #[serde(default)]
         minutes: Option<u32>,
+    },
+    /// Åtkomstgatewayens matris, beslut och statistik (`data`).
+    ZeroTrust {},
+    /// Prova en användares åtkomst till ett program i det byggda nätet
+    /// (`data` = `zerotrust::Probe`).
+    ZeroTrustProbe {
+        user: String,
+        app: String,
+        #[serde(default)]
+        device: Option<String>,
     },
     /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
     Multicast {
@@ -2099,10 +2113,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             syslog_server,
             syslog_tcp,
             flow_export,
+            service_zero_trust,
             service_community,
             service_targets,
         } => {
             let id = find_node(t, name)?;
+            let zero_trust = service_zero_trust
+                .as_ref()
+                .map(|s| crate::zerotrust::from_spec(t, s).map_err(anyhow::Error::msg))
+                .transpose()?;
+            if zero_trust.is_some() && !t.node(id).is_some_and(crate::model::Node::creates_netns) {
+                anyhow::bail!("En åtkomstgateway kräver en dator, server eller router.");
+            }
             let flow = flow_export
                 .as_ref()
                 .map(|s| flow_settings(t, id, s))
@@ -3861,6 +3883,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_community.is_some()
                 || service_targets.is_some()
                 || service_engine.is_some()
+                || zero_trust.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
                 || service_https.is_some()
@@ -4071,6 +4094,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(a) = service_dns64 {
                     s.dns64 = a.trim().to_string();
                     parts.push("DNS64".into());
+                }
+                if let Some(z) = zero_trust {
+                    s.kind = ServiceKind::AccessGateway;
+                    s.engine = ServiceEngine::Nginx;
+                    s.zt = Some(Box::new(z));
+                    parts.push("åtkomstgateway".into());
                 }
                 if balancer_fields {
                     if s.kind != ServiceKind::Balancer {

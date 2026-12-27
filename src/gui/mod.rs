@@ -9,6 +9,7 @@ mod canvas;
 mod design;
 mod faulttest_win;
 mod flode_win;
+mod zt_win;
 mod graphs;
 mod inspector;
 mod inspector_switch;

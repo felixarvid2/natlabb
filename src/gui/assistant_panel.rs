@@ -101,6 +101,8 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::SnapshotDiff { .. }
         | Request::TrafficStatus
         | Request::Flows { .. }
+        | Request::ZeroTrust {}
+        | Request::ZeroTrustProbe { .. }
         | Request::TrafficStop => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,

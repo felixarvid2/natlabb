@@ -1187,7 +1187,9 @@ impl App {
             | Request::Neighbors { .. }
             | Request::Trace { .. }
             | Request::Troubleshoot { .. }
-            | Request::Flows { .. } => self.ai_read(p),
+            | Request::Flows { .. }
+            | Request::ZeroTrust {}
+            | Request::ZeroTrustProbe { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);

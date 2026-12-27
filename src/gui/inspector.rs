@@ -120,6 +120,8 @@ pub struct AzureUi<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
+    /// Öppna fönstret Zero trust.
+    OpenZeroTrust,
     /// Markera länken på ritytan.
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.

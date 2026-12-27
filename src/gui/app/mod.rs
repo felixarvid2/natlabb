@@ -42,6 +42,8 @@ mod direct;
 mod features;
 #[path = "../flode_feat.rs"]
 mod flode_feat;
+#[path = "../zt_feat.rs"]
+mod zt_feat;
 #[path = "../k8s_feat.rs"]
 mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
@@ -268,6 +270,7 @@ impl eframe::App for App {
         self.speedtest_windows(&ctx);
         self.traffic_windows(&ctx);
         self.flow_windows(&ctx);
+        self.zt_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

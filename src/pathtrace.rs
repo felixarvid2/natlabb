@@ -599,6 +599,7 @@ fn set_device(
         bfd: None,
         mpls: None,
         flow_export: None,
+        service_zero_trust: None,
         lldp: None,
         pim: None,
         multicast: None,

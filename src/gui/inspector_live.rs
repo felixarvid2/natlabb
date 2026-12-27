@@ -1310,7 +1310,7 @@ pub(super) fn services_section(
                     });
                     ui.end_row();
                 });
-            if crate::webcert::supported(s) {
+            if crate::webcert::supported(s) && s.kind != ServiceKind::AccessGateway {
                 https_fields(ui, s, &node, id, i, info, actions);
             }
             match s.kind {
@@ -1344,6 +1344,12 @@ pub(super) fn services_section(
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
+                ServiceKind::AccessGateway => {
+                    ui.weak(tr("Släpper in efter certifikat och grupp på port 443."));
+                    if ui.button(tr("Öppna Zero trust")).clicked() {
+                        actions.push(InspectorAction::OpenZeroTrust);
+                    }
+                }
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1606,6 +1612,19 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::FlowCollector,
                     engine: ServiceEngine::Flowcollector,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button(tr("Åtkomstgateway"))
+                .on_hover_text(tr("Zero trust: nginx med klientcertifikat och grupper"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::AccessGateway,
+                    engine: ServiceEngine::Nginx,
+                    zt: Some(Default::default()),
                     ..Service::default()
                 });
             }
