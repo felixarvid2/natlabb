@@ -292,8 +292,7 @@ SELECT 'CREATE ROLE "{user}" LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE
 {{{{ {var} }}}}
 installera paket
 {var} | length > 0
-Allow: POST
-\n
+Allow: POST\n
 400 Bad Request
 400 Bad Request
 --- logg ---
