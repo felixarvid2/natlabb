@@ -141,6 +141,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("trådlös accesspunkt", ns.ap.is_some()),
         ("GRE-tunnlar", !ns.gre.is_empty()),
         ("DMVPN", ns.dmvpn.is_some()),
+        ("IP-telefon (baresip) och röst-VLAN", ns.phone.is_some()),
         (
             "internetlänkar och regler",
             ns.wan.is_some() || !ns.policy.is_empty() || !ns.ip_policy.is_empty(),

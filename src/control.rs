@@ -226,6 +226,9 @@ pub enum Edit {
         /// (0-240 i steg om 16).
         #[serde(default)]
         stp_priority: Option<u8>,
+        /// Bara för en accessport i en switch: röst-VLAN (1-4094, 0 = inget).
+        #[serde(default)]
+        voice_vlan: Option<u16>,
         /// Bara i en enhet med egen namnrymd: QoS för det som skickas ut.
         /// Ersätter hela inställningen; `{}` tar bort den.
         #[serde(default)]
@@ -436,6 +439,20 @@ pub enum Edit {
         service_shares: Option<Vec<Share>>,
         /// Bara för en RADIUS-server: den delade hemligheten med switcharna.
         service_radius_secret: Option<String>,
+        /// Bara för en telefonväxel: numret som ringer alla telefoner (tomt = ingen).
+        #[serde(default)]
+        service_ring_group: Option<String>,
+        /// Gör datorn till en IP-telefon med det här numret (tomt = ingen telefon).
+        #[serde(default)]
+        phone_number: Option<String>,
+        #[serde(default)]
+        phone_name: Option<String>,
+        /// SIP-lösenordet (tomt = `natlabb`).
+        #[serde(default)]
+        phone_password: Option<String>,
+        /// Växelns namn eller adress (tomt = ritningens växel).
+        #[serde(default)]
+        phone_pbx: Option<String>,
         /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
@@ -710,6 +727,16 @@ pub enum Request {
         #[serde(default)]
         options: crate::stream::Options,
     },
+    /// Ring från en IP-telefon till en annan (eller till ett testnummer) i det
+    /// byggda nätet. Svarar när samtalet har börjat.
+    CallStart {
+        from: String,
+        to: String,
+        #[serde(default)]
+        seconds: Option<u32>,
+    },
+    /// Senaste samtalet, telefonernas läge och växelns samtalslista.
+    Calls,
     /// Kontrollera ritningen (validate).
     Check,
     /// Rätta övningen eller uppdraget (`assistant::tutor::grade`).
@@ -1522,6 +1549,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             wifi_password,
             stp_cost,
             stp_priority,
+            voice_vlan,
             qos,
         } => {
             let id = find_node(t, device)?;
@@ -1804,6 +1832,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 ep.iface.stp_cost = (c > 0).then_some(c);
                 parts.push(format!("portkostnad {c}"));
             }
+            if let Some(v) = *voice_vlan {
+                if v > 0 && !(tkind.is_switch() && !matches!(ep.iface.vlan, VlanMode::Trunk(_)) && v <= 4094)
+                {
+                    bail!(
+                        "voice_vlan gäller en accessport i en switch och ska vara 1 till 4094 (0 = inget)."
+                    );
+                }
+                ep.iface.voice_vlan = (v > 0).then_some(v);
+                parts.push(if v > 0 {
+                    format!("röst-VLAN {v}")
+                } else {
+                    "inget röst-VLAN".into()
+                });
+            }
             if let Some(p) = *stp_priority {
                 ep.iface.stp_priority = Some(p);
                 parts.push(format!("portprioritet {p}"));
@@ -1935,6 +1977,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_groups,
             service_shares,
             service_radius_secret,
+            service_ring_group,
+            phone_number,
+            phone_name,
+            phone_password,
+            phone_pbx,
             dot1x_address,
             dot1x_server,
             dot1x_secret,
@@ -4112,6 +4159,73 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     && s.data_id.is_empty()
                 {
                     s.data_id = crate::svcdata::new_id();
+                }
+            }
+            if let Some(n) = t.node_mut(id) {
+                if let Some(g) = service_ring_group {
+                    let g = g.trim();
+                    if !(g.is_empty() || crate::voip::number_ok(g)) {
+                        bail!("Ringgruppens nummer ska vara 2 till 8 siffror.");
+                    }
+                    if !n.creates_netns() {
+                        bail!("service_ring_group gäller en dator med telefonväxel.");
+                    }
+                    if !crate::voip::is_pbx(n) {
+                        n.ns.services.insert(
+                            0,
+                            Service {
+                                kind: ServiceKind::Pbx,
+                                engine: ServiceEngine::Asterisk,
+                                ..Service::default()
+                            },
+                        );
+                        parts.push("tjänsten blir en telefonväxel".into());
+                    }
+                    if let Some(s) = n.ns.services.iter_mut().find(|s| s.kind == ServiceKind::Pbx) {
+                        s.ring_group = g.to_string();
+                        parts.push("ringgruppen".into());
+                    }
+                }
+                if let Some(number) = phone_number.as_deref().map(str::trim) {
+                    if number.is_empty() {
+                        n.ns.phone = None;
+                        if n.appliance == crate::model::Appliance::Iptelefon {
+                            n.appliance = crate::model::Appliance::None;
+                        }
+                        parts.push("ingen telefon".into());
+                    } else {
+                        if !crate::voip::number_ok(number) {
+                            bail!("Numret ska vara 2 till 8 siffror.");
+                        }
+                        if n.kind != NodeKind::Pc {
+                            bail!("En IP-telefon är en dator (Pc), inte {}.", n.kind.label());
+                        }
+                        n.ns.phone.get_or_insert_default().number = number.to_string();
+                        if n.appliance.is_none() {
+                            n.appliance = crate::model::Appliance::Iptelefon;
+                        }
+                        parts.push(format!("telefonnummer {number}"));
+                    }
+                }
+                if phone_name.is_some() || phone_password.is_some() || phone_pbx.is_some() {
+                    let Some(p) = &mut n.ns.phone else {
+                        bail!("Enheten är ingen IP-telefon. Sätt phone_number först.");
+                    };
+                    if let Some(v) = phone_name {
+                        p.name = crate::voip::display_name(v);
+                        parts.push("telefonens namn".into());
+                    }
+                    if let Some(v) = phone_password {
+                        if !(v.is_empty() || crate::voip::password_ok(v)) {
+                            bail!("SIP-lösenordet får bara ha bokstäver, siffror och . _ - (högst 32).");
+                        }
+                        p.password = v.to_string();
+                        parts.push("SIP-lösenordet".into());
+                    }
+                    if let Some(v) = phone_pbx {
+                        p.pbx = v.trim().to_string();
+                        parts.push("växeln".into());
+                    }
                 }
             }
             Ok(format!(

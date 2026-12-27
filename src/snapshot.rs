@@ -592,6 +592,11 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                 let up = run(&services::check_argv(n, i)).is_ok();
                 s.services.insert(svc.engine.label().to_string(), up);
             }
+            if n.ns.phone.is_some() {
+                let pid = format!("{}/service.pid", crate::voip::phone::dir(&n.name));
+                let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
+                s.services.insert("IP-telefon".into(), up);
+            }
         }
         st.nodes.insert(n.name.clone(), s);
     }

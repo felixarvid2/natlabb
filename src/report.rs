@@ -62,6 +62,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     firewalls(&mut o, t);
     access_lists(&mut o, t);
     services(&mut o, t);
+    telephony(&mut o, t);
     kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -1739,6 +1740,7 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("tillåtna nät"), crate::postgres::networks(s).join(", "));
         }
         ServiceKind::Radius => push(tr("användare"), accounts(s)),
+        ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -1779,6 +1781,40 @@ fn services(o: &mut String, t: &Topology) {
 }
 
 /// Klustren: noderna och apparna. Token tas inte med.
+/// IP-telefonerna: nummer, namn och växel (lösenordet visas aldrig).
+fn telephony(o: &mut String, t: &Topology) {
+    let rows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let p = n.ns.phone.as_ref()?;
+            Some(vec![
+                n.name.clone(),
+                name(&p.number).unwrap_or_default(),
+                name(&p.name).unwrap_or_default(),
+                name(&p.pbx).unwrap_or_default(),
+                crate::voip::voice_port(t, n.id).map_or(String::new(), |v| v.2.to_string()),
+            ])
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Nummer"),
+            tr("Namn"),
+            tr("Växel"),
+            tr("Röst-VLAN"),
+        ],
+        &rows,
+    );
+    section(o, tr("IP-telefoner"), b);
+}
+
 fn kubernetes(o: &mut String, t: &Topology) {
     let mut b = String::new();
     for name in crate::k8s::cluster_names(t) {
@@ -2083,6 +2119,11 @@ mod tests {
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
+        let phone = t.add_appliance(Appliance::Iptelefon, [300.0, 200.0]);
+        plant(
+            &mut t.node_mut(phone).unwrap().ns.phone.as_mut().unwrap().password,
+            secret(),
+        );
         let gw2 = t.add_appliance(Appliance::Vpn, [300.0, 100.0]);
         let ids = t.add_appliance(Appliance::Ids, [400.0, 0.0]);
         let mail = t.add_appliance(Appliance::Epostserver, [400.0, 100.0]);

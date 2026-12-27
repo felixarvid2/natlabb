@@ -1343,6 +1343,7 @@ pub(super) fn services_section(
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
+                ServiceKind::Pbx => super::voip_section::pbx_fields(ui, s),
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1553,6 +1554,14 @@ pub(super) fn services_section(
                     kind: ServiceKind::Fileserver,
                     engine: ServiceEngine::Samba,
                     data_id: crate::svcdata::new_id(),
+                    ..Service::default()
+                });
+            }
+            if ui.button(tr("Telefonväxel")).clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Pbx,
+                    engine: ServiceEngine::Asterisk,
                     ..Service::default()
                 });
             }

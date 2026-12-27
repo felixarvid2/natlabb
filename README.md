@@ -130,6 +130,27 @@ Portarna är 47020-47024 (och 47030 för egna strömmar); en brandvägg i ritnin
 
 På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
 
+## IP-telefoni
+
+Lägg in en **Telefonväxel** (Asterisk) och **IP-telefoner** (SIP-klienten baresip) från paletten, eller öppna mallen **IP-telefoni: två kontor** (`telefoni`). Telefonerna registrerar sig hos växeln när nätet byggs. Inga ljudkort används: telefonen talar med ett ljud som Nätlabb gör själv, och det som kommer fram spelas in.
+
+* Varje telefon har nummer, namn, SIP-lösenord (tomt = `natlabb`) och växel. Nya telefoner får numren 101, 102 och så vidare.
+* På växeln kan du ange en **ringgrupp**. `*43` är ekotest och `*44` taltest. Det finns ingen röstbrevlåda.
+* **Röst-VLAN** sätts på switchporten (i panelen eller `switchport voice vlan 20`). Telefonen taggar sin trafik själv och en dator bakom telefonen går otaggad i portens VLAN. Fungerar med Linux-bryggor och Open vSwitch. Växelns port är en vanlig accessport i röst-VLAN:et, och routern behöver ett underinterface för det.
+* Ljudet märks DSCP EF (46) och signaleringen CS3, så att QoS kan ge samtalen företräde.
+
+Ring med **Telefoni** (Ctrl+K eller knappen **Ring...** på en telefon) eller från kommandoraden:
+
+```
+sudo natlabb ring labb.json --fran tel1 --till tel3 --tid 10 [--json]
+```
+
+Du får förlust, jitter, tur och retur och en uppskattad MOS (förenklad E-modell) åt båda hållen, växelns samtalslista och inspelningen, som går att lyssna på (`paplay`, `aplay` eller `xdg-open`, som din vanliga användare) eller spara. Mätvärdena kommer ur RTCP och kräver ett samtal på minst 6 sekunder. Telefonerna svarar automatiskt. AI-klienter har `natlabb_call_start` och `natlabb_get_calls`.
+
+Begränsningar: bara IPv4 och en dator (inte delade labb), ingen LLDP-MED (telefonen får röst-VLAN:et ur ritningen), ingen DHCP på röst-VLAN, samtal högst 60 sekunder, och vägspårningen visar datorn bakom en telefon som direkt ansluten till switchen. Ansible- och containerlab-exporten sätter inte upp telefonin.
+
+Kräver paketen `asterisk`, `asterisk-core-sounds-en-gsm` och `baresip`.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1741,7 +1762,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 37 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 39 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop` och telefonins `natlabb_call_start` och `natlabb_get_calls`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1950,6 +1971,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no switchport mode` | config-if | switch | Portens vanliga VLAN-läge |
 | `switchport access vlan <num>` | config-if | switch | Portens VLAN |
 | `no switchport access vlan` | config-if | switch | Tillbaka till VLAN 1 |
+| `switchport voice vlan <num>` | config-if | switch | Röst-VLAN för en IP-telefon |
+| `no switchport voice vlan` | config-if | switch | Inget röst-VLAN |
 | `switchport trunk allowed vlan <vlans>` | config-if | switch | VLAN som får gå i trunken |
 | `switchport trunk allowed vlan {add\|remove} <vlans>` | config-if | switch | Lägg till eller ta bort VLAN i trunken |
 | `switchport trunk native vlan <num>` | config-if | switch | Otaggat VLAN i trunken |

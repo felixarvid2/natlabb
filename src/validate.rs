@@ -95,6 +95,21 @@ fn check_qos(t: &Topology, out: &mut Vec<Problem>) {
 
 /// Alla problem i topologin, fel först.
 pub fn validate(t: &Topology) -> Vec<Problem> {
+    // Med röst-VLAN kontrolleras nätet som det byggs (porten blir en trunk,
+    // datorn bakom telefonen hamnar i portens VLAN).
+    let mut out = validate_view(&crate::voip::analysis(t));
+    for (node, is_error, message) in crate::voip::problems(t) {
+        let severity = if is_error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        push(&mut out, severity, Some(node), None, message);
+    }
+    out
+}
+
+fn validate_view(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
     check_qos(t, &mut out);

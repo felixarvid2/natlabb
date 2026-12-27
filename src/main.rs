@@ -418,9 +418,32 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Ring från en IP-telefon till en annan i det byggda nätet och mät förlust,
+    /// jitter, tur och retur och MOS (kräver root).
+    Ring {
+        file: PathBuf,
+        /// Telefonen som ringer (namn eller nummer).
+        #[arg(long = "fran")]
+        from: String,
+        /// Telefonen, ringgruppen eller testnumret (*43 eko, *44 tal) som rings.
+        #[arg(long = "till")]
+        to: String,
+        /// Sekunder (1-60).
+        #[arg(long = "tid", default_value_t = 10)]
+        seconds: u32,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Intern: trafikgeneratorns mottagare i en enhets namnrymd.
     #[command(hide = true, name = "trafik-svar")]
     TrafikSvar,
+    /// Intern: styr en IP-telefon inne i dess namnrymd.
+    #[command(hide = true, name = "telefon-agent")]
+    TelefonAgent,
+    /// Intern: gör talet en IP-telefon skickar.
+    #[command(hide = true, name = "telefon-ljud")]
+    TelefonLjud { dir: String, number: String },
     /// Intern: trafikgeneratorns klient i en enhets namnrymd.
     #[command(hide = true, name = "trafik-klient")]
     TrafikKlient,
@@ -1668,6 +1691,8 @@ mod natlabb_cli {
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::TelefonAgent => natlabb::voip::agent::main(),
+            Command::TelefonLjud { dir, number } => natlabb::voip::phone::write_sound(&dir, &number),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1677,6 +1702,13 @@ mod natlabb_cli {
                 seconds,
                 json,
             } => trafik(&file, profile.as_deref(), intensity.as_deref(), seconds, json),
+            Command::Ring {
+                file,
+                from,
+                to,
+                seconds,
+                json,
+            } => ring(&file, &from, &to, seconds, json),
             Command::Multicast {
                 file,
                 from,
@@ -1797,6 +1829,46 @@ mod natlabb_cli {
             for line in r.lines() {
                 println!("{}", trl(&line));
             }
+        }
+        Ok(())
+    }
+
+    fn ring(file: &std::path::Path, from: &str, to: &str, seconds: u32, json: bool) -> anyhow::Result<()> {
+        use natlabb::voip;
+        let t = load_checked(file)?;
+        only_here(&t, "Telefonin")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb ring FIL --fran A --till B");
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: hanteraren sätter bara en atomär flagga.
+            unsafe {
+                libc::signal(signal, interrupted as *const () as libc::sighandler_t);
+            }
+        }
+        let r = voip::calls::ring(
+            &natlabb::trafik::run::run_lines_local,
+            &voip::effective(&t),
+            from,
+            to,
+            seconds,
+            &INTERRUPTED,
+            &mut |p| {
+                if !json {
+                    say_err!("{}", trl(p));
+                }
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        } else {
+            for line in r.lines() {
+                println!("{}", trl(&line));
+            }
+        }
+        if !r.answered {
+            bail!("Samtalet besvarades inte.");
         }
         Ok(())
     }

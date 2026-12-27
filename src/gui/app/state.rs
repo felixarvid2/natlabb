@@ -52,6 +52,7 @@ pub(super) enum Purpose {
     Save,
     Script,
     Export,
+    Audio,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,6 +180,7 @@ pub struct App {
     pub(super) tr: trace_feat::TraceState,
     pub(super) speed: speedtest_feat::SpeedState,
     pub(super) traffic: trafik_feat::TrafficState,
+    pub(super) voip: voip_feat::VoipState,
     pub(super) term: kommandorad_feat::TermState,
     pub(super) mcast: mcast_win::McastState,
     pub(super) cap: capture_feat::CapState,
@@ -331,6 +333,7 @@ impl App {
             tr: trace_feat::TraceState::default(),
             speed: Default::default(),
             traffic: Default::default(),
+            voip: Default::default(),
             term: Default::default(),
             mcast: Default::default(),
             cap: capture_feat::CapState::default(),

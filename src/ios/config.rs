@@ -930,6 +930,18 @@ pub(super) fn no_access_vlan(e: &mut Env, _: &[String]) -> R {
     put_access(e, 1)
 }
 
+pub(super) fn voice_vlan(e: &mut Env, w: &[String]) -> R {
+    let v: u16 = num(last(w))?;
+    if v == 0 {
+        return Err("% VLAN 0 finns inte.".into());
+    }
+    set_interface(e, "voice_vlan", json!(v))
+}
+
+pub(super) fn no_voice_vlan(e: &mut Env, _: &[String]) -> R {
+    set_interface(e, "voice_vlan", json!(0))
+}
+
 /// `10,20-25` som en sorterad lista.
 pub(crate) fn vlan_list(s: &str) -> Result<Vec<u16>, String> {
     let bad = || format!("% {s} är ingen VLAN-lista (t.ex. 10,20-25).");

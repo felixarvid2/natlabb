@@ -1599,6 +1599,20 @@ fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke, head: f32) {
     painter.line_segment([to, to - d * head - n * head * 0.6], stroke);
 }
 
+/// En telefonlur, `s` ungefär enhetens storlek / 1,0.
+fn handset(painter: &Painter, c: Pos2, s: f32, st: Stroke) {
+    let w = s * 0.16;
+    let points = vec![
+        c + vec2(-w, s * 0.02),
+        c + vec2(-w, -s * 0.03),
+        c + vec2(-w * 0.5, -s * 0.06),
+        c + vec2(w * 0.5, -s * 0.06),
+        c + vec2(w, -s * 0.03),
+        c + vec2(w, s * 0.02),
+    ];
+    painter.add(Shape::line(points, st));
+}
+
 /// Ritar en enhetsikon (används också i verktygspaletten). `rect` är ikonens yta.
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32) {
     paint_icon_variant(painter, rect, kind, color, false);
@@ -1747,6 +1761,42 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
                 st,
             );
             painter.line_segment([tab + vec2(s * 0.11, -s * 0.04), tab + vec2(s * 0.14, 0.0)], st);
+        }
+        Appliance::Telefonvaxel => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En telefonlur över tre linjer: en växel.
+            let c = rect.center() + vec2(0.0, -s * 0.14);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            handset(painter, c, s * 0.8, st);
+            for i in [-1.0, 0.0, 1.0] {
+                let x = c.x + i * s * 0.09;
+                painter.line_segment([pos2(x, c.y + s * 0.03), pos2(x, c.y + s * 0.09)], st);
+            }
+        }
+        Appliance::Iptelefon => {
+            let s = rect.width().min(rect.height());
+            let c = rect.center();
+            let st = Stroke::new((s * 0.04).max(1.0), color);
+            // Apparaten med display, knappar och luren ovanpå.
+            let body = Rect::from_center_size(c + vec2(0.0, s * 0.08), vec2(s * 0.56, s * 0.34));
+            painter.rect_stroke(body, s * 0.05, st, egui::StrokeKind::Middle);
+            let screen =
+                Rect::from_min_size(body.left_top() + vec2(s * 0.06, s * 0.05), vec2(s * 0.2, s * 0.1));
+            painter.rect_stroke(screen, 1.0, st, egui::StrokeKind::Middle);
+            for x in 0..3 {
+                for y in 0..3 {
+                    let p =
+                        body.left_top() + vec2(s * (0.34 + 0.07 * x as f32), s * (0.08 + 0.08 * y as f32));
+                    painter.circle_filled(p, s * 0.018, color);
+                }
+            }
+            handset(
+                painter,
+                c - vec2(0.0, s * 0.2),
+                s * 1.8,
+                Stroke::new((s * 0.07).max(1.5), color),
+            );
         }
         Appliance::Radiusserver => {
             paint_icon(painter, rect, NodeKind::Pc, color);

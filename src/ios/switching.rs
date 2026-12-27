@@ -463,6 +463,9 @@ pub(super) fn switchport(e: &mut Env, _: &[String]) -> R {
                 };
                 rows.push("  Administrative Mode: static access".into());
                 rows.push(format!("  Access Mode VLAN: {v}"));
+                if let Some(voice) = mine.iface.voice_vlan {
+                    rows.push(format!("  Voice VLAN: {voice}"));
+                }
             }
         }
     }

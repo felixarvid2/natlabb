@@ -1036,7 +1036,7 @@ fn namespace_alive() -> bool {
 }
 
 /// Lämnar root (inte dumpbar och utan grupper) och dör med den som startade.
-fn drop_privileges() -> anyhow::Result<()> {
+pub(crate) fn drop_privileges() -> anyhow::Result<()> {
     const NOBODY: libc::uid_t = 65534;
     // SAFETY: anropen rör inget minne utöver den tomma grupplistan.
     unsafe {
@@ -1055,7 +1055,7 @@ fn drop_privileges() -> anyhow::Result<()> {
 }
 
 /// Läser inställningsraden och avslutar processen när stdin sedan stängs.
-fn config_line() -> anyhow::Result<String> {
+pub(crate) fn config_line() -> anyhow::Result<String> {
     let mut line = String::new();
     io::stdin()
         .lock()

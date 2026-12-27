@@ -1298,6 +1298,8 @@ impl App {
             } => self.traffic_start_request(profile, intensity, seconds, p),
             Request::TrafficStop => self.traffic_stop_request(p),
             Request::TrafficStatus => self.traffic_status_request(p),
+            Request::CallStart { from, to, seconds } => self.call_start_request(from, to, seconds, p),
+            Request::Calls => self.calls_request(p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, tr("Nätet är inte byggt än.")));

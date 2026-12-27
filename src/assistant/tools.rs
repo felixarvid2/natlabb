@@ -150,6 +150,8 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_traffic_start" => "Startar trafikgeneratorn".into(),
         "natlabb_traffic_stop" => "Stoppar trafikgeneratorn".into(),
         "natlabb_traffic_status" => "Läser av trafiken".into(),
+        "natlabb_call_start" => format!("Ringer från {}", s("from")),
+        "natlabb_get_calls" => "Läser av samtalen".into(),
         "natlabb_azure_status" => "Kontrollerar Azure".into(),
         "natlabb_azure_list_vms" => "Listar VM:ar i Azure".into(),
         "natlabb_azure_connect" => format!("Ansluter {dev} till Azure"),

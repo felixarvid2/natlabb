@@ -126,6 +126,7 @@ impl App {
             Cmd::Paketvag => self.pf.win.open = true,
             Cmd::Hastighet => self.speed.win.open_from(None),
             Cmd::Trafik => self.traffic.win.open = true,
+            Cmd::Telefoni => self.voip_open(None),
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Uppdrag => self.acad.win.select_lesson(crate::gui::academy_win::FREE),

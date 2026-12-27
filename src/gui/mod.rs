@@ -21,6 +21,7 @@ mod tables;
 pub mod trafik_win;
 mod troubleshoot_win;
 mod tutorial;
+pub mod voip_win;
 mod welcome;
 
 use crate::i18n::{tr, trl};
