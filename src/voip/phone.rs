@@ -113,12 +113,17 @@ pub fn setup_script() -> &'static str {
 # Nätlabb: skriver en IP-telefons filer.
 set -e
 d="$1"
+# baresip körs som nobody och får bara skriva inspelningarna.
+g=$(id -gn nobody)
 mkdir -p "$d/rec"
+chown nobody:"$g" "$d/rec"
 chmod 755 "$d" "$d/rec"
 rm -f "$d"/rec/*.wav
 printf '%s' "$2" | base64 -d > "$d/config"
-printf '%s' "$3" | base64 -d > "$d/accounts"
-chmod 600 "$d/accounts"
+chmod 644 "$d/config"
+(umask 077; printf '%s' "$3" | base64 -d > "$d/accounts")
+chown root:"$g" "$d/accounts"
+chmod 640 "$d/accounts"
 : > "$d/phone.log"
 "#
 }
@@ -165,7 +170,8 @@ table ip natlabbtel {
 }
 NFT
 cd "$d/rec"
-baresip -f "$d" </dev/null >>"$d/phone.log" 2>&1 &
+setpriv --reuid=nobody --regid="$(id -gn nobody)" --clear-groups --no-new-privs -- \
+    baresip -f "$d" </dev/null >>"$d/phone.log" 2>&1 &
 echo $! > "$d/service.pid"
 i=0
 while ! ss -ltnH "sport = :4444" | grep -q .; do

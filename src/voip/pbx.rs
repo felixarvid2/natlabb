@@ -209,14 +209,26 @@ pub fn setup_script() -> &'static str {
 set -e
 d="$1"
 shift
+# Asterisk körs inte som root: paketets användare, annars nobody.
+if id asterisk >/dev/null 2>&1; then u=asterisk; else u=nobody; fi
+g=$(id -gn "$u")
+# Det Asterisk får skriva i görs om från början, så att inga länkar följs.
+rm -rf "$d/run" "$d/log" "$d/db" "$d/spool" "$d/keys" "$d/lib"
 mkdir -p "$d/etc" "$d/run" "$d/log/cdr-csv" "$d/db" "$d/spool" "$d/keys" "$d/lib"
-chmod 700 "$d/etc"
+chmod 755 "$d"
+# Filerna (med lösenorden) får växeln läsa men inte ändra.
+chown root:"$g" "$d/etc"
+chmod 750 "$d/etc"
 while [ "$#" -ge 2 ]; do
-    printf '%s' "$2" | base64 -d > "$d/etc/$1"
-    chmod 600 "$d/etc/$1"
+    (umask 077; printf '%s' "$2" | base64 -d > "$d/etc/$1")
+    chown root:"$g" "$d/etc/$1"
+    chmod 640 "$d/etc/$1"
     shift 2
 done
-rm -f "$d/log/cdr-csv/Master.csv"
+for x in run log log/cdr-csv db spool keys lib; do
+    chown "$u:$g" "$d/$x"
+    chmod 750 "$d/$x"
+done
 : > "$d/error.log"
 "#
 }
@@ -243,7 +255,10 @@ pub fn start_script() -> &'static str {
 # Nätlabb: startar en telefonväxel (Asterisk) i tjänstekatalogen.
 set -e
 d="$1"
-/usr/sbin/asterisk -C "$d/etc/asterisk.conf" -f </dev/null >>"$d/error.log" 2>&1 &
+if id asterisk >/dev/null 2>&1; then u=asterisk; else u=nobody; fi
+g=$(id -gn "$u")
+setpriv --reuid="$u" --regid="$g" --clear-groups --no-new-privs -- \
+    /usr/sbin/asterisk -C "$d/etc/asterisk.conf" -f </dev/null >>"$d/error.log" 2>&1 &
 echo $! > "$d/service.pid"
 i=0
 while ! ss -lunH "sport = :5060" | grep -q .; do

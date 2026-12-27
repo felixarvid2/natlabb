@@ -85,6 +85,46 @@ fn lab_up(lab: &mut Lab, t: &Topology) {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
+    check_unprivileged();
+}
+
+/// Varken Asterisk eller baresip kör som root, och en annan användare kan inte
+/// läsa lösenorden.
+fn check_unprivileged() {
+    let mut found = 0;
+    for n in NS {
+        for pid in common::run(&["ip", "netns", "pids", n]).stdout.split_whitespace() {
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+            let field = |k: &str| {
+                status
+                    .lines()
+                    .find_map(|l| l.strip_prefix(k))
+                    .unwrap_or("")
+                    .trim()
+            };
+            if !matches!(field("Name:"), "asterisk" | "baresip") {
+                continue;
+            }
+            found += 1;
+            let uids: Vec<&str> = field("Uid:").split_whitespace().collect();
+            assert!(uids.len() == 4 && !uids.contains(&"0"), "{n}: {uids:?}");
+        }
+    }
+    assert_eq!(found, 5, "en växel och fyra telefoner");
+    for f in [
+        "/run/natlabb/svc/vaxel/s0/etc/pjsip.conf",
+        "/run/natlabb/svc/tel1/tel/accounts",
+    ] {
+        let o = common::run(&[
+            "setpriv",
+            "--reuid=daemon",
+            "--regid=daemon",
+            "--clear-groups",
+            "cat",
+            f,
+        ]);
+        assert!(!o.ok, "{f} går att läsa av andra");
+    }
 }
 
 fn logs() -> String {
