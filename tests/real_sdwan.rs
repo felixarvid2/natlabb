@@ -109,6 +109,8 @@ fn dev(node: &str, class: usize, net: &str) -> String {
 /// Tunneln (`internet` är färg 0, `mpls` färg 1) från `swk1` till navet.
 const K1_INTERNET: &str = "sdw100";
 const K1_MPLS: &str = "sdw101";
+/// Samma mpls-tunnel från `swk2`: tunnelnamnen börjar med det egna kontoret.
+const K2_MPLS: &str = "sdw201";
 const HK_LAN: &str = "10.10.0.0/24";
 const SAMTAL: usize = 0;
 const VIDEO: usize = 1;
@@ -253,7 +255,7 @@ fn sdwan_valjer_vag_efter_matningarna() {
         "{log}"
     );
     // k2 har inget fel och rör sig inte.
-    assert_eq!(dev("swk2", SAMTAL, HK_LAN), K1_MPLS, "{}", diag());
+    assert_eq!(dev("swk2", SAMTAL, HK_LAN), K2_MPLS, "{}", diag());
 
     // Förlusten borta: tillbaka först när MPLS varit bra en stund.
     l.apply_diff(&lossy, &t);
