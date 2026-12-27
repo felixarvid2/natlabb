@@ -761,7 +761,7 @@ fn snooping_on(t: &Topology, switch: &str, trusted: &str, untrusted: &str) -> Go
     let Some(n) = node_id(t, switch).and_then(|id| t.node(id)) else {
         return missing(switch);
     };
-    let Some(s) = &n.switch.snooping else {
+    let Some(s) = n.switch.snooping.as_ref().filter(|s| s.ipv4) else {
         return GoalStatus::NotYet(format!("DHCP snooping är inte påslaget på {switch}."));
     };
     let ports = crate::span::switch_ports(t, n);

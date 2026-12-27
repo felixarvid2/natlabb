@@ -1387,7 +1387,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [x] RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
   Klart: tjänsten RPKI-server (stayrtr) med ROA:er ur ritningen, per router bara markera, neka ogiltiga eller föredra giltiga, ritningens modell, live, CLI, MCP och mallen `rpki`. Gränser: bara eBGP i den vanliga tabellen (inte iBGP, VRF, VPNv4, EVPN). `tests/real_rpki.rs` har körts med FRR 8.4.4 på kärna 6.8 och 7.0 och med FRR 10.7.1 på 7.0.
-- [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
+- [x] RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
+  Klart: två nya skydd per switch med snoopingens betrodda portar, i Linuxbryggan (nftables) och Open vSwitch (tabell 211, fragmentläget nx-match), räknare, CLI, MCP, vägspårning och mallen `raguard`. Gränser: redan hämtade adresser ligger kvar, inga syslog-rader, inte med QinQ, egenbyggda fragment och utökningshuvuden är inte provade. `tests/real_raguard.rs` har körts på kärna 6.8 och 7.0.
 - [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
 - [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
 - [ ] (claimed: claude) Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).

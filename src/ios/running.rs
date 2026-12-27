@@ -540,6 +540,14 @@ fn switch(t: &Topology, n: &Node, out: &mut Vec<String>) {
         }
     }
     if let Some(sn) = &s.snooping {
+        if sn.ra_guard {
+            out.push("ipv6 nd raguard".into());
+        }
+        if sn.dhcp6_guard {
+            out.push("ipv6 dhcp guard".into());
+        }
+    }
+    if let Some(sn) = s.snooping.as_ref().filter(|s| s.ipv4) {
         out.push("ip dhcp snooping".into());
         if let Some(r) = sn.rate_limit {
             out.push(format!(

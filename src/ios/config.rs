@@ -582,6 +582,22 @@ pub(super) fn no_snooping(e: &mut Env, _: &[String]) -> R {
     set_device(e, "snooping", json!(false))
 }
 
+pub(super) fn ra_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "ra_guard", json!(true))
+}
+
+pub(super) fn no_ra_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "ra_guard", json!(false))
+}
+
+pub(super) fn dhcp6_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "dhcp6_guard", json!(true))
+}
+
+pub(super) fn no_dhcp6_guard(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "dhcp6_guard", json!(false))
+}
+
 fn trusted(e: &Env) -> Vec<String> {
     e.node()
         .switch

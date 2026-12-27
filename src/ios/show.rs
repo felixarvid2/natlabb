@@ -884,7 +884,7 @@ pub(super) fn etherchannel(e: &mut Env, _: &[String]) -> R {
 
 pub(super) fn snooping(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
-    if l.n.switch.snooping.is_none() {
+    if !snoop::guard(&l.n).ipv4 {
         return text("DHCP snooping är avstängt i det byggda nätet.");
     }
     show(vec![snoop::show_argv(l.n.id)], move |out| {
@@ -914,6 +914,46 @@ pub(super) fn snooping(e: &mut Env, _: &[String]) -> R {
                 b.vlan,
                 l.display(&b.port)
             ));
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
+pub(super) fn ra_guard(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    let g = snoop::guard(&l.n);
+    if !(g.ra || g.dhcp6) {
+        return text("RA Guard och DHCPv6 Guard är avstängda i det byggda nätet.");
+    }
+    let ovs = l.n.kind == NodeKind::OvsSwitch;
+    show(vec![snoop::counters_argv(&l.n)], move |out| {
+        let trusted: Vec<String> =
+            l.n.switch
+                .snooping
+                .iter()
+                .flat_map(|s| &s.trusted)
+                .map(|p| l.display(p))
+                .collect();
+        let on = |b: bool| if b { "enabled" } else { "disabled" };
+        let mut rows = vec![
+            format!("RA Guard is {}", on(g.ra)),
+            format!("DHCPv6 Guard is {}", on(g.dhcp6)),
+            format!(
+                "Trusted ports: {}",
+                or_none(trusted, "", "inga").replace('\n', ", ")
+            ),
+            format!("{:<16} {:<10} {}", "Interface", "Drop", "Packets"),
+        ];
+        let text = get(out, 0)?;
+        let counts = if ovs {
+            snoop::parse_ovs_counters(text)
+        } else {
+            snoop::parse_nft_counters(text)
+        };
+        for ((port, what), packets) in counts {
+            if matches!(what.as_str(), "ra" | "dhcpv6" | "fragment") {
+                rows.push(format!("{:<16} {what:<10} {packets}", l.display(&port)));
+            }
         }
         Ok(rows.join("\n"))
     })

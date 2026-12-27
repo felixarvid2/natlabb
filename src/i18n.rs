@@ -125,6 +125,7 @@ catalog![
     "natet",
     "tjanster",
     "rpki",
+    "raguard",
     "styrning",
     "hjalp",
     "gui",

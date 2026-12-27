@@ -815,6 +815,16 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if n.switch
+            .snooping
+            .as_ref()
+            .is_some_and(|s| s.ra_guard || s.dhcp6_guard)
+        {
+            skipped.push(format!(
+                "{}: RA Guard och DHCPv6 Guard (spärrarna följde inte med)",
+                n.name
+            ));
+        }
         if n.ns.routing.pim.take().is_some() {
             skipped.push(format!("{}: PIM (pimd följde inte med)", n.name));
         }

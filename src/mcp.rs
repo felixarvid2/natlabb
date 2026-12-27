@@ -46,6 +46,8 @@ Spanning tree: set_switch turns STP on or off per switch (rstp: rapid spanning t
 Port mirroring (SPAN): set_device mirrors on a switch (Switch or OvsSwitch) copies the traffic of source ports (in, out or both) to a target port that by default carries only the copies. A bond is mirrored as one port. The target must go to a device that listens, never to another switch. An IDS in mode ids whose service_ids_iface is cabled to a target port listens there (promiscuous; give that interface no address); an IPS cannot. The template span shows this.
 DHCP snooping and ARP inspection: set_device snooping=true on a switch (Switch or OvsSwitch). DHCP server messages from untrusted ports are dropped, and ARP from an untrusted port only passes when the sender matches a binding learned from DHCP (MAC, IP, port) or a static address in the drawing behind that port. Trust the ports towards the DHCP server, relay and uplink (snooping_trusted). IPv4 only. An address set by hand on a running device that is not in the drawing is blocked. natlabb_mac_table on the switch also returns the binding table.
 
+RA Guard and DHCPv6 Guard: set_device ra_guard / dhcp6_guard on a switch. They share the trusted ports (snooping_trusted) with DHCP snooping but work without it. Untrusted ports may not send router advertisements or redirects, or answer as a DHCPv6 server. Template raguard.
+
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 
 802.1X: a switch port (Switch or OvsSwitch) with set_interface dot1x=true passes no traffic until the computer on it has logged in (set_interface dot1x_identity and dot1x_password on the computer's end). The switch needs set_device dot1x_address (management address with prefix, in the RADIUS server's subnet) and dot1x_server; a RADIUS server is a computer with service_engine freeradius and service_accounts. On a bond, set dot1x on the switch end and the login on the computer end as usual (on the first cable): all cables of the bond are locked until the login and open and close together; LACP frames pass before the login. Works together with port security. The template dot1x has one computer with the right password and one with the wrong one.
@@ -442,6 +444,8 @@ fn edit_schema() -> Value {
                 "lldp": {"type": "boolean", "description": "Run lldpd on the device (computer, router, host, container or switch); neighbors are compared with the cables of the drawing"},
                 "snooping": {"type": "boolean", "description": "Switches only: DHCP snooping and ARP inspection on or off. Turning it on without snooping_trusted trusts the ports towards the DHCP server or relay"},
                 "snooping_trusted": {"type": "array", "items": {"type": "string"}, "description": "Switches only: interface names of the trusted switch ports (towards DHCP server, relay or uplink); replaces the list"},
+                "ra_guard": {"type": "boolean", "description": "Switches only: RA Guard on or off (drop router advertisements and redirects from untrusted ports; shares snooping_trusted)"},
+                "dhcp6_guard": {"type": "boolean", "description": "Switches only: DHCPv6 Guard on or off (drop DHCPv6 server messages from untrusted ports; shares snooping_trusted)"},
                 "snooping_rate_limit": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Linux switch only: ARP and DHCP packets per second accepted from an untrusted port, 0 = no limit"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
                 "service_ids_mode": {"type": "string", "enum": ["ids", "ips"], "description": "IDS/IPS only: ids = listen on an interface and write alerts; ips = inline via NFQUEUE (best in a router or firewall), drops traffic that matches a drop rule. Makes the first service an IDS/IPS (suricata) if no engine is given"},
@@ -1457,6 +1461,8 @@ mod tests {
             "snooping",
             "snooping_trusted",
             "snooping_rate_limit",
+            "ra_guard",
+            "dhcp6_guard",
             "service_ids_mode",
             "service_ids_iface",
             "service_ids_rules",

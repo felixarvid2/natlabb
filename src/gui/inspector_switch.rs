@@ -159,8 +159,8 @@ pub(super) fn vlan_name_fields(ui: &mut egui::Ui, n: &mut Node) {
     ui.data_mut(|d| d.insert_temp(key, next));
 }
 
-/// DHCP snooping och ARP-inspektion på en switch, med bindningarna och de
-/// kastade paketen i ett byggt nät.
+/// Portskyddet på en switch (DHCP snooping, RA Guard och DHCPv6 Guard), med
+/// bindningarna och de kastade paketen i ett byggt nät.
 pub(super) fn snooping_fields(
     ui: &mut egui::Ui,
     n: &mut Node,
@@ -170,18 +170,29 @@ pub(super) fn snooping_fields(
     actions: &mut Vec<InspectorAction>,
 ) {
     ui.add_space(6.0);
-    let mut on = n.switch.snooping.is_some();
-    if ui
-        .checkbox(&mut on, tr("DHCP snooping och ARP-inspektion"))
+    let g = snoop::guard(n);
+    let (mut ipv4, mut ra, mut dhcp6) = (g.ipv4, g.ra, g.dhcp6);
+    let mut changed = ui
+        .checkbox(&mut ipv4, tr("DHCP snooping och ARP-inspektion"))
         .on_hover_text(tr(
             "Obetrodda portar får inte svara som DHCP-server, och deras ARP kontrolleras.",
         ))
-        .changed()
-    {
-        n.switch.snooping = on.then(|| Snooping {
+        .changed();
+    changed |= ui
+        .checkbox(&mut ra, tr("RA Guard"))
+        .on_hover_text(tr("Obetrodda portar får inte skicka routerannonser (IPv6)."))
+        .changed();
+    changed |= ui
+        .checkbox(&mut dhcp6, tr("DHCPv6 Guard"))
+        .on_hover_text(tr("Obetrodda portar får inte svara som DHCPv6-server."))
+        .changed();
+    if changed {
+        let mut s = n.switch.snooping.take().unwrap_or_else(|| Snooping {
             trusted: suggested.to_vec(),
-            rate_limit: None,
+            ..Snooping::default()
         });
+        (s.ipv4, s.ra_guard, s.dhcp6_guard) = (ipv4, ra, dhcp6);
+        n.switch.snooping = (!s.is_off()).then_some(s);
     }
     let id = n.id;
     let kind = n.kind;
@@ -202,12 +213,14 @@ pub(super) fn snooping_fields(
     }
     if ui
         .button(tr("Föreslå"))
-        .on_hover_text(tr("Portarna mot DHCP-servern eller reläet."))
+        .on_hover_text(tr(
+            "Portarna mot DHCP-servern eller reläet, annars mot routrarna.",
+        ))
         .clicked()
     {
         s.trusted = suggested.to_vec();
     }
-    if kind == NodeKind::Switch {
+    if kind == NodeKind::Switch && s.ipv4 {
         ui.horizontal(|ui| {
             let mut limit = s.rate_limit.is_some();
             ui.checkbox(&mut limit, tr("Takbegränsa"));
@@ -222,6 +235,7 @@ pub(super) fn snooping_fields(
     if !info.applied {
         return;
     }
+    let ipv4 = s.ipv4;
     let mut read = |key: String, argv: Vec<String>| {
         actions.push(InspectorAction::Read {
             key: key.clone(),
@@ -230,24 +244,26 @@ pub(super) fn snooping_fields(
         });
         info.reads.get(&key)
     };
-    let show = read(format!("snoop:{id}"), snoop::show_argv(id));
-    ui.weak(tr("Bindningar (lärda av DHCP)"));
-    match show {
-        Some(o) => {
-            let list = snoop::parse_show(&o.text);
-            if list.is_empty() {
-                ui.weak(tr("Inga bindningar än."));
+    if ipv4 {
+        let show = read(format!("snoop:{id}"), snoop::show_argv(id));
+        ui.weak(tr("Bindningar (lärda av DHCP)"));
+        match show {
+            Some(o) => {
+                let list = snoop::parse_show(&o.text);
+                if list.is_empty() {
+                    ui.weak(tr("Inga bindningar än."));
+                }
+                for b in list {
+                    ui.label(RichText::new(format!("{}  {}", b.ip, b.port)).monospace())
+                        .on_hover_text(b.mac);
+                }
+                if o.error.is_some() {
+                    ui.weak(tr("Snoopingtjänsten kör inte. Bygg om nätet."));
+                }
             }
-            for b in list {
-                ui.label(RichText::new(format!("{}  {}", b.ip, b.port)).monospace())
-                    .on_hover_text(b.mac);
+            None => {
+                ui.weak(tr("Läser ..."));
             }
-            if o.error.is_some() {
-                ui.weak(tr("Snoopingtjänsten kör inte. Bygg om nätet."));
-            }
-        }
-        None => {
-            ui.weak(tr("Läser ..."));
         }
     }
     let key = format!("snoop-counters:{id}");

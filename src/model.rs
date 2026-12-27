@@ -2236,15 +2236,49 @@ pub struct SwitchConfig {
     pub multicast: Option<crate::mcast::McastSwitch>,
 }
 
-/// DHCP snooping och ARP-inspektion på en switch.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+/// Portskyddet på en switch: DHCP snooping med ARP-inspektion, RA Guard och
+/// DHCPv6 Guard, med gemensamma betrodda portar.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Snooping {
+    /// DHCP snooping och ARP-inspektion (IPv4).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub ipv4: bool,
+    /// Kasta router advertisements och redirect från obetrodda portar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ra_guard: bool,
+    /// Kasta det en DHCPv6-server skickar från obetrodda portar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dhcp6_guard: bool,
     /// Portarna (mot DHCP-server, relä eller upplänk) vars trafik får passera.
     #[serde(default)]
     pub trusted: Vec<String>,
     /// Högsta antal ARP- och DHCP-paket per sekund från en obetrodd port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<u32>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+
+impl Default for Snooping {
+    fn default() -> Self {
+        Snooping {
+            ipv4: true,
+            ra_guard: false,
+            dhcp6_guard: false,
+            trusted: Vec::new(),
+            rate_limit: None,
+        }
+    }
+}
+
+impl Snooping {
+    /// Är inget av skydden påslaget?
+    pub fn is_off(&self) -> bool {
+        !(self.ipv4 || self.ra_guard || self.dhcp6_guard)
+    }
 }
 
 /// Vilken riktning på en källport som speglas, sett från switchen.

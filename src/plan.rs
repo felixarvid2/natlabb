@@ -1435,7 +1435,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if n.kind == NodeKind::OvsSwitch {
             c.extend(snoop::ovs_argv(phys, n).into_iter().map(cmd_v));
         }
-        c.push(cmd_v(snoop::start_argv(&snoop::config(phys, n))));
+        if snoop::guard(n).ipv4 {
+            c.push(cmd_v(snoop::start_argv(&snoop::config(phys, n))));
+        }
     }
     steps.extend(step(SNOOP_STEP, c));
 
@@ -3357,7 +3359,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .iter()
         .filter(|n| snoop::applies(n) && !dn.contains(&n.id))
     {
-        kept.push(snoop::stop_argv(n.id));
+        // Utan DHCP snooping ska tjänsten stoppas.
+        if snoop::guard(n).ipv4 {
+            kept.push(snoop::stop_argv(n.id));
+        }
         kept.push(cmd(&["nft", &format!("delete table bridge {}", snoop::table_name(n.id))]).argv);
     }
     for s in &mut down.steps {
@@ -4658,6 +4663,7 @@ mod tests {
         t.node_mut(sw).unwrap().switch.snooping = Some(crate::model::Snooping {
             trusted,
             rate_limit: None,
+            ..Default::default()
         });
         let opts = PlanOptions::default();
         let lines = |p: Plan| p.cmds().map(|c| cmd_line(&c.argv)).collect::<Vec<_>>();

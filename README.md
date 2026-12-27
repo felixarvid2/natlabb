@@ -327,7 +327,7 @@ Inspektorn visar bindningarna och de kastade paketen per port. En AI-assistent s
 
 Begränsningar:
 
-- Bara IPv4. DHCPv6, RA och IPv6-grannupptäckt inspekteras inte.
+- ARP-inspektionen och tabellen gäller bara IPv4. För IPv6 finns RA Guard och DHCPv6 Guard (nedan); grannupptäckten i övrigt inspekteras inte.
 - En adress som sätts för hand på en enhet i ett byggt nät (och inte står i ritningen) spärras.
 - Adresserna i själva IP-paketen kontrolleras inte (ingen IP source guard), bara ARP.
 - VXLAN-tunnlar räknas som betrodda.
@@ -335,6 +335,27 @@ Begränsningar:
 - Takbegränsningen finns inte i Open vSwitch.
 
 Riktigt test: `tests/real_snooping.rs`, och tillsammans med andra skydd `tests/real_snoop_combo.rs`.
+
+### RA Guard och DHCPv6 Guard
+
+En router eller DHCPv6-server på fel port kan ge datorerna fel IPv6-adress och fel gateway. Markera switchen och slå på **RA Guard** eller **DHCPv6 Guard**. De delar de betrodda portarna med DHCP snooping men går att slå på utan den. **Föreslå** kryssar portarna mot DHCP-servern, annars mot alla routrar: kontrollera att ingen felplacerad router blir betrodd.
+
+På en obetrodd port kastas:
+
+- **RA Guard:** router advertisements (ICMPv6 134) och redirect (137),
+- **DHCPv6 Guard:** allt till DHCPv6-klientporten (UDP 546), oavsett avsändarport,
+- även bakom utökningshuvuden och i första fragmentet. Ett första fragment där det översta huvudet inte går att läsa kastas (RFC 7113). Senare fragment släpps fram, eftersom de inte går att tolka för sig.
+
+Vanlig trafik, grannupptäckt och fragment därifrån går som förut. En Linuxbrygga får reglerna i nftables, en Open vSwitch som flöden (tabell 211, och fragmentläget `nx-match`). Liveinfon och `show ipv6 nd raguard` visar de kastade paketen per port. Kommandoraden har `ipv6 nd raguard` och `ipv6 dhcp guard`, och `natlabb mcp` har `ra_guard` och `dhcp6_guard`. Vägspårningen säger när en dator inte får någon adress för att switchen stoppar den. Mallen **RA Guard: en router på fel port** börjar med skydden av.
+
+Begränsningar:
+
+- Adresser som en dator redan har fått tas inte bort när skyddet slås på. Riv och bygg om, eller vänta ut lånetiden.
+- Inga syslog-rader, bara räknare.
+- Går inte ihop med QinQ, och i Open vSwitch ses inte ramar med två VLAN-taggar.
+- Fragment och utökningshuvuden är inte provade med egenbyggda paket, bara med vanliga fragmenterade ping.
+
+Riktigt test: `tests/real_raguard.rs`.
 
 ## DHCP
 
@@ -1846,6 +1867,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
+| `show ipv6 nd raguard` | >, # | switch | RA Guard, DHCPv6 Guard och kastade paket |
 | `show monitor session` | >, # | switch | Portspeglingen |
 | `show vrf` | >, # | router | VRF:erna och deras gränssnitt |
 | `show route-map [<name>]` | >, # | båda | route-maps för policyrouting och BGP, med träffar |
@@ -1934,6 +1956,10 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip dhcp excluded-address <ip> [<ip>]` | config | router | Adresser poolen inte delar ut |
 | `ip dhcp snooping` | config | switch | Kasta DHCP-svar från obetrodda portar |
 | `no ip dhcp snooping` | config | switch | Stäng av DHCP snooping |
+| `ipv6 nd raguard` | config | switch | Kasta routerannonser från obetrodda portar |
+| `no ipv6 nd raguard` | config | switch | Stäng av RA Guard |
+| `ipv6 dhcp guard` | config | switch | Kasta DHCPv6-svar från obetrodda portar |
+| `no ipv6 dhcp guard` | config | switch | Stäng av DHCPv6 Guard |
 | `ip name-server <ip> [<ip>]` | config | router | Enhetens namnservrar |
 | `no ip name-server` | config | router | Inga namnservrar |
 | `ntp server <ip>` | config | router | Synka mot en tidsserver |

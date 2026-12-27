@@ -527,9 +527,19 @@ fn addresses(o: &mut String, t: &Topology) {
         .iter()
         .filter(|n| n.kind.is_switch())
         .filter_map(|n| {
-            let s = n.switch.snooping.as_ref()?;
+            let s = n.switch.snooping.as_ref().filter(|s| !s.is_off())?;
+            let on: Vec<&str> = [
+                (s.ipv4, "DHCP snooping"),
+                (s.ra_guard, "RA Guard"),
+                (s.dhcp6_guard, "DHCPv6 Guard"),
+            ]
+            .iter()
+            .filter(|x| x.0)
+            .map(|x| x.1)
+            .collect();
             Some(vec![
                 n.name.clone(),
+                on.join(", "),
                 s.trusted.join(", "),
                 s.rate_limit
                     .map_or_else(|| tr("ingen").into(), |r| trf(format!("{r} per sekund"))),
@@ -539,7 +549,8 @@ fn addresses(o: &mut String, t: &Topology) {
     table(
         &mut b,
         &[
-            tr("DHCP snooping och ARP-inspektion"),
+            tr("Portskydd"),
+            tr("Skydd"),
             tr("Betrodda portar"),
             tr("Takbegränsning"),
         ],

@@ -460,6 +460,10 @@ pub enum Edit {
         /// Bara för en switch: högsta antal ARP- och DHCP-paket per sekund från
         /// en obetrodd port (0 = ingen gräns). Slår på snoopingen.
         snooping_rate_limit: Option<u32>,
+        /// Bara för en switch: RA Guard på eller av. Delar de betrodda portarna.
+        ra_guard: Option<bool>,
+        /// Bara för en switch: DHCPv6 Guard på eller av. Delar de betrodda portarna.
+        dhcp6_guard: Option<bool>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -1954,6 +1958,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             snooping,
             snooping_trusted,
             snooping_rate_limit,
+            ra_guard,
+            dhcp6_guard,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -2058,8 +2064,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     kind.label()
                 );
             }
-            let snoop_fields =
-                snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            let snoop_fields = snooping.is_some()
+                || snooping_trusted.is_some()
+                || snooping_rate_limit.is_some()
+                || ra_guard.is_some()
+                || dhcp6_guard.is_some();
             if snoop_fields && !kind.is_switch() {
                 bail!(
                     "snooping gäller en switch (typ Switch eller OvsSwitch), inte {}.",
@@ -3225,28 +3234,62 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.switch.mirrors = list.clone();
                 parts.push(format!("{} portspeglingar", list.len()));
             }
-            if *snooping == Some(false) {
-                n.switch.snooping = None;
-                parts.push("DHCP snooping av".into());
-            } else if snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some() {
-                let s = n.switch.snooping.get_or_insert(Snooping {
+            let guard_fields = ra_guard.is_some() || dhcp6_guard.is_some();
+            let turns_on = *snooping == Some(true) || *ra_guard == Some(true) || *dhcp6_guard == Some(true);
+            let ports = snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            if n.switch.snooping.is_some() || turns_on || ports {
+                let fresh = n.switch.snooping.is_none();
+                let mut s = n.switch.snooping.take().unwrap_or_else(|| Snooping {
+                    ipv4: false,
                     trusted: suggested,
-                    rate_limit: None,
+                    ..Snooping::default()
                 });
+                // Bara portar eller takt slår på snoopingen, som förut.
+                match snooping {
+                    Some(on) => s.ipv4 = *on,
+                    None if ports && fresh && !guard_fields => s.ipv4 = true,
+                    None => {}
+                }
+                if let Some(on) = ra_guard {
+                    s.ra_guard = *on;
+                }
+                if let Some(on) = dhcp6_guard {
+                    s.dhcp6_guard = *on;
+                }
                 if let Some(list) = snooping_trusted {
                     s.trusted = list.iter().map(|p| p.trim().to_string()).collect();
                 }
                 if let Some(r) = snooping_rate_limit {
                     s.rate_limit = (*r != 0).then_some(*r);
                 }
-                parts.push(format!(
-                    "DHCP snooping med betrodda portar: {}",
-                    if s.trusted.is_empty() {
-                        "inga".to_string()
-                    } else {
-                        s.trusted.join(", ")
+                if snooping.is_some() || guard_fields || ports {
+                    let mut on = Vec::new();
+                    if s.ipv4 {
+                        on.push("DHCP snooping");
                     }
-                ));
+                    if s.ra_guard {
+                        on.push("RA Guard");
+                    }
+                    if s.dhcp6_guard {
+                        on.push("DHCPv6 Guard");
+                    }
+                    parts.push(if on.is_empty() {
+                        "portskyddet av".to_string()
+                    } else {
+                        format!(
+                            "{} med betrodda portar: {}",
+                            on.join(", "),
+                            if s.trusted.is_empty() {
+                                "inga".to_string()
+                            } else {
+                                s.trusted.join(", ")
+                            }
+                        )
+                    });
+                }
+                n.switch.snooping = (!s.is_off()).then_some(s);
+            } else if *snooping == Some(false) || guard_fields {
+                parts.push("portskyddet av".into());
             }
             if let Some(g) = gateway6 {
                 n.ns.gateway6 = g.trim().to_string();

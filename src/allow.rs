@@ -1456,6 +1456,14 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
                 }
             }
         }
+        // Fragmentläget som RA Guard och DHCPv6 Guard behöver.
+        "set-frags" => match rest {
+            [br, mode] if mode == "nx-match" => {
+                need_name("Bryggan", br)?;
+                protect(ctx, br, "ovs-ofctl set-frags")
+            }
+            _ => Err("ovs-ofctl set-frags tar en brygga och nx-match".into()),
+        },
         "show" => match rest {
             [br] => need_name("Bryggan", br),
             _ => Err("ovs-ofctl show tar en brygga".into()),
@@ -5317,6 +5325,7 @@ mod tests {
                 n.switch.snooping = Some(crate::model::Snooping {
                     trusted,
                     rate_limit: Some(30),
+                    ..Default::default()
                 });
             }
             let mut off = t.clone();

@@ -121,6 +121,12 @@ pub fn all() -> Vec<Template> {
             build: portsecurity,
         },
         Template {
+            id: "raguard",
+            title: "RA Guard: en router på fel port",
+            description: "En felkopplad router delar ut fel IPv6-nät. RA Guard på switchen stoppar den. Kräver paketet dnsmasq.",
+            build: raguard,
+        },
+        Template {
             id: "span",
             title: "Portspegling till en IDS",
             description: "En switch speglar två datorers trafik till en IDS som lyssnar på en egen port.",
@@ -396,6 +402,57 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     let i = end(t, link, node);
     i.name = name.into();
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+/// En dator, den riktiga routern och en router som kopplats in på fel port.
+/// Skydden är avstängda men porten mot den riktiga routern är redan betrodd.
+fn raguard() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [400.0, 220.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [180.0, 220.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [620.0, 140.0]);
+    let fel = node(&mut t, NodeKind::Router, "fel", [620.0, 320.0]);
+    for (n, port, addr) in [
+        (pc, "v-pc1", None),
+        (r, "v-r1", Some("fd00:10::1/64")),
+        (fel, "v-fel", Some("fd00:bad::1/64")),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, n, "eth0", addr);
+        if n == pc {
+            end(&mut t, l, pc).auto6 = Auto6::Slaac;
+            end(&mut t, l, pc).addrs = vec!["192.168.10.10/24".into()];
+        }
+        if n == r {
+            end(&mut t, l, r).addrs.push("192.168.10.1/24".into());
+        }
+    }
+    for id in [pc, r, fel] {
+        t.node_mut(id).unwrap().ns.disable_ipv6 = false;
+    }
+    for id in [r, fel] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.ra = vec![RaServer {
+            iface: "eth0".into(),
+            ..Default::default()
+        }];
+    }
+    t.node_mut(pc).unwrap().ns.gateway = "192.168.10.1".into();
+    t.node_mut(sw).unwrap().switch.snooping = Some(crate::model::Snooping {
+        ipv4: false,
+        trusted: vec!["v-r1".into()],
+        ..Default::default()
+    });
+    t.name = "RA Guard: en router på fel port".into();
+    t.notes = "r1 är nätets router (fd00:10::/64). fel har kopplats in på fel port och annonserar \
+               fd00:bad::/64. Starta nätet, vänta en halv minut och kör ip -6 addr och ip -6 route i pc1: \
+               datorn har adresser ur båda näten och kan skicka trafiken till fel router. Riv nätet, slå \
+               på RA Guard och DHCPv6 Guard på sw1 (porten v-r1 är redan betrodd) och bygg igen: nu finns \
+               bara fd00:10::/64. Räknarna i panelen för sw1 visar vad som kastats. Kräver paketet dnsmasq."
+        .into();
+    t
 }
 
 /// En telefon och en dator bakom en kabel på 10 Mbit/s, med QoS på routerns
@@ -3003,6 +3060,7 @@ mod tests {
                 "ipsec-certifikat",
                 "overvakning",
                 "portsecurity",
+                "raguard",
                 "span",
                 "dot1x",
                 "bond",

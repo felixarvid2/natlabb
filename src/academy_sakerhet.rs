@@ -129,6 +129,7 @@ fn trust_router(t: &mut Topology) {
         n.switch.snooping = Some(Snooping {
             trusted: vec!["v-r".into()],
             rate_limit: None,
+            ..Snooping::default()
         });
     }
 }

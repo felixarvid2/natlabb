@@ -663,6 +663,8 @@ fn set_device(
         snooping: None,
         snooping_trusted: None,
         snooping_rate_limit: None,
+        ra_guard: None,
+        dhcp6_guard: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,
@@ -1257,11 +1259,50 @@ impl<'a> Ctx<'a> {
                 IpAddr::V6(x) if !x.is_unicast_link_local() => Some(x),
                 _ => None,
             });
-            if let Some(ip) = ip {
+            // Switchens RA Guard eller DHCPv6 Guard kan stoppa den.
+            let blocked =
+                crate::snoop::guard_blocks(self.t, sif.node, &sif.name, f.node, &f.name, dhcp6 == Some(true));
+            if let Some(ip) = ip.filter(|_| blocked.is_none()) {
                 return Some((sif.node, ra.clone(), ip));
             }
         }
         None
+    }
+
+    /// Varför gränssnittet `i` inte får någon IPv6-adress, när det är en
+    /// switch som stoppar routern eller servern.
+    fn guarded_away(&self, i: usize) -> Option<Finding> {
+        let f = &self.ifs[i];
+        let dhcp6 = f.auto6 == Auto6::Dhcp6;
+        let seg = *self.seg_of.get(&f.key())?;
+        self.segs[seg].ends.iter().find_map(|e| {
+            let sif = self.ifs.iter().find(|x| x.key() == *e && x.node != f.node)?;
+            let sn = self.t.node(sif.node)?;
+            sn.ns
+                .ra
+                .iter()
+                .find(|r| r.iface == sif.name && r.dhcp6 == dhcp6)?;
+            let (sw, port) = crate::snoop::guard_blocks(self.t, sif.node, &sif.name, f.node, &f.name, dhcp6)?;
+            let what = if dhcp6 { "DHCPv6 Guard" } else { "RA Guard" };
+            Some(
+                finding(
+                    Certainty::Hypothesis,
+                    Problem::Other,
+                    Some(f.node),
+                    format!(
+                        "{} {} får ingen IPv6-adress av {}: {sw} kastar det på porten {port} ({what}).",
+                        self.name(f.node),
+                        f.name,
+                        self.name(sif.node),
+                    ),
+                )
+                .with(
+                    vec![],
+                    "Gör porten betrodd bara om enheten ska få dela ut adresser.",
+                    vec![],
+                ),
+            )
+        })
     }
 
     /// Antar adresser för gränssnitt som får IPv6 av en router men inte har
@@ -1275,9 +1316,13 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let Some((router, ra, gw)) = self.advertiser(i, Some(f.auto6 == Auto6::Dhcp6)) else {
+                extra.extend(self.guarded_away(i));
                 continue;
             };
-            self.auto6_gw.insert(i, gw);
+            // Gatewayen lärs av routerannonsen, som RA Guard kan stoppa.
+            if crate::snoop::guard_blocks(self.t, router, &ra.iface, f.node, &f.name, false).is_none() {
+                self.auto6_gw.insert(i, gw);
+            }
             if f.addrs.iter().any(|a| a.0.is_ipv6()) {
                 continue;
             }
