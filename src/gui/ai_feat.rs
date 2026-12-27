@@ -380,7 +380,7 @@ fn ai_read_blocking(
                     .and_then(|o| inspect::parse_fdb(n, &o))
                     .map(|r| {
                         let mut message = trf(format!("{} adresser i {device}.", r.len()));
-                        if crate::snoop::applies(n) {
+                        if crate::snoop::guard(n).ipv4 {
                             message.push_str(&match run(&crate::snoop::show_argv(n.id)) {
                                 Ok(o) => crate::snoop::bindings_text(&crate::snoop::parse_show(&o)),
                                 Err(e) => trf(format!("\nDHCP snooping: bindningarna kan inte läsas: {e:#}")),

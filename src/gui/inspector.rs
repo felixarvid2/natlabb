@@ -838,6 +838,13 @@ fn node_view(
         .filter(|n| crate::voip::is_pbx(n))
         .map(|n| n.name.clone())
         .collect();
+    let roa_hints = crate::rpki::suggest(topo);
+    let rpki_servers: Vec<String> = topo
+        .nodes
+        .iter()
+        .filter(|x| crate::rpki::server_of(x).is_some())
+        .map(|x| x.name.clone())
+        .collect();
     let uses_v6 = topo.uses_ipv6(id);
     let switch_ports: Vec<String> = crate::span::switch_ports(topo, node)
         .into_iter()
@@ -899,7 +906,7 @@ fn node_view(
             voip_section::phone_section(ui, n, id, &exchanges, actions);
         }
         if !n.ns.services.is_empty() || !matches!(n.appliance, Appliance::None | Appliance::Iptelefon) {
-            live::services_section(ui, n, id, &candidates, info, actions);
+            live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
         }
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
@@ -1062,6 +1069,7 @@ fn node_view(
                 &routing_defaults,
                 auto_router_id,
                 &vrf_ifaces,
+                &rpki_servers,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);

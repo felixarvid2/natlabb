@@ -519,6 +519,11 @@ pub enum Edit {
         /// Växelns namn eller adress (tomt = ritningens växel).
         #[serde(default)]
         phone_pbx: Option<String>,
+        /// Bara för en RPKI-server: ROA:erna (nät, maxlängd och AS). Ersätter listan.
+        service_roas: Option<Vec<crate::rpki::Roa>>,
+        /// Bara för en RPKI-server: true ersätter ROA:erna med förslag ur
+        /// ritningens BGP-routrar.
+        suggest_roas: Option<bool>,
         /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
@@ -538,6 +543,10 @@ pub enum Edit {
         /// Bara för en switch: högsta antal ARP- och DHCP-paket per sekund från
         /// en obetrodd port (0 = ingen gräns). Slår på snoopingen.
         snooping_rate_limit: Option<u32>,
+        /// Bara för en switch: RA Guard på eller av. Delar de betrodda portarna.
+        ra_guard: Option<bool>,
+        /// Bara för en switch: DHCPv6 Guard på eller av. Delar de betrodda portarna.
+        dhcp6_guard: Option<bool>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -625,6 +634,10 @@ pub enum Edit {
         bgp_networks: Option<Vec<String>>,
         bgp_redistribute_connected: Option<bool>,
         bgp_redistribute_ospf: Option<bool>,
+        /// Ursprungskontroll med RPKI: off, mark, reject eller prefer.
+        bgp_rpki: Option<crate::rpki::Mode>,
+        /// RPKI-servrarna i turordning (nodnamn eller IPv4-adress).
+        bgp_rpki_servers: Option<Vec<String>>,
         /// RIP (version 2, och RIPng för gränssnitt med IPv6) på eller av. `rip_ifaces` och `rip_update` slår också på RIP.
         rip: Option<bool>,
         /// Gränssnitten som deltar i RIP. Ersätter listan.
@@ -2179,6 +2192,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             phone_name,
             phone_password,
             phone_pbx,
+            service_roas,
+            suggest_roas,
             dot1x_address,
             dot1x_server,
             dot1x_secret,
@@ -2187,6 +2202,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             snooping,
             snooping_trusted,
             snooping_rate_limit,
+            ra_guard,
+            dhcp6_guard,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -2221,6 +2238,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             bgp_networks,
             bgp_redistribute_connected,
             bgp_redistribute_ospf,
+            bgp_rpki,
+            bgp_rpki_servers,
             rip,
             rip_ifaces,
             rip_update,
@@ -2277,6 +2296,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let radius_fields =
                 service_radius_secret.is_some() || (radius_service && service_accounts.is_some());
+            let rpki_fields = service_roas.is_some() || *suggest_roas == Some(true);
+            // Utan engine gör ROA-fälten den första tjänsten till en RPKI-server.
+            let suggested_roas = if *suggest_roas == Some(true) {
+                crate::rpki::suggest(t).0
+            } else {
+                Vec::new()
+            };
             let switch_fields = dot1x_address.is_some()
                 || dot1x_server.is_some()
                 || dot1x_secret.is_some()
@@ -2287,8 +2313,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     kind.label()
                 );
             }
-            let snoop_fields =
-                snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            let snoop_fields = snooping.is_some()
+                || snooping_trusted.is_some()
+                || snooping_rate_limit.is_some()
+                || ra_guard.is_some()
+                || dhcp6_guard.is_some();
             if snoop_fields && !kind.is_switch() {
                 bail!(
                     "snooping gäller en switch (typ Switch eller OvsSwitch), inte {}.",
@@ -2509,6 +2538,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             for secret in [service_radius_secret, dot1x_secret].into_iter().flatten() {
                 if !secret.trim().is_empty() && !crate::radius::secret_ok(secret.trim()) {
                     bail!("Den delade hemligheten får bara ha bokstäver, siffror och . _ - (högst 64).");
+                }
+            }
+            if rpki_fields && service_engine.is_some_and(|e| e.kind() != ServiceKind::Rpki) {
+                bail!("service_roas gäller en RPKI-server (service_engine stayrtr).");
+            }
+            for r in service_roas.iter().flatten() {
+                if crate::rpki::parsed(r).is_none() {
+                    bail!(
+                        "ROA:n \"{}\" behöver ett nät (t.ex. 10.1.0.0/24), ett AS-nummer från 1 och en maxlängd som inte är kortare än nätets.",
+                        r.prefix.trim()
+                    );
                 }
             }
             if radius_fields {
@@ -2780,7 +2820,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || bgp_neighbors.is_some()
                 || bgp_networks.is_some()
                 || bgp_redistribute_connected.is_some()
-                || bgp_redistribute_ospf.is_some();
+                || bgp_redistribute_ospf.is_some()
+                || bgp_rpki.is_some()
+                || bgp_rpki_servers.is_some();
             let rip_fields = rip_ifaces.is_some() || rip_update.is_some();
             if (bgp.is_some() || bgp_fields || rip.is_some() || rip_fields)
                 && !t.node(id).unwrap().creates_netns()
@@ -3445,28 +3487,62 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.switch.mirrors = list.clone();
                 parts.push(format!("{} portspeglingar", list.len()));
             }
-            if *snooping == Some(false) {
-                n.switch.snooping = None;
-                parts.push("DHCP snooping av".into());
-            } else if snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some() {
-                let s = n.switch.snooping.get_or_insert(Snooping {
+            let guard_fields = ra_guard.is_some() || dhcp6_guard.is_some();
+            let turns_on = *snooping == Some(true) || *ra_guard == Some(true) || *dhcp6_guard == Some(true);
+            let ports = snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            if n.switch.snooping.is_some() || turns_on || ports {
+                let fresh = n.switch.snooping.is_none();
+                let mut s = n.switch.snooping.take().unwrap_or_else(|| Snooping {
+                    ipv4: false,
                     trusted: suggested,
-                    rate_limit: None,
+                    ..Snooping::default()
                 });
+                // Bara portar eller takt slår på snoopingen, som förut.
+                match snooping {
+                    Some(on) => s.ipv4 = *on,
+                    None if ports && fresh && !guard_fields => s.ipv4 = true,
+                    None => {}
+                }
+                if let Some(on) = ra_guard {
+                    s.ra_guard = *on;
+                }
+                if let Some(on) = dhcp6_guard {
+                    s.dhcp6_guard = *on;
+                }
                 if let Some(list) = snooping_trusted {
                     s.trusted = list.iter().map(|p| p.trim().to_string()).collect();
                 }
                 if let Some(r) = snooping_rate_limit {
                     s.rate_limit = (*r != 0).then_some(*r);
                 }
-                parts.push(format!(
-                    "DHCP snooping med betrodda portar: {}",
-                    if s.trusted.is_empty() {
-                        "inga".to_string()
-                    } else {
-                        s.trusted.join(", ")
+                if snooping.is_some() || guard_fields || ports {
+                    let mut on = Vec::new();
+                    if s.ipv4 {
+                        on.push("DHCP snooping");
                     }
-                ));
+                    if s.ra_guard {
+                        on.push("RA Guard");
+                    }
+                    if s.dhcp6_guard {
+                        on.push("DHCPv6 Guard");
+                    }
+                    parts.push(if on.is_empty() {
+                        "portskyddet av".to_string()
+                    } else {
+                        format!(
+                            "{} med betrodda portar: {}",
+                            on.join(", "),
+                            if s.trusted.is_empty() {
+                                "inga".to_string()
+                            } else {
+                                s.trusted.join(", ")
+                            }
+                        )
+                    });
+                }
+                n.switch.snooping = (!s.is_off()).then_some(s);
+            } else if *snooping == Some(false) || guard_fields {
+                parts.push("portskyddet av".into());
             }
             if let Some(g) = gateway6 {
                 n.ns.gateway6 = g.trim().to_string();
@@ -3807,6 +3883,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     b.redistribute_ospf = *v;
                     parts.push("omfördelning av OSPF".into());
                 }
+                if let Some(v) = bgp_rpki {
+                    b.rpki.mode = *v;
+                    parts.push(format!("RPKI: {}", v.label()));
+                }
+                if let Some(list) = bgp_rpki_servers {
+                    b.rpki.servers = list
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("RPKI-servrar".into());
+                }
             }
             if *rip == Some(false) {
                 n.ns.routing.rip = None;
@@ -4032,6 +4120,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ldap_fields
                 || files_fields
                 || radius_fields
+                || rpki_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -4279,6 +4368,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Some(g) = service_vpn_gateway {
                         s.vpn_gateway = g.trim().to_string();
                         parts.push("VPN-gatewayn".into());
+                    }
+                }
+                if rpki_fields {
+                    if s.kind != ServiceKind::Rpki {
+                        s.kind = ServiceKind::Rpki;
+                        s.engine = ServiceEngine::Stayrtr;
+                        parts.push("tjänsten blir en RPKI-server".into());
+                    }
+                    if let Some(list) = service_roas {
+                        s.roas = list.clone();
+                        parts.push(format!("{} ROA:er", list.len()));
+                    }
+                    if *suggest_roas == Some(true) {
+                        s.roas = suggested_roas.clone();
+                        parts.push(format!("{} föreslagna ROA:er", suggested_roas.len()));
                     }
                 }
                 if radius_fields {

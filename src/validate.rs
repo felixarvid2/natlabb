@@ -2077,6 +2077,26 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
         for message in crate::ntp::problems(n) {
             warning(out, Some(n.id), None, message);
         }
+        for message in crate::rpki::problems(t, n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if n.ns
+            .routing
+            .bgp
+            .as_ref()
+            .is_some_and(|b| b.asn > 0 && b.rpki.on())
+            && !crate::rpki::module_installed()
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "FRR:s modul för RPKI saknas, så {} kontrollerar inte rutterna. Installera paketet frr-rpki-rtrlib.",
+                    n.name
+                ),
+            );
+        }
         if !n.ns.ntp_servers.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Chrony) {
             warning(
                 out,

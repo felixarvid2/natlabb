@@ -196,6 +196,9 @@ pub struct Bgp {
     /// Annonsera rutterna som OSPF gett.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redistribute_ospf: bool,
+    /// Ursprungskontroll med RPKI, se `crate::rpki`. Bara i den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "crate::rpki::Client::is_default")]
+    pub rpki: crate::rpki::Client,
 }
 
 /// En BGP-granne. Samma AS som det egna ger iBGP, annars eBGP.
@@ -581,6 +584,9 @@ pub fn bgpd_conf(t: &Topology, n: &Node) -> String {
     );
     for (vrf, _, b) in vrf::instances(n) {
         if let Some(b) = b {
+            if vrf.is_empty() && b.asn > 0 {
+                out.push_str(&crate::rpki::global_config(t, n, &b.rpki));
+            }
             out.push_str(&bgp_instance(t, n, b, vrf));
         }
     }
@@ -616,12 +622,22 @@ fn bgp_instance(t: &Topology, n: &Node, b: &Bgp, vrf: &str) -> String {
         .filter_map(|(i, x)| Some((i, bgp_address(&x.address)?, x)))
         .collect();
     let neighbors: Vec<(IpAddr, &BgpNeighbor)> = listed.iter().map(|x| (x.1, x.2)).collect();
+    // RPKI gäller bara det som tas emot av grannar i andra AS, i den vanliga tabellen.
+    let checked = |x: &BgpNeighbor| {
+        if vrf.is_empty() && x.remote_as != b.asn {
+            b.rpki.mode
+        } else {
+            crate::rpki::Mode::Off
+        }
+    };
     // `neighbor … route-map` för grannarna i en familj.
     let maps = |v6: bool| -> String {
         let mut out = String::new();
         for (i, a, x) in listed.iter().filter(|x| x.1.is_ipv6() == v6) {
             for (rules, outward, way) in [(&x.rules_in, false, "in"), (&x.rules_out, true, "out")] {
-                if !rules.is_empty() {
+                let rpki =
+                    !outward && matches!(checked(x), crate::rpki::Mode::Reject | crate::rpki::Mode::Prefer);
+                if !rules.is_empty() || rpki {
                     let name = map_name(*i, outward);
                     out.push_str(&format!("  neighbor {a} route-map {name} {way}\n"));
                 }
@@ -691,7 +707,17 @@ fn bgp_instance(t: &Topology, n: &Node, b: &Bgp, vrf: &str) -> String {
     for (i, a, x) in &listed {
         for (rules, outward) in [(&x.rules_in, false), (&x.rules_out, true)] {
             let name = map_name(*i, outward);
-            out.push_str(&bgppol::config(&name, rules, a.is_ipv6(), b.asn));
+            let mode = match listed.iter().find(|x| x.0 == *i) {
+                Some(x) if !outward => checked(x.2),
+                _ => crate::rpki::Mode::Off,
+            };
+            out.push_str(&crate::rpki::inbound_config(
+                &name,
+                rules,
+                a.is_ipv6(),
+                b.asn,
+                mode,
+            ));
         }
     }
     out
@@ -899,6 +925,21 @@ for x in "$@"; do
         exit 0
     fi
 done
+# RPKI kräver bgpd:s modul rpki (paketet frr-rpki-rtrlib). Utan den tas allt
+# mellan kommentarerna bort, och resten av BGP startar ändå.
+rpki=
+if grep -qx rpki "$d/bgpd.conf" 2>/dev/null; then
+    for m in /usr/lib/*/frr/modules/bgpd_rpki.so /usr/lib/frr/modules/bgpd_rpki.so /usr/libexec/frr/modules/bgpd_rpki.so; do
+        [ -f "$m" ] && rpki="$m" && break
+    done
+    if [ -z "$rpki" ]; then
+        echo "Nätlabb: paketet frr-rpki-rtrlib saknas, rutterna kontrolleras inte med RPKI" | tee -a "$d/error.log" >&2
+        sed -i '/^! rpki-start$/,/^! rpki-slut$/d' "$d/bgpd.conf"
+    elif grep -q rpki_cache_tcp "$rpki"; then
+        # FRR 10 vill ha ordet tcp före adressen.
+        sed -i 's/^ rpki cache \([0-9]\)/ rpki cache tcp \1/' "$d/bgpd.conf"
+    fi
+fi
 # nhrpd före FRR 10 kan inte kontrollera något lösenord.
 if [ -f "$d/nhrpd.conf" ] && ! grep -q "nhrp authentication" "$bin/nhrpd"; then
     sed -i "/nhrp authentication/d" "$d/nhrpd.conf"
@@ -909,7 +950,8 @@ exec unshare -m --propagation private sh -c '
 set -e
 d="$1"
 bin="$2"
-shift 2
+rpki="$3"
+shift 3
 for dir in /run/frr /var/tmp/frr; do
     if [ -d "$dir" ]; then mount --bind "$d/state" "$dir"; fi
 done
@@ -999,6 +1041,27 @@ srwatch() {
         prev=$now
     done
 }
+# FRR 8.4 kör inte om inkommande regler för en rutt som tidigare nekats när
+# ROA:erna ändras. Ändras tabellen ber vakten grannarna skicka rutterna igen,
+# och en gång till en stund senare.
+rpkiwatch() {
+    prev=
+    again=0
+    while sleep 3; do
+        pkill -0 -F "$d/bgpd.pid" bgpd 2>/dev/null || exit 0
+        now=$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show rpki prefix-table" 2>/dev/null | sort | cksum)
+        if [ "$now" != "$prev" ]; then
+            prev=$now
+            again=3
+        fi
+        if [ "$again" -gt 0 ]; then
+            again=$((again - 1))
+            if [ "$again" != 1 ]; then
+                vtysh --vty_socket "$d" -c "clear bgp ipv4 unicast * soft in" -c "clear bgp ipv6 unicast * soft in" >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+}
 # En gammal pid-fil får inte lura vakten.
 rm -f "$d/nhrpd.pid"
 for x in "$@"; do
@@ -1011,9 +1074,16 @@ for x in "$@"; do
         # zebra hoppar över L3VNI:t i sin egen fil.
         manager
     fi
-    "$bin/$x" -d $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
+    mod=
+    if [ "$x" = bgpd ] && [ -n "$rpki" ]; then mod="-M rpki"; fi
+    "$bin/$x" -d $mod $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
     # `exec`: annars håller sh kvar bygget genom sin kopia av utdatan.
     if [ "$x" = nhrpd ]; then (exec </dev/null >/dev/null 2>&1; mend) & fi
+    if [ "$x" = bgpd ] && [ -n "$rpki" ]; then
+        [ -f "$d/rpkiwatch.pid" ] && pkill -F "$d/rpkiwatch.pid" sh 2>/dev/null
+        (exec </dev/null >/dev/null 2>&1; rpkiwatch) &
+        echo $! > "$d/rpkiwatch.pid"
+    fi
     if [ "$x" = pathd ]; then
         [ -f "$d/srwatch.pid" ] && pkill -F "$d/srwatch.pid" sh 2>/dev/null
         # exec, så att inget skalet sparar håller anroparens rör öppna.
@@ -1021,7 +1091,7 @@ for x in "$@"; do
         echo $! > "$d/srwatch.pid"
     fi
 done
-' frr "$d" "$bin" "$@"
+' frr "$d" "$bin" "$rpki" "$@"
 "#
 }
 
@@ -1046,11 +1116,13 @@ stop() {
         sleep 0.1
     done
 }
-# Vakten som lägger om SR-policyerna går före pathd.
-if [ -f "$d/srwatch.pid" ]; then
-    pkill -F "$d/srwatch.pid" sh || true
-    rm -f "$d/srwatch.pid"
-fi
+# Vakterna (SR-policyerna och RPKI) går före demonerna.
+for w in srwatch rpkiwatch; do
+    if [ -f "$d/$w.pid" ]; then
+        pkill -F "$d/$w.pid" sh || true
+        rm -f "$d/$w.pid"
+    fi
+done
 for f in "$d"/*.pid; do
     x="${f##*/}"
     x="${x%.pid}"
@@ -1100,7 +1172,7 @@ VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ip rip status"
 "#
 }
 
-fn script_argv(script: &str, name: &str, node: &str) -> Vec<String> {
+pub(crate) fn script_argv(script: &str, name: &str, node: &str) -> Vec<String> {
     ["sh", "-c", script, name, &node_dir(node)]
         .map(String::from)
         .to_vec()

@@ -26,7 +26,12 @@
 //!     log         felmeddelanden
 //! ```
 //!
-//! IPv6 (DHCPv6, RA och grannupptäckt) inspekteras inte.
+//! **RA Guard** och **DHCPv6 Guard** ([`Guard`]) delar de betrodda portarna.
+//! Från en obetrodd port kastas router advertisements (ICMPv6 134) och redirect
+//! (137) respektive allt till DHCPv6-klientporten 546, även bakom
+//! utökningshuvuden. Ett första fragment utan hela huvudkedjan kastas
+//! (RFC 7113); senare fragment släpps fram. Grannupptäckten i övrigt
+//! inspekteras inte, och redirect följer RA Guard.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
@@ -55,8 +60,13 @@ pub const COOKIE_DHCP: u64 = OVS_COOKIE | 1;
 pub const COOKIE_ARP: u64 = OVS_COOKIE | 2;
 pub const COOKIE_ALLOW: u64 = OVS_COOKIE | 3;
 pub const COOKIE_BIND: u64 = OVS_COOKIE | 4;
+pub const COOKIE_RA: u64 = OVS_COOKIE | 5;
+pub const COOKIE_DHCP6: u64 = OVS_COOKIE | 6;
+pub const COOKIE_FRAG: u64 = OVS_COOKIE | 7;
 /// OpenFlow-tabellen där ARP från obetrodda portar kontrolleras.
 pub const OVS_ARP_TABLE: u8 = 210;
+/// OpenFlow-tabellen där IPv6 från obetrodda portar kontrolleras.
+pub const OVS_IP6_TABLE: u8 = 211;
 /// Högsta takbegränsningen (paket per sekund).
 pub const MAX_RATE: u32 = 10_000;
 /// Lånetid för ett svar utan lånetid.
@@ -76,9 +86,42 @@ fn dir(id: NodeId) -> String {
     format!("{RUN_DIR}/{id}")
 }
 
-/// Bygger switchen snooping?
+/// Bygger switchen något portskydd?
 pub fn applies(n: &Node) -> bool {
-    n.kind.is_switch() && n.switch.snooping.is_some()
+    n.kind.is_switch() && n.switch.snooping.as_ref().is_some_and(|s| !s.is_off())
+}
+
+/// Vilka av skydden som är påslagna.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Guard {
+    /// DHCP snooping och ARP-inspektion.
+    pub ipv4: bool,
+    pub ra: bool,
+    pub dhcp6: bool,
+}
+
+impl Guard {
+    fn ip6(self) -> bool {
+        self.ra || self.dhcp6
+    }
+
+    const ALL: Guard = Guard {
+        ipv4: true,
+        ra: true,
+        dhcp6: true,
+    };
+}
+
+/// Skydden på switchen `n` (inga om den inte är en switch).
+pub fn guard(n: &Node) -> Guard {
+    match &n.switch.snooping {
+        Some(s) if n.kind.is_switch() => Guard {
+            ipv4: s.ipv4,
+            ra: s.ra_guard,
+            dhcp6: s.dhcp6_guard,
+        },
+        _ => Guard::default(),
+    }
 }
 
 /// En port i switchen.
@@ -227,6 +270,64 @@ fn trusted_addrs(t: &Topology, n: &Node) -> BTreeSet<Ipv4Addr> {
     out
 }
 
+/// Kastar en switch det `router` skickar på `rif` innan det når `host` på
+/// `hif`? Med `dhcp6` gäller det DHCPv6-svar, annars routerannonser. Returnerar
+/// switchen och porten om varje väg går in genom en obetrodd port.
+pub fn guard_blocks(
+    t: &Topology,
+    router: NodeId,
+    rif: &str,
+    host: NodeId,
+    hif: &str,
+    dhcp6: bool,
+) -> Option<(String, String)> {
+    let guarded = |n: &Node| {
+        let g = guard(n);
+        if dhcp6 { g.dhcp6 } else { g.ra }
+    };
+    if !t.nodes.iter().any(guarded) {
+        return None;
+    }
+    let base = |s: &str| s.split('.').next().unwrap_or(s).to_string();
+    let logical = bond::logical(t);
+    let mut queue: VecDeque<(NodeId, crate::model::LinkId)> = logical
+        .links_of(router)
+        .filter(|l| l.ends_for(router).is_some_and(|(e, _)| e.iface.name == base(rif)))
+        .map(|l| (l.other(router), l.id))
+        .collect();
+    let mut seen = BTreeSet::from([router]);
+    let mut dropped = None;
+    while let Some((id, via)) = queue.pop_front() {
+        let Some(n) = logical.node(id) else { continue };
+        let Some((me, _)) = logical.link(via).and_then(|l| l.ends_for(id)) else {
+            continue;
+        };
+        if id == host && me.iface.name == base(hif) {
+            return None;
+        }
+        if !(n.kind.is_switch() || (n.kind == NodeKind::Host && me.iface.bridged)) {
+            continue;
+        }
+        if let Some(sw) = t.node(id).filter(|n| guarded(n)) {
+            let all = span::switch_ports(t, sw);
+            let untrusted = ports(t, sw)
+                .into_iter()
+                .find(|p| !p.trusted && all.iter().any(|a| a.name == p.name && a.link == Some(via)));
+            if let Some(p) = untrusted {
+                dropped = Some((sw.name.clone(), p.name));
+                continue;
+            }
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        for l in logical.links_of(id).filter(|l| l.id != via) {
+            queue.push_back((l.other(id), l.id));
+        }
+    }
+    dropped
+}
+
 /// De fasta adresserna bakom varje obetrodd port: (enhet, adress).
 pub fn statics(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
     let all = span::switch_ports(t, n);
@@ -281,14 +382,14 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
     let mut out = Vec::new();
     let logical = bond::logical(t);
     for n in &t.nodes {
-        let Some(s) = &n.switch.snooping else {
+        let Some(s) = n.switch.snooping.as_ref().filter(|s| !s.is_off()) else {
             continue;
         };
         if !n.kind.is_switch() {
             out.push((
                 n.id,
                 Severity::Warning,
-                format!("DHCP snooping på `{}` används bara på en switch.", n.name),
+                format!("Portskyddet på `{}` används bara på en switch.", n.name),
             ));
             continue;
         }
@@ -312,7 +413,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
                 ),
             ));
         }
-        if s.rate_limit.is_some() && n.kind == NodeKind::OvsSwitch {
+        if s.ipv4 && s.rate_limit.is_some() && n.kind == NodeKind::OvsSwitch {
             out.push((
                 n.id,
                 Severity::Warning,
@@ -328,6 +429,36 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
                 continue;
             };
             for (x, iface) in behind(&logical, n.id, link) {
+                if s.ra_guard && x.ns.ra.iter().any(|r| r.iface.split('.').next() == Some(iface)) {
+                    out.push((
+                        n.id,
+                        Severity::Warning,
+                        format!(
+                            "`{}`: routern `{}` ligger bakom den obetrodda porten `{}`, så dess router \
+                             advertisements kastas. Gör porten betrodd om den ska få annonsera.",
+                            n.name, x.name, p.name
+                        ),
+                    ));
+                }
+                if s.dhcp6_guard
+                    && x.ns
+                        .ra
+                        .iter()
+                        .any(|r| r.dhcp6 && r.iface.split('.').next() == Some(iface))
+                {
+                    out.push((
+                        n.id,
+                        Severity::Warning,
+                        format!(
+                            "`{}`: DHCPv6-servern `{}` ligger bakom den obetrodda porten `{}`, så svaren \
+                             kastas. Gör porten betrodd.",
+                            n.name, x.name, p.name
+                        ),
+                    ));
+                }
+                if !s.ipv4 {
+                    continue;
+                }
                 for ip in static_addrs(&logical, x, iface) {
                     if taken.contains(&ip) {
                         out.push((
@@ -344,7 +475,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
             }
             let server = behind(&logical, n.id, link)
                 .into_iter()
-                .find(|(x, _)| !x.ns.dhcp_servers.is_empty() || x.ns.dhcp_relay.is_some());
+                .find(|(x, _)| s.ipv4 && (!x.ns.dhcp_servers.is_empty() || x.ns.dhcp_relay.is_some()));
             if let Some((x, _)) = server {
                 out.push((
                     n.id,
@@ -367,7 +498,8 @@ pub fn signature(t: &Topology, n: &Node) -> String {
         return String::new();
     }
     format!(
-        "{:?} {:?} {:?}",
+        "{:?} {:?} {:?} {:?}",
+        guard(n),
         ports(t, n),
         statics(t, n),
         n.switch.snooping.as_ref().and_then(|s| s.rate_limit)
@@ -392,18 +524,30 @@ pub fn nft_script(t: &Topology, n: &Node) -> String {
         &untrusted(t, n),
         &statics(t, n),
         n.switch.snooping.as_ref().and_then(|s| s.rate_limit),
+        guard(n),
     )
 }
 
 /// Kommandona som ersätter snoopingens flöden i Open vSwitch `n`.
 pub fn ovs_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
     let mut out = vec![ovs_clear_argv(&n.name)];
+    let g = guard(n);
+    if g.ip6() {
+        // Utan det nollar Open vSwitch ICMP-typ och portar även i första fragmentet.
+        out.push(frags_argv(&n.name));
+    }
     out.extend(
-        flows(&untrusted(t, n), &statics(t, n))
+        flows(&untrusted(t, n), &statics(t, n), g)
             .into_iter()
             .map(|f| vec!["ovs-ofctl".into(), "add-flow".into(), n.name.clone(), f]),
     );
     out
+}
+
+pub fn frags_argv(bridge: &str) -> Vec<String> {
+    ["ovs-ofctl", "set-frags", bridge, "nx-match"]
+        .map(String::from)
+        .to_vec()
 }
 
 pub fn ovs_clear_argv(bridge: &str) -> Vec<String> {
@@ -414,7 +558,7 @@ pub fn ovs_clear_argv(bridge: &str) -> Vec<String> {
 
 /// Enheterna med en DHCP-klient bakom switchens obetrodda portar.
 pub fn clients(t: &Topology, sw: NodeId) -> Vec<NodeId> {
-    let Some(n) = t.node(sw) else {
+    let Some(n) = t.node(sw).filter(|n| guard(n).ipv4) else {
         return Vec::new();
     };
     let all = span::switch_ports(t, n);
@@ -440,7 +584,13 @@ pub fn clients(t: &Topology, sw: NodeId) -> Vec<NodeId> {
 // ------------------------------------------------------------ Linuxbryggan
 
 /// Regelverket för en Linuxbrygga. Tom bindningsmängd: tjänsten fyller den.
-pub fn script(id: NodeId, devs: &[String], statics: &[(String, Ipv4Addr)], rate: Option<u32>) -> String {
+pub fn script(
+    id: NodeId,
+    devs: &[String],
+    statics: &[(String, Ipv4Addr)],
+    rate: Option<u32>,
+    g: Guard,
+) -> String {
     let table = table_name(id);
     let mut s = format!(
         "add table bridge {table}\ndelete table bridge {table}\ntable bridge {table} {{\n\
@@ -466,11 +616,28 @@ pub fn script(id: NodeId, devs: &[String], statics: &[(String, Ipv4Addr)], rate:
         // Dubbla taggar har ingen användning här och skulle smita förbi.
         s.push_str(&format!("    ether type vlan vlan type vlan {}", drop("annat")));
         s.push_str(&format!("    ether type 8021ad {}", drop("annat")));
+        for tag in ["ether type ip6", "ether type vlan vlan type ip6"] {
+            if g.ra {
+                s.push_str(&format!(
+                    "    {tag} icmpv6 type {{ nd-router-advert, nd-redirect }} {}",
+                    drop("ra")
+                ));
+            }
+            if g.dhcp6 {
+                s.push_str(&format!("    {tag} udp dport 546 {}", drop("dhcpv6")));
+            }
+            if g.ip6() {
+                s.push_str(&format!("    {tag} frag frag-off 0 jump f{i}\n"));
+            }
+        }
         for tag in ["ether type ip", "ether type vlan vlan type ip"] {
+            if !g.ipv4 {
+                break;
+            }
             s.push_str(&format!("    {tag} udp dport 68 {}", drop("dhcp")));
             s.push_str(&format!("    {tag} udp sport 67 udp dport 67 {}", drop("dhcp")));
         }
-        if let Some(r) = rate {
+        if let Some(r) = rate.filter(|_| g.ipv4) {
             for what in ["ether type ip udp dport 67", "ether type arp"] {
                 s.push_str(&format!(
                     "    {what} limit rate over {r}/second burst {r} packets {}",
@@ -479,6 +646,9 @@ pub fn script(id: NodeId, devs: &[String], statics: &[(String, Ipv4Addr)], rate:
             }
         }
         for tag in ["ether type arp", "ether type vlan vlan type arp"] {
+            if !g.ipv4 {
+                break;
+            }
             // En förfrågan utan avsändaradress (ARP-sond) kan inte förgifta något.
             s.push_str(&format!(
                 "    {tag} arp operation request arp saddr ip 0.0.0.0 accept\n"
@@ -490,6 +660,19 @@ pub fn script(id: NodeId, devs: &[String], statics: &[(String, Ipv4Addr)], rate:
             s.push_str(&format!("    {tag} {}", drop("arp")));
         }
         s.push_str("  }\n");
+        if g.ip6() {
+            // Första fragmentet måste ha hela huvudkedjan (RFC 7113): bara de
+            // ramar där det översta huvudet går att läsa går tillbaka.
+            s.push_str(&format!(
+                "  chain f{i} {{\n\
+                 \x20   meta l4proto icmpv6 icmpv6 type 0-255 return\n\
+                 \x20   meta l4proto udp udp dport 0-65535 return\n\
+                 \x20   meta l4proto {{ 4, 6, 41, 47, 50, 51, 89, 103, 112, 132, 136 }} return\n\
+                 \x20   {}\
+                 \x20 }}\n",
+                drop("fragment")
+            ));
+        }
     }
     s.push_str("}\n");
     s
@@ -528,7 +711,14 @@ pub fn parse_script(text: &str) -> Option<Vec<String>> {
         .iter()
         .chain(statics.iter().map(|s| &s.0))
         .all(|d| crate::dot1x::iface_ok(d));
-    (names_ok && script(id, &devs, &statics, rate) == text).then_some(devs)
+    let known = [false, true].into_iter().any(|ipv4| {
+        [false, true].into_iter().any(|ra| {
+            [false, true]
+                .into_iter()
+                .any(|dhcp6| script(id, &devs, &statics, rate, Guard { ipv4, ra, dhcp6 }) == text)
+        })
+    });
+    (names_ok && known).then_some(devs)
 }
 
 /// Är `script` borttagningen av en av tabellerna?
@@ -551,11 +741,47 @@ fn element(table: &str, dev: &str, b: &Binding, secs: u64) -> String {
 /// Åtgärden som släpper vidare en kontrollerad ARP-ram till tabell 0.
 const PASS: &str = "load:1->NXM_NX_REG2[0],resubmit(,0)";
 
+/// Som [`PASS`], för IPv6.
+const PASS6: &str = "load:1->NXM_NX_REG2[1],resubmit(,0)";
+
 /// Flödena för enheterna `devs` med de fasta adresserna.
-pub fn flows(devs: &[String], statics: &[(String, Ipv4Addr)]) -> Vec<String> {
+pub fn flows(devs: &[String], statics: &[(String, Ipv4Addr)], g: Guard) -> Vec<String> {
     let mut out = Vec::new();
     let t = OVS_ARP_TABLE;
+    let t6 = OVS_IP6_TABLE;
     for d in devs {
+        if g.ip6() {
+            out.push(format!(
+                "cookie={COOKIE_ALLOW:#x},table=0,priority=500,ipv6,in_port={d},reg2=0 actions=resubmit(,{t6})"
+            ));
+            out.push(format!(
+                "cookie={COOKIE_ALLOW:#x},table={t6},priority=1,ipv6,in_port={d} actions={PASS6}"
+            ));
+            out.push(format!(
+                "cookie={COOKIE_FRAG:#x},table={t6},priority=200,ipv6,in_port={d},ip_frag=first,nw_proto=0 actions=drop"
+            ));
+        }
+        if g.ra {
+            for kind in [134, 137] {
+                out.push(format!(
+                    "cookie={COOKIE_RA:#x},table={t6},priority=300,icmp6,in_port={d},icmp_type={kind} actions=drop"
+                ));
+            }
+            out.push(format!(
+                "cookie={COOKIE_FRAG:#x},table={t6},priority=200,icmp6,in_port={d},ip_frag=first,icmp_type=0 actions=drop"
+            ));
+        }
+        if g.dhcp6 {
+            out.push(format!(
+                "cookie={COOKIE_DHCP6:#x},table={t6},priority=300,udp6,in_port={d},tp_dst=546 actions=drop"
+            ));
+            out.push(format!(
+                "cookie={COOKIE_FRAG:#x},table={t6},priority=200,udp6,in_port={d},ip_frag=first,tp_dst=0 actions=drop"
+            ));
+        }
+        if !g.ipv4 {
+            continue;
+        }
         for m in ["tp_dst=68", "tp_src=67,tp_dst=67"] {
             out.push(format!(
                 "cookie={COOKIE_DHCP:#x},table=0,priority=510,udp,in_port={d},{m} actions=drop"
@@ -571,7 +797,7 @@ pub fn flows(devs: &[String], statics: &[(String, Ipv4Addr)]) -> Vec<String> {
             "cookie={COOKIE_ARP:#x},table={t},priority=1,arp,in_port={d} actions=drop"
         ));
     }
-    for (d, ip) in statics {
+    for (d, ip) in statics.iter().filter(|_| g.ipv4) {
         out.push(format!(
             "cookie={COOKIE_ALLOW:#x},table={t},priority=100,arp,in_port={d},arp_spa={ip} actions={PASS}"
         ));
@@ -595,7 +821,9 @@ pub fn flow_ok(flow: &str) -> bool {
         .and_then(|(_, r)| r.split(' ').next())
         .and_then(|a| a.parse::<Ipv4Addr>().ok());
     let statics: Vec<(String, Ipv4Addr)> = ip.map(|ip| (dev.to_string(), ip)).into_iter().collect();
-    flows(&[dev.to_string()], &statics).iter().any(|f| f == flow)
+    flows(&[dev.to_string()], &statics, Guard::ALL)
+        .iter()
+        .any(|f| f == flow)
 }
 
 /// Urvalet som tar bort alla snoopingflöden och inga andra.
@@ -1362,7 +1590,8 @@ pub fn bindings_text(list: &[Binding]) -> String {
 }
 
 /// Kastade paket per port ur `nft -j list table bridge` (Linuxbryggan):
-/// (port, slag) till antal. Slaget är `dhcp`, `arp`, `takt` eller `annat`.
+/// (port, slag) till antal. Slaget är `dhcp`, `arp`, `takt`, `ra`, `dhcpv6`,
+/// `fragment` eller `annat`.
 pub fn parse_nft_counters(json: &str) -> BTreeMap<(String, String), u64> {
     let mut out = BTreeMap::new();
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
@@ -1387,12 +1616,15 @@ pub fn parse_nft_counters(json: &str) -> BTreeMap<(String, String), u64> {
 /// Kastade paket per port ur `ovs-ofctl --names dump-flows`.
 pub fn parse_ovs_counters(text: &str) -> BTreeMap<(String, String), u64> {
     let mut out = BTreeMap::new();
+    let kinds = [
+        (COOKIE_DHCP, "dhcp"),
+        (COOKIE_ARP, "arp"),
+        (COOKIE_RA, "ra"),
+        (COOKIE_DHCP6, "dhcpv6"),
+        (COOKIE_FRAG, "fragment"),
+    ];
     for l in text.lines() {
-        let kind = if l.contains(&format!("cookie={COOKIE_DHCP:#x},")) {
-            "dhcp"
-        } else if l.contains(&format!("cookie={COOKIE_ARP:#x},")) {
-            "arp"
-        } else {
+        let Some((_, kind)) = kinds.iter().find(|(c, _)| l.contains(&format!("cookie={c:#x},"))) else {
             continue;
         };
         let field = |key: &str| l.split_once(key).and_then(|(_, r)| r.split([',', ' ']).next());
@@ -1642,14 +1874,18 @@ mod tests {
         let devs = vec!["v-a".to_string()];
         let statics = vec![("v-a".to_string(), Ipv4Addr::new(10, 0, 0, 5))];
         for (s, rate) in [(&statics, None), (&Vec::new(), Some(20))] {
-            let text = script(3, &devs, s, rate);
+            let g = Guard {
+                ipv4: true,
+                ..Guard::default()
+            };
+            let text = script(3, &devs, s, rate, g);
             assert_eq!(parse_script(&text), Some(devs.clone()), "{text}");
             assert_eq!(parse_script(&text.replace("policy accept", "policy drop")), None);
             assert_eq!(parse_script(&format!("{text}flush ruleset\n")), None);
         }
         assert!(delete_ok("delete table bridge natlabb_snoop_3"));
         assert!(!delete_ok("delete table bridge natlabb_snoop_3; flush ruleset"));
-        for f in flows(&devs, &statics) {
+        for f in flows(&devs, &statics, Guard::ALL) {
             assert!(flow_ok(&f), "{f}");
             assert!(!flow_ok(&f.replace("actions=", "actions=normal,")), "{f}");
         }
@@ -1709,6 +1945,7 @@ mod tests {
         t.node_mut(sw).unwrap().switch.snooping = Some(Snooping {
             trusted: vec!["v-srv".into()],
             rate_limit: None,
+            ..Default::default()
         });
         (t, sw)
     }
@@ -1735,5 +1972,124 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    #[test]
+    fn guard_regler_och_floden() {
+        let devs = vec!["v-fel".to_string()];
+        for (ipv4, ra, dhcp6) in [(false, true, false), (false, false, true), (true, true, true)] {
+            let g = Guard { ipv4, ra, dhcp6 };
+            let s = script(7, &devs, &[], None, g);
+            assert_eq!(parse_script(&s), Some(devs.clone()), "{s}");
+            assert_eq!(s.contains("nd-router-advert"), ra, "{s}");
+            assert_eq!(s.contains("udp dport 546"), dhcp6, "{s}");
+            assert_eq!(s.contains("arp operation"), ipv4, "{s}");
+            assert!(s.contains("frag frag-off 0 jump f0"), "{s}");
+            for f in flows(&devs, &[], g) {
+                assert!(flow_ok(&f), "{f}");
+            }
+        }
+        let only = flows(
+            &devs,
+            &[],
+            Guard {
+                ipv4: false,
+                ra: true,
+                dhcp6: false,
+            },
+        )
+        .join("\n");
+        assert!(
+            only.contains("icmp_type=134") && only.contains("icmp_type=137"),
+            "{only}"
+        );
+        assert!(!only.contains("arp") && !only.contains("tp_dst=546"), "{only}");
+        // Ett flöde eller regelverk som inte är Nätlabbs släpps inte fram.
+        assert!(!flow_ok(
+            "cookie=0x4e41535000000005,table=0,priority=300,icmp6,in_port=v-fel,icmp_type=134 actions=drop"
+        ));
+        let s = script(
+            7,
+            &devs,
+            &[],
+            None,
+            Guard {
+                ipv4: false,
+                ra: true,
+                dhcp6: false,
+            },
+        );
+        assert_eq!(parse_script(&s.replace("counter drop", "counter accept")), None);
+    }
+
+    #[test]
+    fn mallen_raguard_modell_och_plan() {
+        use crate::plan::{self, PlanOptions};
+        let mut off = (crate::templates::all()
+            .iter()
+            .find(|x| x.id == "raguard")
+            .unwrap()
+            .build)();
+        let id = |t: &Topology, n: &str| t.nodes.iter().find(|x| x.name == n).unwrap().id;
+        let (sw, pc, r, fel) = (id(&off, "sw1"), id(&off, "pc1"), id(&off, "r1"), id(&off, "fel"));
+        assert!(!applies(off.node(sw).unwrap()));
+        let mut on = off.clone();
+        {
+            let s = on.node_mut(sw).unwrap().switch.snooping.as_mut().unwrap();
+            (s.ra_guard, s.dhcp6_guard) = (true, true);
+        }
+        assert_eq!(
+            guard_blocks(&on, fel, "eth0", pc, "eth0", false),
+            Some(("sw1".into(), "v-fel".into()))
+        );
+        assert_eq!(guard_blocks(&on, r, "eth0", pc, "eth0", false), None);
+        assert_eq!(guard_blocks(&off, fel, "eth0", pc, "eth0", false), None);
+        let warnings: Vec<_> = problems(&on).into_iter().filter(|p| p.0 == sw).collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].2.contains("`fel`"), "{warnings:?}");
+
+        let text = |p: &plan::Plan| {
+            p.steps
+                .iter()
+                .flat_map(|s| &s.cmds)
+                .map(|c| c.argv.join(" "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let opts = PlanOptions::default();
+        for c in plan::build_plan(&on, &opts).cmds() {
+            assert_eq!(crate::allow::check(&c.argv), Ok(()), "{:?}", c.argv);
+        }
+        let built = text(&plan::build_plan(&on, &opts));
+        assert!(built.contains("nd-router-advert"), "{built}");
+        assert!(!built.contains("snoopd start"), "{built}");
+        let diff = text(&plan::diff_plan(&off, &on, &opts));
+        assert!(
+            diff.contains("nd-router-advert") && !diff.contains("snoopd start"),
+            "{diff}"
+        );
+        // Snoopingen av men vakterna kvar: tjänsten stoppas.
+        off = on.clone();
+        off.node_mut(sw).unwrap().switch.snooping.as_mut().unwrap().ipv4 = true;
+        let diff = text(&plan::diff_plan(&off, &on, &opts));
+        assert!(
+            diff.contains("snoopd stop") && !diff.contains("snoopd start"),
+            "{diff}"
+        );
+
+        // Open vSwitch: samma sak som flöden, med fragmentläget satt.
+        let mut ovs = on.clone();
+        ovs.node_mut(sw).unwrap().kind = NodeKind::OvsSwitch;
+        for c in plan::build_plan(&ovs, &opts).cmds() {
+            assert_eq!(crate::allow::check(&c.argv), Ok(()), "{:?}", c.argv);
+        }
+        assert!(text(&plan::build_plan(&ovs, &opts)).contains("set-frags sw1 nx-match"));
+    }
+
+    #[test]
+    fn gamla_labbfiler_har_bara_snooping() {
+        let s: crate::model::Snooping = serde_json::from_str(r#"{"trusted":["v-r"]}"#).unwrap();
+        assert!(s.ipv4 && !s.ra_guard && !s.dhcp6_guard);
+        assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"trusted":["v-r"]}"#);
     }
 }

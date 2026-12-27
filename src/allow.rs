@@ -1509,6 +1509,14 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
                 }
             }
         }
+        // Fragmentläget som RA Guard och DHCPv6 Guard behöver.
+        "set-frags" => match rest {
+            [br, mode] if mode == "nx-match" => {
+                need_name("Bryggan", br)?;
+                protect(ctx, br, "ovs-ofctl set-frags")
+            }
+            _ => Err("ovs-ofctl set-frags tar en brygga och nx-match".into()),
+        },
         "show" => match rest {
             [br] => need_name("Bryggan", br),
             _ => Err("ovs-ofctl show tar en brygga".into()),
@@ -2850,6 +2858,8 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
+    RpkiSetup,
+    RpkiStart,
     DhcpSetup,
     DhcpApply,
     DhcpStop,
@@ -3149,6 +3159,13 @@ fn scripts() -> &'static [(String, Script)] {
             ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
             Script::NtpShow,
         );
+        for (script, kind) in [
+            (crate::rpki::setup_script(), Script::RpkiSetup),
+            (crate::rpki::start_script(), Script::RpkiStart),
+            (crate::rpki::show_script(), Script::FrrShow),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::syslog::setup_script()]
                 .map(String::from)
@@ -4314,6 +4331,20 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("tillitsskriptet tar en eller flera noder".into()),
+        },
+        Script::RpkiSetup => match rest {
+            [n, dir, roas] if n == crate::rpki::SETUP_NAME && crate::services::dir_ok(dir) => base64_ok(roas),
+            _ => Err("RPKI-skriptet tar en tjänstekatalog och ROA-filen".into()),
+        },
+        Script::RpkiStart => match rest {
+            [n, dir, port]
+                if n == crate::rpki::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && port.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == *port) =>
+            {
+                Ok(())
+            }
+            _ => Err("RPKI-serverns startskript tar en tjänstekatalog och en port".into()),
         },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
@@ -5486,6 +5517,7 @@ mod tests {
                 n.switch.snooping = Some(crate::model::Snooping {
                     trusted,
                     rate_limit: Some(30),
+                    ..Default::default()
                 });
             }
             let mut off = t.clone();

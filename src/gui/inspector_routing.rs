@@ -10,6 +10,7 @@ use crate::model::Node;
 
 /// Sektionerna för en nod. `ifaces` är nodens gränssnitt och `defaults` det
 /// protokollen får när de slås på.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn settings(
     ui: &mut egui::Ui,
     n: &mut Node,
@@ -18,6 +19,7 @@ pub(super) fn settings(
     defaults: &Routing,
     router_id: Option<std::net::Ipv4Addr>,
     vrf_ifaces: &[(String, String)],
+    rpki_servers: &[String],
 ) {
     let router = n.kind == NodeKind::Router;
     if !n.creates_netns() || !(router || n.ns.forwarding || !n.ns.routing.is_empty()) {
@@ -92,7 +94,7 @@ pub(super) fn settings(
         }
     });
     ospf_settings(ui, n, id, ifaces, router_id);
-    bgp_settings(ui, n, id, router_id);
+    bgp_settings(ui, n, id, router_id, Some(rpki_servers));
     rip_settings(ui, n, id, ifaces);
     super::isis_ui::settings(ui, n, id, ifaces);
     bfd_settings(ui, n, id);
@@ -154,7 +156,7 @@ fn vrf_settings(
                 std::mem::swap(&mut n.ns.routing.bgp, &mut x.bgp);
                 ui.push_id(&name, |ui| {
                     ospf_settings(ui, n, id, &ifaces, None);
-                    bgp_settings(ui, n, id, None);
+                    bgp_settings(ui, n, id, None, None);
                 });
                 std::mem::swap(&mut n.ns.routing.ospf, &mut x.ospf);
                 std::mem::swap(&mut n.ns.routing.bgp, &mut x.bgp);
@@ -314,7 +316,15 @@ fn id_hint(derived: Option<std::net::Ipv4Addr>) -> String {
     }
 }
 
-fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<std::net::Ipv4Addr>) {
+/// `rpki_servers` är namnen på labbets RPKI-servrar; `None` för en VRF, där
+/// RPKI inte används.
+fn bgp_settings(
+    ui: &mut egui::Ui,
+    n: &mut Node,
+    id: NodeId,
+    router_id: Option<std::net::Ipv4Addr>,
+    rpki_servers: Option<&[String]>,
+) {
     let Some(b) = &mut n.ns.routing.bgp else {
         return;
     };
@@ -406,6 +416,45 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
     }
     ui.checkbox(&mut b.redistribute_connected, tr("Annonsera alla anslutna nät"));
     ui.checkbox(&mut b.redistribute_ospf, tr("Annonsera rutterna från OSPF"));
+    if let Some(servers) = rpki_servers {
+        rpki_settings(ui, id, &mut b.rpki, servers);
+    }
+}
+
+/// Ursprungskontrollen med RPKI.
+fn rpki_settings(ui: &mut egui::Ui, id: NodeId, c: &mut crate::rpki::Client, servers: &[String]) {
+    ui.horizontal(|ui| {
+        ui.label(tr("RPKI"));
+        egui::ComboBox::from_id_salt(("rpki_mode", id))
+            .width(110.0)
+            .selected_text(tr(c.mode.label()))
+            .show_ui(ui, |ui| {
+                for m in crate::rpki::Mode::ALL {
+                    ui.selectable_value(&mut c.mode, m, tr(m.label()));
+                }
+            });
+    })
+    .response
+    .on_hover_text(tr("Kontrollerar att grannarna i andra AS får annonsera näten."));
+    if !c.on() {
+        return;
+    }
+    // Valda servrar först, i turordning, sedan de övriga.
+    let mut names = c.servers.clone();
+    names.extend(servers.iter().filter(|s| !c.servers.contains(s)).cloned());
+    for name in &names {
+        let mut used = c.servers.contains(name);
+        if ui.checkbox(&mut used, trf(format!("Server {name}"))).changed() {
+            if used {
+                c.servers.push(name.clone());
+            } else {
+                c.servers.retain(|s| s != name);
+            }
+        }
+    }
+    if names.is_empty() {
+        ui.weak(tr("Lägg en RPKI-server på en dator i labbet."));
+    }
 }
 
 /// Lösenordet och reglerna för en granne.

@@ -595,10 +595,12 @@ pub enum ServiceKind {
     FlowCollector,
     /// En telefonväxel (Asterisk) för IP-telefonerna.
     Pbx,
+    /// En RPKI-server (stayrtr) som routrarna frågar om BGP-rutternas ursprung.
+    Rpki,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 17] = [
+    pub const ALL: [ServiceKind; 18] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -616,6 +618,7 @@ impl ServiceKind {
         ServiceKind::Radius,
         ServiceKind::FlowCollector,
         ServiceKind::Pbx,
+        ServiceKind::Rpki,
     ];
 
     pub fn label(self) -> &'static str {
@@ -637,6 +640,7 @@ impl ServiceKind {
             ServiceKind::Radius => "RADIUS-servern",
             ServiceKind::FlowCollector => "flödesinsamlaren",
             ServiceKind::Pbx => "telefonväxeln",
+            ServiceKind::Rpki => "RPKI-servern",
         }
     }
 
@@ -662,6 +666,7 @@ impl ServiceKind {
             ServiceKind::Radius => 1812,
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
             ServiceKind::Pbx => 5060,
+            ServiceKind::Rpki => crate::rpki::DEFAULT_PORT,
         }
     }
 }
@@ -798,10 +803,12 @@ pub enum ServiceEngine {
     Flowcollector,
     /// Telefonväxeln Asterisk (`chan_pjsip`).
     Asterisk,
+    /// RPKI-servern StayRTR.
+    Stayrtr,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 24] = [
+    pub const ALL: [ServiceEngine; 25] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -826,6 +833,7 @@ impl ServiceEngine {
         ServiceEngine::Freeradius,
         ServiceEngine::Flowcollector,
         ServiceEngine::Asterisk,
+        ServiceEngine::Stayrtr,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -856,6 +864,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
+            ServiceEngine::Stayrtr => "stayrtr",
         }
     }
 
@@ -886,6 +895,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
+            ServiceEngine::Stayrtr => "stayrtr",
         }
     }
 
@@ -915,6 +925,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "FreeRADIUS",
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "Asterisk",
+            ServiceEngine::Stayrtr => "StayRTR",
         }
     }
 
@@ -950,6 +961,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => ServiceKind::Radius,
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => ServiceKind::Pbx,
+            ServiceEngine::Stayrtr => ServiceKind::Rpki,
         }
     }
 
@@ -977,6 +989,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => kind == ServiceKind::Pbx,
+            ServiceEngine::Stayrtr => kind == ServiceKind::Rpki,
         }
     }
 
@@ -1477,6 +1490,9 @@ pub struct Service {
     /// Tomt = ingen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ring_group: String,
+    /// RPKI-serverns ROA:er. Se `crate::rpki`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roas: Vec<crate::rpki::Roa>,
     /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
     /// med ett certifikat från labbets CA? Se `crate::webcert`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1535,6 +1551,7 @@ impl Default for Service {
             shares: Vec::new(),
             radius_secret: String::new(),
             ring_group: String::new(),
+            roas: Vec::new(),
             dns64: String::new(),
             https: false,
             web_cert: WebCert::Normal,
@@ -2370,15 +2387,49 @@ pub struct SwitchConfig {
     pub multicast: Option<crate::mcast::McastSwitch>,
 }
 
-/// DHCP snooping och ARP-inspektion på en switch.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+/// Portskyddet på en switch: DHCP snooping med ARP-inspektion, RA Guard och
+/// DHCPv6 Guard, med gemensamma betrodda portar.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Snooping {
+    /// DHCP snooping och ARP-inspektion (IPv4).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub ipv4: bool,
+    /// Kasta router advertisements och redirect från obetrodda portar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ra_guard: bool,
+    /// Kasta det en DHCPv6-server skickar från obetrodda portar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dhcp6_guard: bool,
     /// Portarna (mot DHCP-server, relä eller upplänk) vars trafik får passera.
     #[serde(default)]
     pub trusted: Vec<String>,
     /// Högsta antal ARP- och DHCP-paket per sekund från en obetrodd port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<u32>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+
+impl Default for Snooping {
+    fn default() -> Self {
+        Snooping {
+            ipv4: true,
+            ra_guard: false,
+            dhcp6_guard: false,
+            trusted: Vec::new(),
+            rate_limit: None,
+        }
+    }
+}
+
+impl Snooping {
+    /// Är inget av skydden påslaget?
+    pub fn is_off(&self) -> bool {
+        !(self.ipv4 || self.ra_guard || self.dhcp6_guard)
+    }
 }
 
 /// Vilken riktning på en källport som speglas, sett från switchen.

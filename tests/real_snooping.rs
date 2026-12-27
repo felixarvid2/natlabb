@@ -58,6 +58,7 @@ fn with_snooping(n: &Net) -> Topology {
     t.node_mut(n.sw).unwrap().switch.snooping = Some(Snooping {
         trusted: vec!["v-sngw".into()],
         rate_limit: None,
+        ..Default::default()
     });
     t
 }

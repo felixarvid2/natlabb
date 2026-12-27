@@ -102,6 +102,7 @@ fn lab(kind: NodeKind) -> Net {
     t.node_mut(sw).unwrap().switch.snooping = Some(Snooping {
         trusted: vec!["trunk".into()],
         rate_limit: None,
+        ..Default::default()
     });
     Net { t }
 }
@@ -292,6 +293,7 @@ fn login_lab(kind: NodeKind) -> (Topology, natlabb::model::NodeId) {
     s.snooping = Some(Snooping {
         trusted: vec!["v-cxgw".into()],
         rate_limit: None,
+        ..Default::default()
     });
     (t, sw)
 }

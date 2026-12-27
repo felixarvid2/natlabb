@@ -528,9 +528,19 @@ fn addresses(o: &mut String, t: &Topology) {
         .iter()
         .filter(|n| n.kind.is_switch())
         .filter_map(|n| {
-            let s = n.switch.snooping.as_ref()?;
+            let s = n.switch.snooping.as_ref().filter(|s| !s.is_off())?;
+            let on: Vec<&str> = [
+                (s.ipv4, "DHCP snooping"),
+                (s.ra_guard, "RA Guard"),
+                (s.dhcp6_guard, "DHCPv6 Guard"),
+            ]
+            .iter()
+            .filter(|x| x.0)
+            .map(|x| x.1)
+            .collect();
             Some(vec![
                 n.name.clone(),
+                on.join(", "),
                 s.trusted.join(", "),
                 s.rate_limit
                     .map_or_else(|| tr("ingen").into(), |r| trf(format!("{r} per sekund"))),
@@ -540,7 +550,8 @@ fn addresses(o: &mut String, t: &Topology) {
     table(
         &mut b,
         &[
-            tr("DHCP snooping och ARP-inspektion"),
+            tr("Portskydd"),
+            tr("Skydd"),
             tr("Betrodda portar"),
             tr("Takbegränsning"),
         ],
@@ -780,6 +791,27 @@ fn bgp(t: &Topology) -> Vec<Vec<String>> {
         }
     }
     rows
+}
+
+/// Routrarna som kontrollerar ursprunget med RPKI.
+fn rpki(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .filter_map(|n| {
+            let c = &n.ns.routing.bgp.as_ref().filter(|b| b.rpki.on())?.rpki;
+            let servers: Vec<String> = c
+                .servers
+                .iter()
+                .filter_map(|s| name(s).or_else(|| addr(s)))
+                .collect();
+            Some(vec![
+                n.name.clone(),
+                tr(c.mode.label()).into(),
+                servers.join(", "),
+            ])
+        })
+        .collect()
 }
 
 /// Gränssnitten som deltar i RIP.
@@ -1377,6 +1409,7 @@ fn routing(o: &mut String, t: &Topology) {
         ],
         &bgp(t),
     );
+    table(&mut b, &[tr("Enhet"), tr("RPKI"), tr("RPKI-servrar")], &rpki(t));
     table(&mut b, &[tr("Enhet"), tr("RIP-gränssnitt"), tr("Läge")], &rip(t));
     table(
         &mut b,
@@ -1848,6 +1881,16 @@ fn service_details(s: &Service) -> Vec<String> {
         }
         ServiceKind::Radius => push(tr("användare"), accounts(s)),
         ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
+        ServiceKind::Rpki => {
+            let roas: Vec<String> = crate::rpki::roas_of(s)
+                .into_iter()
+                .filter_map(|r| {
+                    let (net, len, max) = crate::rpki::parsed(r)?;
+                    Some(format!("{net}/{len}-{max} AS {}", r.asn))
+                })
+                .collect();
+            push(tr("ROA:er"), roas.join(", "));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }

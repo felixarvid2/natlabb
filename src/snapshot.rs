@@ -82,6 +82,9 @@ pub struct NodeState {
     /// `"VNI 110: VTEP 10.255.0.12"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub evpn: BTreeSet<String>,
+    /// RPKI: kontakten med servern, antalet ROA:er och rutternas läge.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rpki: BTreeSet<String>,
     /// NAT64: om översättaren kör och vilka IPv6-datorer som har en adress.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub nat64: BTreeSet<String>,
@@ -463,6 +466,19 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                 s.sdwan
                     .insert(format!("{} mot {}: {}", p.class, p.peer, p.colours.join(" + ")));
             }
+        }
+        if !s.missing
+            && n.ns.routing.bgp.as_ref().is_some_and(|b| b.rpki.on())
+            && let Ok(out) = run(&crate::rpki::show_argv(&n.name))
+        {
+            let x = crate::rpki::parse_status(&out);
+            s.rpki.insert(format!(
+                "server {}",
+                if x.connected { "nådd" } else { "inte nådd" }
+            ));
+            s.rpki.insert(format!("{} ROA:er", x.roas));
+            s.rpki
+                .extend(x.routes.iter().map(|(st, net)| format!("{net}: {}", st.label())));
         }
         if !s.missing
             && crate::evpn::of(n).is_some()
@@ -1262,6 +1278,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.sdwan.difference(&x.sdwan) {
             d.add(name, format!("SD-WAN ny: {new}"));
+        }
+        for gone in x.rpki.difference(&y.rpki) {
+            d.add(name, format!("RPKI förut: {gone}"));
+        }
+        for new in y.rpki.difference(&x.rpki) {
+            d.add(name, format!("RPKI nu: {new}"));
         }
         for gone in x.evpn.difference(&y.evpn) {
             d.add(name, format!("EVPN borta: {gone}"));

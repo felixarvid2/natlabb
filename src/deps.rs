@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 65] = [
+static TOOLS: [Tool; 67] = [
     tool(
         "ip",
         "iproute2",
@@ -205,6 +205,18 @@ static TOOLS: [Tool; 65] = [
         "zebra",
         "frr",
         "dynamisk routing (OSPF, BGP, RIP, PIM) på labbets routrar, med FRR",
+        false,
+    ),
+    tool(
+        "stayrtr",
+        "stayrtr",
+        "kör RPKI-server-tjänsten (StayRTR) i labben",
+        false,
+    ),
+    tool(
+        "bgpd_rpki.so",
+        "frr-rpki-rtrlib",
+        "ursprungskontroll av BGP-rutter med RPKI i FRR",
         false,
     ),
     tool(
@@ -442,6 +454,8 @@ pub fn missing() -> Vec<&'static Tool> {
     tools()
         .iter()
         .filter(|t| find_in_path(t.cmd).is_none())
+        // FRR:s RPKI-modul är en fil i FRR:s modulkatalog, inget program.
+        .filter(|t| t.cmd != crate::rpki::MODULE || !crate::rpki::module_installed())
         // wireguard-go behövs bara om kärnan saknar WireGuard.
         .filter(|t| t.cmd != "wireguard-go" || !kernel_wg)
         .filter(|t| !engine || crate::model::Engine::from_program(t.cmd).is_none())
