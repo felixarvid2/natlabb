@@ -39,5 +39,6 @@
  "k8s1, k8s2 och k8s3 är servrar med etcd, k8s4 är agent. Fönstret Kubernetes visar hur många servrar som är redo och om kvorum finns. Stoppa en server: klustret svarar fortfarande. Stoppas två går det inte att ändra. web nås från pc1 med curl http://10.60.0.14:30080/ . Noderna kör med full tillgång till datorn. Räkna med ungefär 4 GB minne. Kräver Docker eller Podman.": "k8s1, k8s2 and k8s3 are servers with etcd, k8s4 is an agent. The Kubernetes window shows how many servers are ready and whether there is quorum. Stop one server: the cluster still answers. With two stopped it cannot be changed. web is reached from pc1 with curl http://10.60.0.14:30080/ . The nodes run with full access to the computer. Count on about 4 GB of memory. Requires Docker or Podman.",
  "Provar på riktigt om en app i ett byggt Kubernetes-kluster når en annan, och säger vad ritningen säger. Kräver root": "Tries for real whether an app in a built Kubernetes cluster reaches another, and says what the drawing says. Requires root",
  "Appen försöket görs från (avbilden behöver wget)": "The app the attempt is made from (its image needs wget)",
- "Appen försöket går till": "The app the attempt goes to"
+ "Appen försöket går till": "The app the attempt goes to",
+ "Klustret `{name}` byggs om: filerna i apparnas volymer försvinner.": "The cluster `{name}` is rebuilt: the files in the apps' volumes are lost."
 }

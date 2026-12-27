@@ -707,3 +707,27 @@ fn provet_tolkar_svaret_och_byter_server() {
     let s = read_status(&t, DEFAULT_CLUSTER, &run).unwrap();
     assert_eq!((s.quorum.ready, s.quorum.servers, s.quorum.ok), (2, 3, true));
 }
+
+#[test]
+fn ombyggnad_varnar_for_volymerna() {
+    let t = template("kubernetes-appar");
+    let mut moved = t.clone();
+    let server = server(&t, DEFAULT_CLUSTER).unwrap().id;
+    for l in &mut moved.links {
+        for e in [&mut l.a, &mut l.b] {
+            if e.node == server {
+                e.iface.addrs = vec!["10.60.0.99/24".into()];
+            }
+        }
+    }
+    let lost = |new: &Topology| {
+        crate::preview::preview(Some(&t), new, &PlanOptions::detect(None), None, None)
+            .risks
+            .iter()
+            .any(|r| r.text.contains("volymer försvinner"))
+    };
+    assert!(lost(&moved));
+    let mut scaled = t.clone();
+    cluster_mut(&mut scaled, DEFAULT_CLUSTER).apps[0].replicas = 2;
+    assert!(!lost(&scaled));
+}
