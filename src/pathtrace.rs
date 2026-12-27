@@ -45,6 +45,7 @@ use crate::routing;
 use crate::vpn;
 
 mod anycast;
+mod zt;
 mod ppp;
 pub(crate) mod tunnel;
 pub use ppp::session_addresses;
@@ -4329,6 +4330,10 @@ pub fn resolve_target_live(
 
 /// Följer vägen från `from` till `to` (nodnamn eller adress).
 pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
+    // Ett program bakom en åtkomstgateway: klient, gateway och backend.
+    if let Some(r) = zt::trace(t, from, to, live) {
+        return r;
+    }
     // `adress:port` till en NodePort: vägen till noden, och sedan tjänsten.
     if let Some(k) = crate::k8s::flow::nodeport(t, to)
         && let Some((ip, _)) = to.trim().rsplit_once(':')

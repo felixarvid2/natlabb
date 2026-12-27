@@ -1496,7 +1496,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
             let points = dns_points_to(t, &dns);
             if !points.iter().any(|ip| gw_addrs.contains(ip)) {
                 warn(format!(
-                    "Namnet {dns} pekar inte på gatewayen i labbets DNS. Lägg till en A-post."
+                    "Namnet {dns} pekar inte på gatewayen i labbets DNS. Lägg in namnet där."
                 ));
             }
             match t.node(a.backend).filter(|b| b.creates_netns()) {

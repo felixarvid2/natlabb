@@ -137,7 +137,8 @@ catalog![
     "gre",
     "kubernetes",
     "sr",
-    "import"
+    "import",
+    "zerotrust"
 ];
 
 fn files() -> Vec<(String, String)> {

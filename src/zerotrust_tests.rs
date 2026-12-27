@@ -303,3 +303,19 @@ fn gamla_filer_andras_inte() {
     }];
     assert!(gateways(&t).is_empty() && problems(&t).is_empty());
 }
+
+#[test]
+fn vagen_genom_gatewayen() {
+    let t = lab();
+    let run = |from: &str, to: &str| crate::pathtrace::trace(&t, id(&t, from), to, None).unwrap();
+    let ok = run("anstalld-pc", "intranat.foretag.test");
+    assert_eq!(ok.outcome, crate::pathtrace::Outcome::Reached, "{ok:?}");
+    assert_eq!(ok.hops.iter().map(|h| h.node).collect::<Vec<_>>(), [
+        id(&t, "anstalld-pc"),
+        id(&t, "gateway"),
+        id(&t, "intranat")
+    ]);
+    let no = run("gast-pc", "Lön");
+    assert_eq!(no.outcome, crate::pathtrace::Outcome::Stopped { at: id(&t, "gateway") });
+    assert!(no.findings[0].message.contains("enheten är inte hanterad"), "{:?}", no.findings);
+}

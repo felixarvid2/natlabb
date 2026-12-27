@@ -414,6 +414,30 @@ Labbets datorer litar på CA:n: Nätlabb lägger en egen `/etc/ssl` för noden i
 
 Med **Certifikat** väljer du ett avsiktligt fel och ser klienten neka: *utgånget*, *fel namn* (certifikatet gäller ett namn ingen använder) eller *okänd CA*. `curl -k` går då fortfarande igenom. De privata nycklarna ligger bara i tjänstens katalog (`tls/`, 0700 och 0600), och CA:ns nyckel sparas inte alls. Därför utfärdas alla certifikat om, och HTTPS- och IPsec-tjänsterna startas om, när något av dem ändras. Kräver `openssl`. AI-fälten heter `service_https` och `service_web_cert`.
 
+### Zero trust med åtkomstgateway
+
+Att sitta på rätt nät räcker inte: åtkomstgatewayen (tjänsten Åtkomstgateway, nginx på port 443) släpper in
+efter **certifikat** och **grupp**. Lägg tjänsten på en server, öppna fönstret **Zero trust** och lägg till
+användare (med datorer) och program (DNS-namn, backend, grupper). Allt som inte är tillåtet nekas. Villkor
+per program: timmar, avsändarnät och bara hanterade datorer. Mallen `zerotrust` har en anställd, en gäst och
+en administratör i samma VLAN.
+
+- Certifikaten utfärdas vid bygget av labbets CA. Nycklarna hamnar i `/run/natlabb/zt/<dator>/`, bara läsbara
+  för root, och sparas aldrig i labbfilen.
+- Spärrade och utgångna certifikat, grupper och villkor slår igenom när du tillämpar ändringen: gatewayen läser
+  om, datorn byggs inte om.
+- "Skydda bakom gatewayen" (nftables på backenden) gör att programmet bara nås genom gatewayen. Utan det
+  varnar kontrollen.
+- Backenden får veta vem som kommer i rubriken `X-Forwarded-User`. Klientens egna rubriker ignoreras.
+- Varje anrop loggas som en JSON-rad (roteras vid 512 kB) och skickas till enhetens loggserver. Fönstret visar
+  senaste besluten och en tabell över vem som får vad.
+- Prova: knappen **Prova** eller `sudo natlabb zerotrust labb.json --prova anna Lön [--dator pc] [--json]`.
+  Spårning till programmets namn visar vägen klient, gateway, backend och vilken regel som nekar.
+
+Begränsningar: bara webbprogram (HTTP och HTTPS, inte ren TCP), inget andra inloggningssteg (LDAP), inte i
+labb som är delade på flera datorer, en ny användare eller ett nytt DNS-namn utfärdar om alla certifikat,
+timmarna räknas i värddatorns lokala tid, och Ansible- och containerlab-exporten tar inte med gatewayen.
+
 ## DNS-server
 
 Palettposten **DNS-server** skapar en dator med en DNS-server (Bind9). Koppla den till en switch, ge den en adress och bygg nätet, och fråga den sedan från en annan dator med `dig @ADRESS www.exempel.se`.
