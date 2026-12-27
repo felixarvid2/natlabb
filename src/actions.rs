@@ -30,6 +30,7 @@ pub enum Cmd {
     Multicast,
     Uppdrag,
     EgnaUppdrag,
+    Klassrum,
     Bygglogg,
     BehallVidFel,
     VisaSkript,
@@ -221,6 +222,7 @@ pub const DEFS: &[Def] = &[
     d(Cmd::Multicast, "multicast", "Prova multicast…"),
     d(Cmd::Uppdrag, "uppdrag", "Felsökningsuppdrag…"),
     d(Cmd::EgnaUppdrag, "egna_uppdrag", "Egna uppdrag och slumpade fel…"),
+    d(Cmd::Klassrum, "klassrum", "Klassrum (lärare)…"),
     d(Cmd::Bygglogg, "bygglogg", "Bygglogg…"),
     d(
         Cmd::BehallVidFel,
@@ -348,6 +350,7 @@ pub const MENUS: &[Menu] = &[
             Line,
             C(Cmd::Uppdrag),
             C(Cmd::EgnaUppdrag),
+            C(Cmd::Klassrum),
             Line,
             C(Cmd::Bygglogg),
             C(Cmd::BehallVidFel),

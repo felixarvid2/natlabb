@@ -135,6 +135,11 @@ enum Command {
         #[command(subcommand)]
         cmd: UppdragCmd,
     },
+    /// Klassrumsläget: rätta en mapp med inlämningar och gör elevfiler.
+    Klassrum {
+        #[command(subcommand)]
+        cmd: KlassrumCmd,
+    },
     /// Slumpa ett felsökningsuppdrag och skriv det som en uppdragsfil.
     Ovning {
         /// latt, medel eller svar.
@@ -450,6 +455,26 @@ enum AzureCmd {
 }
 
 #[derive(Subcommand)]
+enum KlassrumCmd {
+    /// Rätta alla inlämningar (.natsvar) i MAPP mot lärarfilen UPPDRAG.
+    Ratta {
+        uppdrag: PathBuf,
+        mapp: PathBuf,
+        /// Skriv resultatet som JSON.
+        #[arg(long, conflicts_with = "csv")]
+        json: bool,
+        /// Skriv resultatet som CSV.
+        #[arg(long)]
+        csv: bool,
+        /// Skriv också en HTML-rapport hit (skriver inte över).
+        #[arg(long)]
+        html: Option<PathBuf>,
+    },
+    /// Skriv elevfilen av lärarfilen UPPDRAG till UT (skriver inte över).
+    Elevfil { uppdrag: PathBuf, ut: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum UppdragCmd {
     /// Visa vad uppdraget går ut på och vad ett bygge av det kör. Ledtrådar visas inte.
     Visa { file: PathBuf },
@@ -460,6 +485,24 @@ enum UppdragCmd {
         /// Vilken uppgift, från 1.
         #[arg(long = "uppgift", default_value_t = 1)]
         task: usize,
+    },
+    /// Skriv en inlämning till läraren: en labbfil per uppgift, i ordning.
+    LamnaIn {
+        file: PathBuf,
+        #[arg(required = true)]
+        labs: Vec<PathBuf>,
+        /// Inlämningsfilen (.natsvar, skriver inte över).
+        #[arg(long = "ut")]
+        out: PathBuf,
+        /// Ditt namn (får utelämnas).
+        #[arg(long = "namn", default_value = "")]
+        name: String,
+        /// Svar på frågorna, i ordning.
+        #[arg(long = "svar")]
+        answers: Vec<String>,
+        /// Ta med resultat från det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
     },
     /// Rätta labbfilen LAB mot uppgiftens mål.
     Check {
@@ -685,7 +728,8 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, MachinesCmd, SnapshotCmd, UppdragCmd,
+        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd,
+        SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
@@ -1547,6 +1591,7 @@ mod natlabb_cli {
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
             Command::Uppdrag { cmd } => uppdrag_cmd(cmd),
+            Command::Klassrum { cmd } => klassrum_cmd(cmd),
             Command::Ovning {
                 level,
                 seed,
@@ -2113,9 +2158,19 @@ mod natlabb_cli {
                     if !t.instructions.is_empty() {
                         println!("{}", t.instructions);
                     }
-                    say!("Mål:");
-                    for g in &t.goals {
-                        println!("  - {}", trl(&g.text()));
+                    if e.closed {
+                        say!("Målen finns hos läraren, som rättar.");
+                    } else {
+                        say!("Mål:");
+                        for g in &t.goals {
+                            println!("  - {}", trl(&g.text()));
+                        }
+                    }
+                    for q in &t.questions {
+                        say!("Fråga ({} p): {}", q.points, q.text);
+                        for o in &q.options {
+                            println!("  * {o}");
+                        }
                     }
                 }
                 say!("\nDet här körs om nätet byggs:");
@@ -2131,6 +2186,70 @@ mod natlabb_cli {
                 say!("Skrev {}", out.display());
                 Ok(())
             }
+            UppdragCmd::LamnaIn {
+                file,
+                labs,
+                out,
+                name,
+                answers,
+                live,
+            } => {
+                use natlabb::klassrum;
+                let e = Exercise::load(&file)?;
+                if labs.len() != e.tasks.len() {
+                    bail!("ange en labbfil per uppgift ({} stycken)", e.tasks.len());
+                }
+                if live && !is_root() {
+                    bail!("Kör med sudo för att pröva i det byggda nätet.");
+                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let mut answers = answers.into_iter();
+                let mut tasks = Vec::new();
+                for (task, lab) in e.tasks.iter().zip(&labs) {
+                    let topo = Topology::load(lab)?;
+                    let evidence = if live {
+                        klassrum::collect(&klassrum::probe_set(&topo), &|argv| local_run(argv).ok())
+                    } else {
+                        Default::default()
+                    };
+                    let given: Vec<String> = answers.by_ref().take(task.questions.len()).collect();
+                    let results = if e.closed {
+                        Vec::new()
+                    } else {
+                        let (l, _) = klassrum::live_results(task, &topo, &evidence);
+                        uppdrag::grade_all(task, &topo, &l, &given)
+                            .iter()
+                            .map(|g| g.ok)
+                            .collect()
+                    };
+                    tasks.push(klassrum::TaskAnswer {
+                        hints: 0,
+                        answers: given,
+                        drawing: topo,
+                        evidence,
+                        results,
+                    });
+                }
+                klassrum::Submission {
+                    version: klassrum::VERSION,
+                    assignment: klassrum::Assignment {
+                        id: e.id.clone(),
+                        sha256: klassrum::assignment_hash(&e),
+                        title: e.title.clone(),
+                    },
+                    student: name,
+                    started: now,
+                    finished: now,
+                    attempt: 1,
+                    tasks,
+                    sha256: String::new(),
+                }
+                .save(&out)?;
+                say!("Skrev {}", out.display());
+                Ok(())
+            }
             UppdragCmd::Check {
                 file,
                 lab,
@@ -2138,6 +2257,9 @@ mod natlabb_cli {
                 live,
             } => {
                 let e = Exercise::load(&file)?;
+                if e.closed {
+                    bail!("Det här är ett prov: läraren rättar. Lämna in med uppdrag lamna-in.");
+                }
                 let t = uppdrag_task(&e, task)?;
                 let topo = Topology::load(&lab)?;
                 let mut results = std::collections::BTreeMap::new();
@@ -2165,6 +2287,57 @@ mod natlabb_cli {
                     bail!("uppgiften är inte löst");
                 }
                 say!("Uppgiften är löst ({} p).", t.points);
+                Ok(())
+            }
+        }
+    }
+
+    fn klassrum_cmd(cmd: KlassrumCmd) -> anyhow::Result<()> {
+        use natlabb::klassrum;
+        use natlabb::uppdrag::Exercise;
+        match cmd {
+            KlassrumCmd::Elevfil { uppdrag, ut } => {
+                let e = Exercise::load(&uppdrag)?.student_version();
+                klassrum::write_new(&ut, &e.to_json()?)?;
+                say!("Skrev {}", ut.display());
+                Ok(())
+            }
+            KlassrumCmd::Ratta {
+                uppdrag,
+                mapp,
+                json,
+                csv,
+                html,
+            } => {
+                let o = klassrum::overview(&Exercise::load(&uppdrag)?, &mapp)?;
+                if let Some(path) = html {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    klassrum::write_new(&path, &klassrum::html(&o, &natlabb::exam::local_time(now)))?;
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&o)?);
+                } else if csv {
+                    print!("{}", klassrum::csv(&o));
+                } else {
+                    say!("{}: {} inlämningar", o.title, o.students.len());
+                    for s in &o.students {
+                        say!("{}: {} av {} p", s.student, s.total, s.max);
+                        for w in &s.warnings {
+                            println!("  {}", trl(w));
+                        }
+                    }
+                    if !o.mistakes.is_empty() {
+                        say!("Vanligaste felen:");
+                        for m in &o.mistakes {
+                            println!("  {}x {}", m.failed, trl(&m.goal));
+                        }
+                    }
+                }
+                for (file, why) in &o.errors {
+                    say_err!("{file}: {}", trl(why));
+                }
                 Ok(())
             }
         }

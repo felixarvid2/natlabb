@@ -74,7 +74,7 @@ The network stays when you close the program. Tear it down to remove it.
 - **Addressing and access:** DHCP, network boot (PXE), IPv6, NAT64 and DNS64, PPPoE, wireless, NAT and firewall with zones and rules.
 - **Services:** web (with HTTPS), DNS (with DNSSEC), load balancer, database, mail, directory (LDAP), file server (Samba and NFS), proxy, VPN (WireGuard, OpenVPN, IPsec), IDS/IPS, NTP, syslog, SNMP monitoring.
 - **Troubleshooting:** trace the path between two devices, search the whole network for faults, packet flow animation, speed test (iperf3), fault test of the built network, routing, ARP and MAC tables.
-- **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults.
+- **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults, and a classroom mode where the teacher makes assignments and grades a folder of hand-ins (files only, nothing is sent).
 - **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of Cisco configuration.
 - **Beyond one computer and namespaces:** real VMs, Azure VMs, Docker and Podman containers, a lab spread over several computers.
 - **Command line in routers and switches**, similar to the one on network equipment.

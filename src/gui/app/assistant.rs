@@ -151,8 +151,8 @@ impl App {
     }
 
     pub(super) fn asst_toggle(&mut self) {
-        if !self.prefs.ai_panel && self.acad.win.exam_active() {
-            self.toast(tr("Assistenten är avstängd under provet."));
+        if !self.prefs.ai_panel && !self.acad.win.aids().ai {
+            self.toast(tr("Assistenten är avstängd för det här uppdraget."));
             return;
         }
         self.prefs.ai_panel = !self.prefs.ai_panel;
@@ -161,8 +161,8 @@ impl App {
 
     /// "Fråga AI:n": fyller i textfältet. Inget skickas förrän användaren trycker.
     pub(super) fn ask_ai(&mut self, text: &str) {
-        if self.acad.win.exam_active() {
-            self.toast(tr("Assistenten är avstängd under provet."));
+        if !self.acad.win.aids().ai {
+            self.toast(tr("Assistenten är avstängd för det här uppdraget."));
             return;
         }
         self.asst_load();
@@ -205,7 +205,7 @@ impl App {
         self.asst_load();
         let max = (ui.available_width() - 270.0 - 200.0).max(300.0);
         let mut actions = Vec::new();
-        let exam = self.acad.win.exam_active();
+        let exam = !self.acad.win.aids().ai;
         self.asst.panel.tutor = self.prefs.assistant_tutor;
         let shown = egui::Panel::right("assistant")
             .resizable(true)
@@ -426,7 +426,7 @@ impl App {
     /// `shown` visas i samtalet, `text` skickas.
     fn asst_send_as(&mut self, ctx: &egui::Context, shown: &str, text: &str) {
         self.asst_load();
-        if self.acad.win.exam_active() || self.asst.panel.conv.busy() {
+        if !self.acad.win.aids().ai || self.asst.panel.conv.busy() {
             return;
         }
         if self.asst.engine.is_none() {
@@ -490,7 +490,7 @@ impl App {
     /// Anropas varje bild: tar emot från motorn och bakgrundstrådarna. Högst en
     /// verktygsförfrågan per bild, så att varje ändring blir sitt eget ångra-steg.
     pub(super) fn assistant_tick(&mut self, ctx: &egui::Context) {
-        if self.acad.win.exam_active() && self.asst.engine.is_some() {
+        if !self.acad.win.aids().ai && self.asst.engine.is_some() {
             self.asst_reset();
         }
         while let Ok(msg) = self.asst.rx.try_recv() {
@@ -605,7 +605,7 @@ impl App {
         let gate = assistant_panel::gate(
             &pending.request,
             self.prefs.assistant_mode,
-            self.acad.win.exam_active(),
+            !self.acad.win.aids().ai,
             self.asst.panel.build_no_ask,
         );
         match gate {

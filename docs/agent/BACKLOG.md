@@ -1379,9 +1379,16 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) IP-telefoni.
   En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
   och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.
-- [ ] (claimed: claude) Klassrumsläge.
+- [x] Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
+  Klart: redigeraren har facit, mål ur facit, poäng per mål, ledtrådar som kostar, frågor, hjälpmedel, försök, Övning och Prov;
+  nya mål för väg, OSPF/BGP-granne, DHCP-lån och HTTPS; inlämning `.natsvar` med summor; Hjälp, Klassrum rättar en mapp med översikt,
+  vanliga fel, jämförelse, bedömning, CSV och HTML; `natlabb klassrum ratta|elevfil`, `uppdrag lamna-in`; två exempel.
+  Gränser: inget signeras (byggda nätets resultat kommer från elevens dator), ingen PDF (skriv ut HTML:en), inget MCP-verktyg för att
+  göra uppdrag, DHCP-klienters adress saknas i ritningen så regler med avsändare prövas bara i det byggda nätet.
+  Riktiga testet: `tests/real_klassrum.rs`, godkänt på kärna 6.8 och 7.0 (FRR 8.4.4). OSPF-grannen prövas där,
+  BGP-grannen och klassrumsfönstret på en riktig skärm är inte prövade.
 - [ ] (claimed: claude) SD-WAN.
   Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
 - [ ] (claimed: claude) RPKI.

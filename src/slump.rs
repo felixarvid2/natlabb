@@ -864,6 +864,7 @@ fn build(template: &str, base: &Topology, level: Level, seed: u64, rng: &mut Rng
             Level::Medel => 20,
             Level::Svar => 30,
         },
+        ..Task::default()
     });
     exercise.verify().ok()?;
     Some(Generated {
