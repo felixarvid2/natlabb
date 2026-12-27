@@ -314,10 +314,16 @@ pub fn pathd_conf(t: &Topology, n: &Node) -> Option<String> {
             .iter()
             .take_while(|c| (c.address, c.policy.color) == key)
             .count();
-        let first = &all[k];
+        // pathd kräver att namnen på policyerna är olika: IPv6-målets policy
+        // får ett eget, annars förkastas hela inställningen.
+        let mut name = all[k].policy.name.clone();
+        if key.0.is_ipv6() {
+            name.truncate(MAX_NAME - 3);
+            name.push_str("-v6");
+        }
         out.push_str(&format!(
-            "  policy color {} endpoint {}\n   name {}\n",
-            key.1, key.0, first.policy.name
+            "  policy color {} endpoint {}\n   name {name}\n",
+            key.1, key.0
         ));
         if let Some(b) = all[k..k + group]
             .iter()
