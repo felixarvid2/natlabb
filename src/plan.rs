@@ -2113,7 +2113,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             // Åtkomstgatewayen behöver ritningen: användarna och backenderna.
             if zerotrust::is_gateway(&n.ns.services[i]) {
-                if services::installed(n.ns.services[i].engine) {
+                if can_run(services::installed(n.ns.services[i].engine)) {
                     c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
                     c.push(in_ns_v(n.netns(), zerotrust::start_argv(n, i)));
                 }
@@ -2180,7 +2180,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // En ändrad policy läses om utan att gatewayen startas om.
     let mut c = Vec::new();
     for (n, i) in zerotrust::gateways(t) {
-        if sel.zt_policy.contains(&n.id) && services::installed(n.ns.services[i].engine) {
+        if sel.zt_policy.contains(&n.id) && can_run(services::installed(n.ns.services[i].engine)) {
             c.push(cmd_v(zerotrust::setup_argv(t, n, i)));
             c.push(cmd_v(zerotrust::reload_argv(n, i)));
         }
