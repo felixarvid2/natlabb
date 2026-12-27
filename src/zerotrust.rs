@@ -79,6 +79,8 @@ pub const LOG_FILE: &str = "beslut.log";
 pub const PORT: u16 = 443;
 /// Loggen roteras när den är större än så här.
 pub const LOG_MAX: u32 = 524_288;
+/// Så långt är varje del av konfigurationen (`allow` tar högst 4096 tecken).
+const CHUNK: usize = 4000;
 /// Flest användare och program.
 pub const MAX_USERS: usize = 40;
 pub const MAX_APPS: usize = 12;
@@ -895,7 +897,8 @@ pub fn nginx_conf(t: &Topology, n: &Node, index: usize) -> String {
 
 /// Skriptet som skriver konfigurationen, spärrlistorna och datorernas
 /// certifikat. Argument: katalogen, konfigurationen (base64) och tre per
-/// identitet: förrådet, användaren och tillståndet.
+/// identitet: förrådet, användaren och tillståndet. Konfigurationen delas i
+/// flera argument (se `CHUNK`), med antalet först.
 pub fn setup_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: skriver åtkomstgatewayens filer.
@@ -904,8 +907,16 @@ d="$1"
 umask 022
 mkdir -p "$d/tmp" "$d/zt"
 chown nobody "$d/tmp"
-printf '%s' "$2" | base64 -d > "$d/service.conf"
+parts="$2"
 shift 2
+: > "$d/tmp/conf.b64"
+while [ "$parts" -gt 0 ]; do
+    printf '%s' "$1" >> "$d/tmp/conf.b64"
+    shift
+    parts=$((parts - 1))
+done
+base64 -d < "$d/tmp/conf.b64" > "$d/service.conf"
+rm -f "$d/tmp/conf.b64"
 : > "$d/zt/crl.new"
 if [ -f /run/natlabb/ca/root.crl ]; then
     cat /run/natlabb/ca/root.crl >> "$d/zt/crl.new"
@@ -945,7 +956,14 @@ pub fn setup_argv(t: &Topology, n: &Node, index: usize) -> Vec<String> {
         .map(String::from)
         .to_vec();
     v.push(p.dir);
-    v.push(crate::services::base64(&nginx_conf(t, n, index)));
+    let b64 = crate::services::base64(&nginx_conf(t, n, index));
+    let parts: Vec<String> = b64
+        .as_bytes()
+        .chunks(CHUNK)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect();
+    v.push(parts.len().to_string());
+    v.extend(parts);
     let c = config_of(s);
     for (u, pc) in identities(t, &c) {
         v.push(client_store(pc.netns().unwrap_or(&pc.name), &u.name));
@@ -991,14 +1009,23 @@ pub fn reload_argv(n: &Node, index: usize) -> Vec<String> {
 
 /// Får skriptet argumenten? (Används av `allow`.)
 pub fn setup_args_ok(args: &[String]) -> bool {
-    let [dir, conf, ids @ ..] = args else {
+    let [dir, count, rest @ ..] = args else {
         return false;
     };
+    let Some(count) = count
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=rest.len()).contains(n))
+    else {
+        return false;
+    };
+    let (conf, ids) = rest.split_at(count);
     crate::services::dir_ok(dir)
-        && !conf.is_empty()
-        && conf
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        && conf.iter().all(|c| {
+            !c.is_empty()
+                && c.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        })
         && ids.len().is_multiple_of(3)
         && ids.chunks(3).all(|c| {
             store_ok(&c[0])

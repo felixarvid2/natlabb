@@ -109,6 +109,12 @@ pub fn all() -> Vec<Template> {
             build: ipsec_certifikat,
         },
         Template {
+            id: "zerotrust",
+            title: "Zero trust med åtkomstgateway",
+            description: "En anställd, en gäst och en administratör i samma nät, men bara rätt person på rätt dator kommer in i Intranät och Lön.",
+            build: zerotrust,
+        },
+        Template {
             id: "overvakning",
             title: "Övervakning med SNMP",
             description: "En övervakning som larmar när en router eller dator slutar svara eller en länk går ner.",
@@ -2115,6 +2121,116 @@ fn vpn() -> Topology {
                med natlabb_edit set_device service_engine, service_vpn_address och \
                service_vpn_networks."
         .into();
+    t
+}
+
+/// Tre användare i samma kontorsnät, en åtkomstgateway och två program
+/// bakom den (se `crate::zerotrust`).
+fn zerotrust() -> Topology {
+    use crate::zerotrust::{ZtApp, ZtConfig, ZtUser};
+    let mut t = Topology {
+        name: "Zero trust: rätt person på rätt dator".into(),
+        notes: "Alla datorer sitter i samma nät, men det räcker inte. Gatewayen släpper in efter \
+                certifikat och grupp. Bygg nätet, öppna Zero trust och prova: anställd får Intranät \
+                men inte Lön, gästen får inget, administratören får båda. Spärra ett certifikat under \
+                Användare och tillämpa: datorn byggs inte om, men nekas direkt. I konsolen på en dator: \
+                curl --cert /run/natlabb/zt/anstalld-pc/anna.pem --key \
+                /run/natlabb/zt/anstalld-pc/anna.key https://intranat.foretag.test/"
+            .into(),
+        ..Topology::default()
+    };
+    let sw = node(&mut t, NodeKind::Switch, "kontor", [380.0, 220.0]);
+    let hosts = [
+        ("anstalld-pc", "10.60.0.11/24", [80.0, 80.0]),
+        ("gast-pc", "10.60.0.12/24", [80.0, 220.0]),
+        ("admin-pc", "10.60.0.13/24", [80.0, 360.0]),
+        ("gateway", "10.60.0.2/24", [640.0, 80.0]),
+        ("intranat", "10.60.0.3/24", [640.0, 200.0]),
+        ("lon", "10.60.0.4/24", [640.0, 320.0]),
+        ("dns", "10.60.0.5/24", [380.0, 420.0]),
+    ];
+    let ids: Vec<NodeId> = hosts
+        .iter()
+        .map(|(name, addr, pos)| {
+            let id = node(&mut t, NodeKind::Pc, name, *pos);
+            let l = t.add_link(id, sw);
+            set(&mut t, l, id, "eth0", Some(addr));
+            set(&mut t, l, sw, &format!("v-{name}"), None);
+            id
+        })
+        .collect();
+    let [staff, guest, admin, gw, intranet, pay, dns] = ids[..] else {
+        return t;
+    };
+    for id in [staff, guest, admin, gw] {
+        if let Some(n) = t.node_mut(id) {
+            n.ns.nameservers = vec!["10.60.0.5".into()];
+        }
+    }
+    let web = |text: &str| Service {
+        page: format!("<h1>{text}</h1>\n"),
+        ..Service::default()
+    };
+    if let Some(n) = t.node_mut(intranet) {
+        n.ns.services = vec![web("Intranätet")];
+    }
+    if let Some(n) = t.node_mut(pay) {
+        n.ns.services = vec![web("Lönesystemet")];
+    }
+    let rec = |name: &str| DnsRecord {
+        kind: DnsRecordKind::A,
+        name: name.into(),
+        value: "10.60.0.2".into(),
+        priority: 0,
+    };
+    if let Some(n) = t.node_mut(dns) {
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            zones: vec![Zone {
+                name: "foretag.test".into(),
+                records: vec![rec("intranat"), rec("lon")],
+                ..Zone::default()
+            }],
+            ..Service::default()
+        }];
+    }
+    let user = |name: &str, group: &str, device: NodeId| ZtUser {
+        name: name.into(),
+        groups: vec![group.into()],
+        devices: vec![device],
+        ..ZtUser::default()
+    };
+    let app = |name: &str, dns: &str, backend: NodeId, groups: &[&str]| ZtApp {
+        name: name.into(),
+        dns: dns.into(),
+        backend,
+        groups: groups.iter().map(|g| g.to_string()).collect(),
+        protect: true,
+        ..ZtApp::default()
+    };
+    let mut pay_app = app("Lön", "lon.foretag.test", pay, &["Admin"]);
+    pay_app.managed_only = true;
+    if let Some(n) = t.node_mut(gw) {
+        n.ns.services = vec![Service {
+            kind: ServiceKind::AccessGateway,
+            engine: ServiceEngine::Nginx,
+            zt: Some(Box::new(ZtConfig {
+                users: vec![
+                    user("anna", "Personal", staff),
+                    user("gustav", "Gäst", guest),
+                    user("alma", "Admin", admin),
+                ],
+                apps: vec![
+                    app("Intranät", "intranat.foretag.test", intranet, &["Personal", "Admin"]),
+                    pay_app,
+                ],
+                managed: vec![staff, admin],
+                short_lived: false,
+            })),
+            ..Service::default()
+        }];
+    }
     t
 }
 
