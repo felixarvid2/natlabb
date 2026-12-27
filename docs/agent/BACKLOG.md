@@ -1367,3 +1367,37 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Begränsningar: en server per kluster, ingen egen YAML, Ingress eller lagring, bara samma dator i delade labb,
   inget eget nodfel i feltestet (dra ur kabeln). Riktigt test (tests/real_kubernetes.rs) gick igenom med Podman
   på kärna 6.8 och 7.0; Docker och flytten av poddar vid nodfel är inte provade.
+
+## Trafikinsyn, telefoni, klassrum, SD-WAN och andra system (från användaren, december 2026)
+
+"Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
+Ny text översätts till engelska i samma ändring (`lang/en/`).
+
+- [ ] (claimed: claude) NetFlow och sFlow med grafer över tid.
+  Routrar skickar NetFlow v9/IPFIX och switchar sFlow till en insamlare i labbet. Fönstret visar vem som pratar med vem, topplistor
+  per enhet, port och DSCP, och tidslinjer. `show flow`-kommandon, mall och riktigt test.
+- [ ] (claimed: claude) IP-telefoni.
+  En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
+  och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.
+- [ ] (claimed: claude) Klassrumsläge.
+  Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
+  inlämningar och får en översikt med poäng, vanliga fel och en rapport.
+- [ ] (claimed: claude) SD-WAN.
+  Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
+- [ ] (claimed: claude) RPKI.
+  Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
+- [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
+- [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
+- [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
+- [ ] (claimed: claude) Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
+- [ ] (claimed: claude) Zero trust.
+  En åtkomstgateway som släpper in användare efter certifikat och grupp per tjänst, i stället för efter plats i nätet.
+- [ ] (claimed: claude) SIEM: samlad logganalys.
+  Loggar från brandväggar, IDS, servrar och switchar tolkas till händelser i samma vy, med regler och larm.
+- [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
+- [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
+- [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
+- [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
+- [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
+- [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
+- [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
