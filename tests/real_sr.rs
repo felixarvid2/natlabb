@@ -89,7 +89,9 @@ fn diag() -> String {
         ] {
             let body = std::fs::read_to_string(format!("{}/{f}", frr::node_dir(r))).unwrap_or_default();
             let lines: Vec<&str> = body.lines().collect();
-            let from = lines.len().saturating_sub(10);
+            // En krasch i zebra skriver hela sin stack i loggen.
+            let keep = if f == "zebra.log" { 60 } else { 10 };
+            let from = lines.len().saturating_sub(keep);
             out.push_str(&format!("-- {f} --\n{}\n", lines[from..].join("\n")));
         }
     }
@@ -298,6 +300,16 @@ fn segment_routing_med_ospf() {
     links("up");
     wait_for("bla tillbaka efter avbrottet", || {
         route("srpe1", &["vrf", "bla"]).contains("encap mpls  16005/") && ping("srbla1", "10.1.2.10")
+    });
+    // Kraschar zebra startar vakten om enhetens demoner.
+    let pid_file = format!("{}/zebra.pid", frr::node_dir("srpe2"));
+    let old = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(run(&["kill", "-SEGV", old.trim()]).ok);
+    wait_for("zebra igång igen i pe2", || {
+        std::fs::read_to_string(&pid_file).is_ok_and(|p| p != old && !p.trim().is_empty())
+    });
+    wait_for("bla tillbaka efter kraschen", || {
+        route("srpe2", &["vrf", "bla"]).contains("encap mpls") && ping("srbla1", "10.1.2.10")
     });
     let live = natlabb::inspect::collect(&broken, &check);
     let pe = &live.mpls["srpe1"];
