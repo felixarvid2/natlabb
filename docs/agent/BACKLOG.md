@@ -1382,9 +1382,14 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   kontroller och mallen `flode`. Begränsningar: bara inkommande trafik; switch och insamlare på samma dator; exporten är inte
   inloggad; en insamlare per enhet och den första läses; VM, containrar och Kubernetes exporterar inte. `tests/real_flode.rs`
   är kört och godkänt i VM med kärna 6.8 och 7.0.
-- [ ] (claimed: claude) IP-telefoni.
+- [x] IP-telefoni.
   En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
   och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.
+  Klart: enhetstyperna Telefonväxel (Asterisk) och IP-telefon (baresip), röst-VLAN på Linux-brygga och Open vSwitch med dator bakom
+  telefonen, DSCP EF/CS3, fönstret Telefoni, `natlabb ring`, MCP `natlabb_call_start`/`natlabb_get_calls`, förlust, jitter, tur och
+  retur, MOS och inspelning, mallen `telefoni`. Begränsningar: bara IPv4 och en dator, ingen LLDP-MED, ingen DHCP på röst-VLAN, samtal
+  högst 60 s, ingen röstbrevlåda, NAT mellan telefon och växel är inte provat, vägspårningen visar datorn bakom en telefon som
+  ansluten till switchen. Det riktiga testet `tests/real_telefoni.rs` har körts i VM med kärna 6.8 och 7.0.
 - [x] Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
@@ -1401,7 +1406,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
-- [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
+- [x] Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
+  Klart: upp till fyra SSID per accesspunkt (skydd, lösenord, VLAN, dolt, klientisolering), roaminggrupper (alla radiokort i gruppen skapas i samma namnrymd), "Flytta till" med mätt avbrott och förlorade ping, byte av sig själv när accesspunkten stängs, feltest "accesspunkt", 802.11r, `show wlan summary`, mallen `tradlost-kontor`, riktigt test i `tests/real_wifi_roaming.rs`, som gick igenom på 6.8 och 7.0 (liksom `tests/real_wifi.rs`).
+  Gränser: datorn kopplas till en accesspunkt i ritningen (når gruppens övriga av sig själv); signalen styrs inte av läget på ritytan (byten görs med wpa_cli roam); att dra datorn på ritytan flyttar den inte; 802.11r nekas ibland en gång i den emulerade VM:en (ANonce-fel vid omsänd autentisering) och görs om; en dator har bara en trådlös länk, så man kan inte koppla den till flera accesspunkter eller till själva gruppen.
 - [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
 - [x] Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
   Klart: `src/import/` (tidigare `cisco_import`) med en gemensam enhetsbeskrivning; `natlabb import FIL... --fran`,

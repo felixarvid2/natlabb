@@ -102,6 +102,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::SnapshotDiff { .. }
         | Request::TrafficStatus
         | Request::Flows { .. }
+        | Request::Calls
         | Request::TrafficStop => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,
@@ -129,6 +130,10 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             confirm(tr("Starta trafikgeneratorn i det byggda nätet?").into())
         }
         Request::TrafficStart { .. } => return Gate::Pass,
+        Request::CallStart { from, to, .. } if !no_ask => {
+            confirm(trf(format!("Ringa från {from} till {to}?")))
+        }
+        Request::CallStart { .. } => return Gate::Pass,
         // Testet fyller labbets kablar med trafik.
         Request::Speedtest { from, to, .. } if !no_ask => {
             confirm(trf(format!("Mäta hastigheten från {from} till {to}?")))

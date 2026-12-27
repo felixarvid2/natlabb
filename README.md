@@ -151,6 +151,27 @@ Begränsningar:
 
 `tests/real_flode.rs` provar det på riktigt.
 
+## IP-telefoni
+
+Lägg in en **Telefonväxel** (Asterisk) och **IP-telefoner** (SIP-klienten baresip) från paletten, eller öppna mallen **IP-telefoni: två kontor** (`telefoni`). Telefonerna registrerar sig hos växeln när nätet byggs. Inga ljudkort används: telefonen talar med ett ljud som Nätlabb gör själv, och det som kommer fram spelas in.
+
+* Varje telefon har nummer, namn, SIP-lösenord (tomt = `natlabb`) och växel. Nya telefoner får numren 101, 102 och så vidare.
+* På växeln kan du ange en **ringgrupp**. `*43` är ekotest och `*44` taltest. Det finns ingen röstbrevlåda.
+* **Röst-VLAN** sätts på switchporten (i panelen eller `switchport voice vlan 20`). Telefonen taggar sin trafik själv och en dator bakom telefonen går otaggad i portens VLAN. Fungerar med Linux-bryggor och Open vSwitch. Växelns port är en vanlig accessport i röst-VLAN:et, och routern behöver ett underinterface för det.
+* Ljudet märks DSCP EF (46) och signaleringen CS3, så att QoS kan ge samtalen företräde.
+
+Ring med **Telefoni** (Ctrl+K eller knappen **Ring...** på en telefon) eller från kommandoraden:
+
+```
+sudo natlabb ring labb.json --fran tel1 --till tel3 --tid 10 [--json]
+```
+
+Du får förlust, jitter, tur och retur och en uppskattad MOS (förenklad E-modell) åt båda hållen, växelns samtalslista och inspelningen, som går att lyssna på (`paplay`, `aplay` eller `xdg-open`, som din vanliga användare) eller spara. Mätvärdena kommer ur RTCP och kräver ett samtal på minst 6 sekunder. Telefonerna svarar automatiskt. AI-klienter har `natlabb_call_start` och `natlabb_get_calls`.
+
+Begränsningar: bara IPv4 och en dator (inte delade labb), ingen LLDP-MED (telefonen får röst-VLAN:et ur ritningen), ingen DHCP på röst-VLAN, samtal högst 60 sekunder, och vägspårningen visar datorn bakom en telefon som direkt ansluten till switchen. Ansible- och containerlab-exporten sätter inte upp telefonin.
+
+Kräver paketen `asterisk`, `asterisk-core-sounds-en-gsm` och `baresip`.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1275,11 +1296,19 @@ Dra in en **Accesspunkt** från paletten, koppla en kabel till en switch och en 
 
 - Skydd: WPA2-PSK, WPA3-SAE (med PMF) eller öppet. Lösenordet är 8 till 63 tecken, tomt = `natlabb123`. Varje dator kan få ett eget lösenord på länken, till exempel för att visa vad som händer med fel lösenord.
 - Kanal 1-11 (2,4 GHz) eller 36, 40, 44, 48 (5 GHz), och eventuellt ett VLAN på kablarna för nätet.
-- Panelen visar anslutna datorer hos accesspunkten och datorns anslutning och signal. Med `natlabb mcp` sätts det med `set_device ap` och `set_interface wifi`.
+- Panelen visar anslutna datorer hos accesspunkten och datorns anslutning och signal. Med `natlabb mcp` sätts det med `set_device ap` och `set_interface wifi` och `wifi_ssid`.
 
-**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb tar bort korten innan datorernas namnrymder rivs (tar du själv bort en trådlös dators namnrymd flyttar kärnan det simulerade kortet till datorn tills accesspunkten rivs). Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt hör bara varandra, så olika accesspunkter och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
+**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb tar bort korten innan datorernas namnrymder rivs (tar du själv bort en trådlös dators namnrymd flyttar kärnan det simulerade kortet till datorn tills accesspunkten rivs). Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt (eller en roaminggrupp) hör bara varandra, så olika grupper och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
 
-Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ett SSID per accesspunkt, ingen roaming mellan accesspunkter, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktigt test i `tests/real_wifi.rs`.
+**Flera nätnamn.** En accesspunkt kan sända upp till fyra SSID (**Lägg till SSID**), vart och ett med eget skydd, lösenord, VLAN, dolt nätnamn och klientisolering. Har något nät ett VLAN ska switchporten mot accesspunkten vara en trunk som bär det taggat; ett nät utan VLAN går otaggat. Datorns nät väljs på den trådlösa länken (**Nät (SSID)**). Klientisoleringen stoppar trafik mellan datorer genom samma accesspunkt, inte mellan accesspunkter.
+
+**Roaming.** Accesspunkter med samma **Roaminggrupp** och SSID är ett nät. Datorn kopplas till en av dem och börjar där. I det byggda nätet flyttas den med **Flytta till <accesspunkt>** i datorns panel, och byter av sig själv om accesspunkten försvinner (prova med feltestet, `--fel "accesspunkt ap1"`). Panelen visar accesspunkt, kanal och signal samt hur lång tid varje byte tog, till exempel "laptop bytte från ap1 till ap2 på 250 ms", och hur många ping som försvann. Switcharna lär sig den nya porten, och DHCP-adressen behålls. Spårningen och paketflödet går via den accesspunkt datorn är ansluten till. **Snabb övergång (802.11r)** slås på i hela gruppen; i det simulerade radiot är vinsten liten, och på en långsam dator kan ett byte nekas en gång och göras om.
+
+Alla radiokort i en grupp skapas i den första accesspunktens namnrymd, så datorn hör gruppens accesspunkter men inte andra gruppers eller labbs. Signalstyrkan är densamma överallt: läget på ritytan styr inte vilken accesspunkt datorn väljer.
+
+`show wlan summary` och `show wireless client summary` i kommandoraden visar näten och var datorerna är. Mallen **Trådlöst kontor: roaming och gästnät** (`natlabb template tradlost-kontor`) har två accesspunkter med ett kontorsnät i VLAN 10 och ett gästnät i VLAN 20 som bara når internet.
+
+Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktiga test i `tests/real_wifi.rs` och `tests/real_wifi_roaming.rs`.
 
 ## PPPoE (uppringning mot en leverantör)
 
@@ -1816,7 +1845,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 39 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 41 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop` och telefonins `natlabb_call_start` och `natlabb_get_calls`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1880,6 +1909,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
 | `show vlan [brief]` | >, # | switch | VLAN och deras portar |
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
+| `show wlan summary` | >, # | båda | Labbets trådlösa nät |
+| `show wireless client summary` | >, # | båda | Trådlösa datorer och deras accesspunkt |
 | `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
 | `show ip flow export` | >, # | båda | Flödesexporten och dess räknare |
@@ -2035,6 +2066,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no switchport mode` | config-if | switch | Portens vanliga VLAN-läge |
 | `switchport access vlan <num>` | config-if | switch | Portens VLAN |
 | `no switchport access vlan` | config-if | switch | Tillbaka till VLAN 1 |
+| `switchport voice vlan <num>` | config-if | switch | Röst-VLAN för en IP-telefon |
+| `no switchport voice vlan` | config-if | switch | Inget röst-VLAN |
 | `switchport trunk allowed vlan <vlans>` | config-if | switch | VLAN som får gå i trunken |
 | `switchport trunk allowed vlan {add\|remove} <vlans>` | config-if | switch | Lägg till eller ta bort VLAN i trunken |
 | `switchport trunk native vlan <num>` | config-if | switch | Otaggat VLAN i trunken |

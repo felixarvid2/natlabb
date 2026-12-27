@@ -60,6 +60,8 @@ mod trace_feat;
 mod trafik_feat;
 #[path = "../updater.rs"]
 mod updater;
+#[path = "../voip_feat.rs"]
+mod voip_feat;
 
 mod actions;
 mod assistant;
@@ -270,6 +272,7 @@ impl eframe::App for App {
         self.speedtest_windows(&ctx);
         self.traffic_windows(&ctx);
         self.flow_windows(&ctx);
+        self.voip_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

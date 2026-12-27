@@ -655,6 +655,11 @@ fn set_device(
         service_groups: None,
         service_shares: None,
         service_radius_secret: None,
+        service_ring_group: None,
+        phone_number: None,
+        phone_name: None,
+        phone_password: None,
+        phone_pbx: None,
         dot1x_address: None,
         dot1x_server: None,
         dot1x_secret: None,
@@ -767,8 +772,10 @@ fn edit_iface(
         dot1x_password: None,
         wifi: None,
         wifi_password: None,
+        wifi_ssid: None,
         stp_cost: None,
         stp_priority: None,
+        voice_vlan: None,
         qos: None,
     }
 }
@@ -859,8 +866,10 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         dot1x_password: None,
         wifi: None,
         wifi_password: None,
+        wifi_ssid: None,
         stp_cost: None,
         stp_priority: None,
+        voice_vlan: None,
         qos: None,
     }
 }
@@ -4337,6 +4346,9 @@ pub fn resolve_target_live(
 
 /// Följer vägen från `from` till `to` (nodnamn eller adress).
 pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
+    // Telefonernas röst-VLAN, och datorn bakom en telefon, som de byggs.
+    let view = crate::voip::analysis(t);
+    let t: &Topology = &view;
     // `adress:port` till en NodePort: vägen till noden, och sedan tjänsten.
     if let Some(k) = crate::k8s::flow::nodeport(t, to)
         && let Some((ip, _)) = to.trim().rsplit_once(':')
@@ -4399,6 +4411,9 @@ fn trace_with(
     // Varje bond är en enda kabel.
     let logical = crate::bond::logical(t);
     let t: &Topology = &logical;
+    // Trådlösa datorer spåras via den accesspunkt de är anslutna till.
+    let moved = live.map(|l| crate::wifi_roam::associated(t, &l.wifi));
+    let t: &Topology = moved.as_deref().unwrap_or(t);
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }
@@ -4571,11 +4586,22 @@ fn max_macs_text(n: u16) -> String {
 /// sitt nät, gränssnitt nere, olika nätmasker i ett segment, routrar utan
 /// vidarebefordran, VLAN som inte möts, modell och verklighet som skiljer sig.
 pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+    // SIP (5060/udp) och RTP mellan telefonerna och växeln.
+    for (node, message) in crate::voip::blocked(t) {
+        out.push(
+            finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
+                vec![],
+                "Tillåt UDP 5060 och ljudportarna 10000-10099 och 16384-16483.",
+                vec![],
+            ),
+        );
+    }
+    let view = crate::voip::analysis(t);
     // Varje bond är en enda kabel.
-    let logical = crate::bond::logical(t);
+    let logical = crate::bond::logical(&view);
     let t: &Topology = &logical;
     let ctx = Ctx::new(t, live);
-    let mut out: Vec<Finding> = Vec::new();
     if !crate::stp::unprotected_loops(t).is_empty() {
         out.push(loop_finding(t));
     }

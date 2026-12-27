@@ -501,7 +501,9 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
         ["sh", "-c", script, _, dir, ..]
-            if *script == crate::wifi::ap_script() || *script == crate::wifi::sta_script() =>
+            if *script == crate::wifi::ap_script()
+                || *script == crate::wifi::sta_script()
+                || *script == crate::wifi_roam::start_script() =>
         {
             i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
             i.effect = Effect::Create;
@@ -1033,6 +1035,14 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["ovs-vsctl", rest @ ..] => ovs(&mut i, st, c, rest, mark),
         ["ovs-ofctl", rest @ ..] => ovs_ofctl(&mut i, rest),
+        _ if crate::services::pid_in_argv(&a).is_some() => {
+            // En tjänst som startas med ett eget skript: ett bygge som ångras
+            // ska inte lämna processen kvar (den håller namnrymden vid liv).
+            let pid = crate::services::pid_in_argv(&a).unwrap_or_default();
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
         _ => {
             let reads = a.first() == Some(&"ip")
                 && a.iter().any(|x| matches!(*x, "show" | "list" | "ls"))
@@ -1241,5 +1251,31 @@ fn ovs_ofctl(i: &mut Info, r: &[&str]) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ett skript som lämnar en process i bakgrunden ska ha ett ångra-kommando,
+    /// annars håller processen namnrymden vid liv när bygget misslyckas.
+    #[test]
+    fn startade_processer_gar_att_angra() {
+        let mut bad = std::collections::BTreeSet::new();
+        for tpl in crate::templates::all() {
+            let plan = crate::plan::build_plan(&(tpl.build)(), &crate::plan::PlanOptions::default());
+            for c in plan.steps.iter().flat_map(|s| &s.cmds) {
+                let (_, inner) = split_ns(&c.argv);
+                if let [sh, _, script, name, ..] = inner
+                    && sh == "sh"
+                    && script.contains("$!")
+                    && c.undo.is_none()
+                {
+                    bad.insert(format!("{}: {name}", tpl.id));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 }

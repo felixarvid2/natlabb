@@ -115,12 +115,14 @@ pub mod update;
 pub mod uppdrag;
 pub mod validate;
 pub mod vm;
+pub mod voip;
 pub mod vpn;
 pub mod vrf;
 pub mod vrrp;
 pub mod wan;
 pub mod webcert;
 pub mod wifi;
+pub mod wifi_roam;
 
 #[cfg(feature = "gui")]
 pub mod gui;

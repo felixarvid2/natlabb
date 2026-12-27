@@ -44,7 +44,9 @@ pub const STOP_NAME: &str = "natlabb-stop";
 /// Skriptet som stoppar tjänsten och väntar tills processen har gått.
 /// Nginx och Apache tar bort sin pid-fil när de stänger ner. Startas en ny
 /// process direkt kan den gamla därför ta bort den nya pid-filen, och då går
-/// den nya processen inte att stoppa. Väntan gör en omstart säker.
+/// den nya processen inte att stoppa. Väntan gör en omstart säker. En process
+/// som inte har gått efter fem sekunder avslutas hårt: annars lever den kvar,
+/// håller nodens namnrymd vid liv och nästa bygge stannar.
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar tjänsten och väntar tills processen har gått.
@@ -54,7 +56,10 @@ pkill -F "$f" || true
 i=0
 while pkill -0 -F "$f" 2>/dev/null; do
     i=$((i + 1))
-    if [ "$i" -ge 100 ]; then
+    if [ "$i" -eq 100 ]; then
+        pkill -KILL -F "$f" || true
+    fi
+    if [ "$i" -ge 140 ]; then
         break
     fi
     sleep 0.05
@@ -402,6 +407,7 @@ pub fn config(n: &Node, index: usize) -> String {
         || crate::ldap::is_ldap(s)
         || crate::fileserver::is_files(s)
         || crate::radius::is_radius(s)
+        || s.kind == ServiceKind::Pbx
     {
         return String::new();
     }
@@ -485,7 +491,11 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
         return crate::monitor::setup_argv(n, index);
     }
     // Filservern och e-posten behöver labbets namn; planen anropar dem själv.
-    if crate::mail::is_mail(s) || crate::radius::is_radius(s) || crate::fileserver::is_files(s) {
+    if crate::mail::is_mail(s)
+        || crate::radius::is_radius(s)
+        || crate::fileserver::is_files(s)
+        || s.kind == ServiceKind::Pbx
+    {
         return Vec::new();
     }
     if crate::ldap::is_ldap(s) {
@@ -536,6 +546,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::radius::installed()
     } else if e == ServiceEngine::Flowcollector {
         true
+    } else if e == ServiceEngine::Asterisk {
+        crate::voip::pbx::installed()
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -586,6 +598,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::radius::is_radius(s) {
         return crate::radius::start_argv(n, index);
+    }
+    if s.kind == ServiceKind::Pbx {
+        return crate::voip::pbx::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -702,6 +717,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::radius::is_radius(s) {
         return crate::radius::log_paths(&p.dir);
     }
+    if s.kind == ServiceKind::Pbx {
+        return crate::voip::pbx::log_paths(&p.dir);
+    }
     // WireGuard skriver ingen loggfil; `wg-quick` skriver i byggloggen.
     if crate::vpn::is_wireguard(s) {
         return Vec::new();
@@ -802,6 +820,22 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
         && *script == crate::radius::start_script()
         && *name == crate::radius::START_NAME
         && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Telefonväxelns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::voip::pbx::start_script()
+        && *name == crate::voip::pbx::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // IP-telefonens startskript också.
+    if let ["sh", "-c", script, name, dir] = argv
+        && *script == crate::voip::phone::start_script()
+        && *name == crate::voip::phone::START_NAME
+        && crate::voip::phone::dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
     }
@@ -943,6 +977,21 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         let e = ServiceEngine::Freeradius;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
+    // Telefonväxeln och IP-telefonerna startar med fasta skript.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::voip::pbx::start_script()
+        && *name == crate::voip::pbx::START_NAME
+    {
+        let kind = ServiceKind::Pbx;
+        let e = ServiceEngine::Asterisk;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::voip::phone::start_script()
+        && *name == crate::voip::phone::START_NAME
+    {
+        return Some(format!("startar IP-telefonen (baresip) på {ns}"));
+    }
     // Filservern startar med ett fast skript per motor.
     if let ["sh", "-c", script, name, ..] = &a[4..]
         && let Some(e) = crate::fileserver::start_engine(script, name)
@@ -1078,6 +1127,30 @@ mod tests {
         n.name = "pc1".into();
         n.ns.services = vec![Service::default()];
         n
+    }
+
+    /// En process som struntar i stoppsignalen får inte leva kvar.
+    #[test]
+    fn stoppskriptet_avslutar_en_envis_process() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; echo klar; while :; do sleep 0.2; done"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Signalen skickas först när processen ignorerar den.
+        let mut ready = [0u8; 4];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        let pid = std::env::temp_dir().join(format!("natlabb-envis-{}.pid", std::process::id()));
+        std::fs::write(&pid, format!("{}\n", child.id())).unwrap();
+        let mut stop = std::process::Command::new("sh")
+            .args(["-c", stop_script(), STOP_NAME, pid.to_str().unwrap()])
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(stop.wait().unwrap().success());
+        let _ = std::fs::remove_file(&pid);
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 
     #[test]

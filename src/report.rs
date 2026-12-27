@@ -62,6 +62,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     firewalls(&mut o, t);
     access_lists(&mut o, t);
     services(&mut o, t);
+    telephony(&mut o, t);
     kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -727,18 +728,33 @@ fn wifi(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in &t.nodes {
         let Some(c) = &n.ns.ap else { continue };
-        let clients: Vec<String> = crate::wifi::stations(t, n.id)
-            .iter()
-            .filter_map(|s| name(&s.node.name))
-            .collect();
-        rows.push(vec![
-            n.name.clone(),
-            name(&c.ssid).unwrap_or_default(),
-            tr(c.security.label()).into(),
-            c.channel.to_string(),
-            c.vlan.map(|v| v.to_string()).unwrap_or_default(),
-            clients.join(", "),
-        ]);
+        let stations = crate::wifi::stations(t, n.id);
+        for net in c.nets() {
+            let clients: Vec<String> = stations
+                .iter()
+                .filter(|s| c.net(&s.login.ssid).is_some_and(|x| x.index == net.index))
+                .filter_map(|s| name(&s.node.name))
+                .collect();
+            let mut security = tr(net.security.label()).to_string();
+            for (on, what) in [
+                (net.hidden, tr("dolt")),
+                (net.isolate, tr("klientisolering")),
+                (c.fast && !c.group().is_empty(), "802.11r"),
+            ] {
+                if on {
+                    security.push_str(&format!(", {what}"));
+                }
+            }
+            rows.push(vec![
+                n.name.clone(),
+                name(net.ssid).unwrap_or_default(),
+                security,
+                c.channel.to_string(),
+                net.vlan.map(|v| v.to_string()).unwrap_or_default(),
+                name(c.group()).unwrap_or_default(),
+                clients.join(", "),
+            ]);
+        }
     }
     rows
 }
@@ -1343,6 +1359,7 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Skydd"),
             tr("Kanal"),
             tr("VLAN"),
+            tr("Roaminggrupp"),
             tr("Datorer"),
         ],
         &wifi(t),
@@ -1830,6 +1847,7 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("tillåtna nät"), crate::postgres::networks(s).join(", "));
         }
         ServiceKind::Radius => push(tr("användare"), accounts(s)),
+        ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -1870,6 +1888,40 @@ fn services(o: &mut String, t: &Topology) {
 }
 
 /// Klustren: noderna och apparna. Token tas inte med.
+/// IP-telefonerna: nummer, namn och växel (lösenordet visas aldrig).
+fn telephony(o: &mut String, t: &Topology) {
+    let rows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let p = n.ns.phone.as_ref()?;
+            Some(vec![
+                n.name.clone(),
+                name(&p.number).unwrap_or_default(),
+                name(&p.name).unwrap_or_default(),
+                name(&p.pbx).unwrap_or_default(),
+                crate::voip::voice_port(t, n.id).map_or(String::new(), |v| v.2.to_string()),
+            ])
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Nummer"),
+            tr("Namn"),
+            tr("Växel"),
+            tr("Röst-VLAN"),
+        ],
+        &rows,
+    );
+    section(o, tr("IP-telefoner"), b);
+}
+
 fn kubernetes(o: &mut String, t: &Topology) {
     let mut b = String::new();
     for name in crate::k8s::cluster_names(t) {
@@ -2174,6 +2226,11 @@ mod tests {
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
+        let phone = t.add_appliance(Appliance::Iptelefon, [300.0, 200.0]);
+        plant(
+            &mut t.node_mut(phone).unwrap().ns.phone.as_mut().unwrap().password,
+            secret(),
+        );
         let gw2 = t.add_appliance(Appliance::Vpn, [300.0, 100.0]);
         let ids = t.add_appliance(Appliance::Ids, [400.0, 0.0]);
         let mail = t.add_appliance(Appliance::Epostserver, [400.0, 100.0]);
@@ -2217,6 +2274,9 @@ mod tests {
             plant(&mut a.password, secret());
             let mut ap = crate::wifi::ApConfig::default();
             plant(&mut ap.password, secret());
+            let mut extra = crate::wifi::Ssid::default();
+            plant(&mut extra.password, secret());
+            ap.extra.push(extra);
             let mut tunnel = crate::gre::Gre {
                 name: "tunnel0".into(),
                 ..Default::default()

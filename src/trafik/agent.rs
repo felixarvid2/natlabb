@@ -1055,7 +1055,7 @@ pub(crate) fn drop_privileges() -> anyhow::Result<()> {
 }
 
 /// Läser inställningsraden och avslutar processen när stdin sedan stängs.
-fn config_line() -> anyhow::Result<String> {
+pub(crate) fn config_line() -> anyhow::Result<String> {
     let mut line = String::new();
     io::stdin()
         .lock()

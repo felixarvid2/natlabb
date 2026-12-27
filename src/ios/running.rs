@@ -95,6 +95,9 @@ fn port_lines(n: &Node, i: &Iface) -> Vec<String> {
                 }
             }
         }
+        if let Some(v) = i.voice_vlan {
+            out.push(format!(" switchport voice vlan {v}"));
+        }
         if let Some(p) = &i.port_security {
             out.push(" switchport port-security".into());
             out.push(format!(" switchport port-security maximum {}", p.max_macs));

@@ -465,6 +465,30 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
             };
         }
+        // IP-telefonen: agenten i telefonens namnrymd tar inga argument, och
+        // talet skrivs bara i en telefonkatalog.
+        if let [_, c, rest @ ..] = argv
+            && c == crate::voip::agent::COMMAND
+        {
+            need_ns(ctx, "telefonen")?;
+            return if rest.is_empty() {
+                Ok(())
+            } else {
+                Err("telefon-agent tar inga argument".into())
+            };
+        }
+        if let [_, c, rest @ ..] = argv
+            && c == crate::voip::phone::SOUND_COMMAND
+        {
+            return match rest {
+                [dir, number]
+                    if !ctx.in_ns && crate::voip::phone::dir_ok(dir) && crate::voip::number_ok(number) =>
+                {
+                    Ok(())
+                }
+                _ => Err("telefon-ljud tar en telefonkatalog och ett nummer".into()),
+            };
+        }
         // Trafikgeneratorn i en nods namnrymd: inga argument, inställningarna
         // tolkas strikt ur stdin av programmet, som lämnar root.
         if let [_, c, rest @ ..] = argv
@@ -2868,6 +2892,11 @@ enum Script {
     LdapStart,
     RadiusSetup,
     RadiusStart,
+    PbxSetup,
+    PbxStart,
+    PhoneSetup,
+    PhoneStart,
+    PhoneBridge,
     Dot1xSwitchSetup,
     Dot1xDir(&'static str),
     Dot1xClientSetup,
@@ -2898,6 +2927,8 @@ enum Script {
     WifiSta,
     WifiStop,
     WifiShow,
+    WifiStaRoam,
+    WifiRoam,
     Pcap,
     Fdb,
     AzInstall,
@@ -3187,6 +3218,11 @@ fn scripts() -> &'static [(String, Script)] {
         );
         for (script, kind) in [
             (crate::radius::setup_script(), Script::RadiusSetup),
+            (crate::voip::pbx::setup_script(), Script::PbxSetup),
+            (crate::voip::pbx::start_script(), Script::PbxStart),
+            (crate::voip::phone::setup_script(), Script::PhoneSetup),
+            (crate::voip::phone::start_script(), Script::PhoneStart),
+            (crate::voip::phone::bridge_script(), Script::PhoneBridge),
             (crate::radius::start_script(), Script::RadiusStart),
             (crate::dot1x::switch_setup_script(), Script::Dot1xSwitchSetup),
             (
@@ -3261,6 +3297,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::wifi::sta_script(), Script::WifiSta),
             (crate::wifi::stop_script(), Script::WifiStop),
             (crate::wifi::show_script(), Script::WifiShow),
+            (crate::wifi_roam::start_script(), Script::WifiStaRoam),
+            (crate::wifi_roam::roam_script(), Script::WifiRoam),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
             (crate::frr::neighbors6_script(), Script::FrrShow),
@@ -4010,6 +4048,46 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
         },
+        Script::PbxSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("växelns skript tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::voip::pbx::SETUP_NAME || !crate::services::dir_ok(dir) || pairs.len() % 2 != 0 {
+                return Err("växelns skript tar en tjänstekatalog och par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::voip::pbx::file_ok(&pair[0]) {
+                    return Err(format!("växelns skript får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::PbxStart => match rest {
+            [n, dir] if n == crate::voip::pbx::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("växelns startskript tar en tjänstekatalog".into()),
+        },
+        Script::PhoneSetup => match rest {
+            [n, dir, config, accounts]
+                if n == crate::voip::phone::SETUP_NAME && crate::voip::phone::dir_ok(dir) =>
+            {
+                base64_ok(config)?;
+                // Utan växel är filen tom, och då skrivs ingen telefon.
+                base64_ok(accounts)
+            }
+            _ => Err("telefonens skript tar en telefonkatalog och två filer".into()),
+        },
+        Script::PhoneStart => match rest {
+            [n, dir] if n == crate::voip::phone::START_NAME && crate::voip::phone::dir_ok(dir) => Ok(()),
+            _ => Err("telefonens startskript tar en telefonkatalog".into()),
+        },
+        Script::PhoneBridge => match rest {
+            [n, ports @ ..] if n == crate::voip::phone::BRIDGE_NAME && ports.len() >= 2 => {
+                need_ns(ctx, "telefonens brygga")?;
+                ports.iter().try_for_each(|p| need_name("Porten", p))
+            }
+            _ => Err("telefonens bryggskript tar minst två portar".into()),
+        },
         Script::RadiusSetup => {
             let [n, dir, pairs @ ..] = rest else {
                 return Err("RADIUS-skriptet tar katalog och par av filnamn och innehåll".into());
@@ -4615,6 +4693,28 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                     need_name("Gränssnittet", iface)
                 }
                 _ => Err("skriptet tar nodens katalog, gränssnittet och ap eller sta".into()),
+            }
+        }
+        Script::WifiStaRoam => {
+            need_ns(ctx, "den trådlösa datorns startskript")?;
+            match rest {
+                [n, dir, iface] if n == crate::wifi_roam::START_NAME && crate::wifi::dir_ok(dir) => {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("startskriptet tar nodens katalog och gränssnittet".into()),
+            }
+        }
+        Script::WifiRoam => {
+            need_ns(ctx, "skriptet som byter accesspunkt")?;
+            match rest {
+                [n, dir, iface, bssid]
+                    if n == crate::wifi_roam::ROAM_NAME
+                        && crate::wifi::dir_ok(dir)
+                        && crate::wifi_roam::bssid_ok(bssid) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("bytet tar nodens katalog, gränssnittet och ett BSSID".into()),
             }
         }
         Script::PsGuard => {

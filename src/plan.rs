@@ -48,12 +48,14 @@ use crate::snoop;
 use crate::span;
 use crate::stp;
 use crate::syslog;
+use crate::voip;
 use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
 use crate::wan;
 use crate::webcert;
 use crate::wifi;
+use crate::wifi_roam;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -401,6 +403,9 @@ fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
 
 /// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
+    if n.ns.phone.is_some() && n.netns().is_some() {
+        return true;
+    }
     n.creates_netns()
         && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty() || !n.ns.syslog_server.is_empty())
 }
@@ -501,6 +506,20 @@ fn vlan_arg(v: &VlanMode) -> Option<String> {
         }
         VlanMode::Trunk(_) => None,
     }
+}
+
+/// En port med röst-VLAN i Open vSwitch (ur `voip::effective`): portens VLAN
+/// otaggat och röst-VLAN:et taggat.
+fn voice_args(cfg: &Iface) -> Option<[String; 3]> {
+    let voice = cfg.voice_vlan?;
+    let data = cfg.native_vlan?;
+    matches!(cfg.vlan, VlanMode::Trunk(_)).then(|| {
+        [
+            format!("tag={data}"),
+            format!("trunks={voice}"),
+            "vlan_mode=native-untagged".to_string(),
+        ]
+    })
 }
 
 /// Kommandona som ger porten `port` dess VLAN i en Linuxbrygga med
@@ -691,6 +710,8 @@ pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
     if t.here.is_none() && crate::machines::used(t) {
         return crate::machines::build_plan(t, opts);
     }
+    // Röst-VLAN och telefonernas VLAN-gränssnitt, se `voip::effective`.
+    let t = &*voip::effective(t);
     let mut p = build_sel(t, opts, &Sel::all());
     wifi_preflight(&mut p.steps);
     crate::annotate::annotate(&mut p, &[t], opts.mark.as_deref());
@@ -918,18 +939,25 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     steps.extend(step(&title, c));
 
     // Radiokorten skapas i accesspunktens namnrymd och flyttas sedan till
-    // datorerna, så att datorns egna namnrymd aldrig ser dem.
+    // datorerna, så att datorns egna namnrymd aldrig ser dem. En roaminggrupps
+    // kort skapas alla i den första accesspunktens namnrymd, så att de hör
+    // varandra.
     let mut ifaces: Vec<KIface> = Vec::new();
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         let ap_ns = Some(n.name.as_str());
-        c.push(in_ns_v(ap_ns, wifi::radio_argv("add", &n.name)));
+        let lead = wifi_roam::leader(phys, n.id).map_or(n.name.as_str(), |l| l.name.as_str());
+        let lead_ns = Some(lead);
+        c.push(in_ns_v(lead_ns, wifi::radio_argv("add", &n.name)));
+        if lead != n.name {
+            c.push(in_ns_v(lead_ns, wifi::move_argv(&n.name, &n.name)));
+        }
         c.push(in_ns_v(ap_ns, wifi::iface_argv(&n.name, wifi::AP_IFACE)));
         for s in wifi::stations(phys, n.id) {
             let ns = s.node.netns();
-            c.push(in_ns_v(ap_ns, wifi::radio_argv("add", &s.node.name)));
-            c.push(in_ns_v(ap_ns, wifi::move_argv(&s.node.name, &s.node.name)));
+            c.push(in_ns_v(lead_ns, wifi::radio_argv("add", &s.node.name)));
+            c.push(in_ns_v(lead_ns, wifi::move_argv(&s.node.name, &s.node.name)));
             c.push(in_ns_v(ns, wifi::iface_argv(&s.node.name, s.iface)));
             if let Some((ep, _)) = s.link.ends_for(s.node.id) {
                 ifaces.push(KIface {
@@ -940,12 +968,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 });
             }
         }
-        // Ett SSID med VLAN får en egen brygga med taggade undergränssnitt på
-        // kablarna.
-        if cfg.vlan.is_some() {
-            let br = wifi::VLAN_BRIDGE;
-            c.push(in_ns(ap_ns, &["ip", "link", "add", "name", br, "type", "bridge"]));
-            c.push(in_ns(ap_ns, &["ip", "link", "set", br, "up"]));
+        // Varje VLAN bland näten får en egen brygga med taggade
+        // undergränssnitt på kablarna.
+        for vid in cfg.vlans() {
+            let br = cfg.vlan_bridge(vid);
+            c.push(in_ns(
+                ap_ns,
+                &["ip", "link", "add", "name", &br, "type", "bridge"],
+            ));
+            c.push(in_ns(ap_ns, &["ip", "link", "set", &br, "up"]));
         }
     }
     steps.extend(step("Trådlösa radiokort", c));
@@ -1224,7 +1255,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     ];
                     match k.cfg.vlan {
                         VlanMode::Access(v) if qinq::applies(n) => a.extend(qinq::ovs_port_args(v)),
-                        _ => a.extend(vlan_arg(&k.cfg.vlan)),
+                        _ => match voice_args(k.cfg) {
+                            Some(voice) => a.extend(voice),
+                            None => a.extend(vlan_arg(&k.cfg.vlan)),
+                        },
                     }
                     c.push(cmd_v(a));
                 }
@@ -1795,7 +1829,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         let ns = Some(n.name.as_str());
-        if let Some(vid) = cfg.vlan {
+        for vid in cfg.vlans() {
+            let br = cfg.vlan_bridge(vid);
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
                 let Some(p) = port else { continue };
@@ -1807,10 +1842,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         "ip", "link", "add", "link", &p.ifname, "name", &sub, "type", "vlan", "id", &id,
                     ],
                 ));
-                c.push(in_ns(
-                    ns,
-                    &["ip", "link", "set", &sub, "master", wifi::VLAN_BRIDGE],
-                ));
+                c.push(in_ns(ns, &["ip", "link", "set", &sub, "master", &br]));
                 c.push(in_ns(ns, &["ip", "link", "set", &sub, "up"]));
             }
         }
@@ -1820,11 +1852,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         for s in wifi::stations(phys, n.id) {
-            c.push(cmd_v(wifi::sta_setup_argv(&s.node.name, cfg, s.login)));
-            c.push(in_ns_v(
-                s.node.netns(),
-                wifi::sta_start_argv(&s.node.name, s.iface),
-            ));
+            let roam = wifi_roam::roaming(phys, n.id, &s.login.ssid);
+            c.push(cmd_v(wifi::sta_setup_argv(
+                &s.node.name,
+                cfg,
+                s.login,
+                roam.as_ref(),
+            )));
+            let start = if roam.is_some() {
+                wifi_roam::start_argv(&s.node.name, s.iface)
+            } else {
+                wifi::sta_start_argv(&s.node.name, s.iface)
+            };
+            c.push(in_ns_v(s.node.netns(), start));
         }
     }
     steps.extend(step("Trådlöst nät", c));
@@ -2052,6 +2092,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Telefonväxeln behöver ritningen: telefonernas nummer.
+            if n.ns.services[i].kind == crate::model::ServiceKind::Pbx {
+                if can_run(voip::pbx::installed()) {
+                    c.push(cmd_v(voip::pbx::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), voip::pbx::start_argv(n, i)));
+                }
+                continue;
+            }
             // Filservern hoppas över när programmet saknas (validate varnar).
             if fileserver::is_files(&n.ns.services[i]) {
                 if fileserver::installed(n.ns.services[i].engine) {
@@ -2092,6 +2140,22 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             .flat_map(|(_, setup, start)| [setup, start]),
     );
     steps.extend(step("Tjänster", c));
+
+    // IP-telefonerna efter växeln, så att registreringen går igenom direkt.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| {
+        n.ns.phone.is_some() && n.netns().is_some() && (sel.node(n.id) || sel.svc.contains(&n.id))
+    }) {
+        if let Some(bridge) = voip::phone::bridge_argv(t, n) {
+            c.push(in_ns_v(n.netns(), bridge));
+        }
+        if can_run(voip::phone::installed()) && voip::phone::ready(t, n) {
+            c.push(cmd_v(voip::phone::setup_argv(t, n)));
+            c.push(cmd_v(voip::phone::sound_argv(n)));
+            c.push(in_ns_v(n.netns(), voip::phone::start_argv(n)));
+        }
+    }
+    steps.extend(step("IP-telefoner", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
@@ -2882,6 +2946,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     if new.here.is_none() && (crate::machines::used(old) || crate::machines::used(new)) {
         return crate::machines::diff_plan(old, new, opts);
     }
+    let (old, new) = (&*voip::effective(old), &*voip::effective(new));
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
@@ -2914,6 +2979,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 }
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
+                o2.ns.phone = n.ns.phone.clone();
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
@@ -2976,6 +3042,28 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     for n in &new.nodes {
         if old.node(n.id).is_none() {
             dn.insert(n.id);
+        }
+    }
+    // Växelns filer byggs av telefonerna och telefonens av växeln: ändras de
+    // startas tjänsten om.
+    for n in &new.nodes {
+        let Some(o) = old.node(n.id) else { continue };
+        let files = |t: &Topology, n: &Node| {
+            let mut v: Vec<String> = Vec::new();
+            for (i, s) in n.ns.services.iter().enumerate() {
+                if s.kind == crate::model::ServiceKind::Pbx {
+                    v.extend(voip::pbx::setup_argv(t, n, i));
+                }
+            }
+            if n.ns.phone.is_some() {
+                v.extend(voip::phone::setup_argv(t, n));
+                v.extend(voip::phone::sound_argv(n));
+                v.extend(voip::phone::bridge_argv(t, n).unwrap_or_default());
+            }
+            v
+        };
+        if files(old, o) != files(new, n) {
+            svc_changed.insert(n.id);
         }
     }
     let (apps_changed, forget) = k8s_diff(old, new, &mut dn);
@@ -3575,6 +3663,7 @@ pub fn teardown_plan(t: &Topology) -> Plan {
     if t.here.is_none() && crate::machines::used(t) {
         return crate::machines::teardown_plan(t);
     }
+    let t = &*voip::effective(t);
     let mut p = teardown_sel(t, &Sel::all());
     crate::annotate::annotate(&mut p, &[t], None);
     p
@@ -3619,7 +3708,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(wifi::stop_argv(&n.name))));
         c.push(ign(in_ns_v(ns, wifi::radio_argv("del", &n.name))));
         c.push(ign(cmd(&["rm", "-rf", &wifi::node_dir(&n.name)])));
-        if let Some(vid) = cfg.vlan.filter(|_| !dirty(n.id)) {
+        for vid in cfg.vlans().into_iter().filter(|_| !dirty(n.id)) {
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
                 if let Some(p) = port {
@@ -3627,7 +3716,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                     c.push(ign(in_ns(ns, &["ip", "link", "del", &sub])));
                 }
             }
-            c.push(ign(in_ns(ns, &["ip", "link", "del", wifi::VLAN_BRIDGE])));
+            c.push(ign(in_ns(ns, &["ip", "link", "del", &cfg.vlan_bridge(vid)])));
         }
     }
     if !c.is_empty() {
@@ -3780,6 +3869,13 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         {
             c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
             c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    // Telefonerna före växeln: de avanmäler sig när de stoppas, och utan svar
+    // från växeln dröjer det en halv minut innan de avslutas.
+    for n in t.nodes.iter().filter(|n| n.ns.phone.is_some() && t.is_here(n.id)) {
+        if dirty(n.id) || sel.svc.contains(&n.id) {
+            c.push(ign(cmd_v(voip::phone::stop_argv(&n.name))));
         }
     }
     let mut any = false;
@@ -4314,8 +4410,16 @@ pub fn cmd_line(argv: &[String]) -> String {
     cmd_line_raw(&masked(argv))
 }
 
+/// Ska ett program som kanske saknas ändå vara med i planen? I enhetstesterna
+/// alltid, så att de ger samma svar vad datorn än har installerat.
+pub(crate) fn can_run(installed: bool) -> bool {
+    installed || cfg!(test)
+}
+
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 15] = [
+const SECRET_SCRIPTS: [&str; 17] = [
+    crate::voip::pbx::SETUP_NAME,
+    crate::voip::phone::SETUP_NAME,
     crate::vpn::OPENVPN_SETUP_NAME,
     crate::sdwan::WG_SETUP_NAME,
     crate::pppoe::SETUP_NAME,
@@ -4371,6 +4475,8 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::pppoe::SETUP_NAME,
             crate::wifi::SETUP_NAME,
             crate::sdwan::WG_SETUP_NAME,
+            crate::voip::pbx::SETUP_NAME,
+            crate::voip::phone::SETUP_NAME,
         ]
         .contains(&a.as_str())
     }) {

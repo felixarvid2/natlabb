@@ -1,7 +1,7 @@
 //! Nybörjarstöd, VM:ar och AI-styrning (MCP): välkomstfönster, guide,
 //! nedladdning och start av VM:ar, samt förfrågningar från `natlabb mcp`.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,6 +69,8 @@ pub(super) struct Feat {
     pub last_event: Option<(String, Instant)>,
     pub rects: Vec<(Highlight, egui::Rect)>,
     pub svc_ops: Vec<SvcOp>,
+    /// Engångskommandon som väntar på svar: (vad, svaret eller felet).
+    pub runs: Vec<(String, std::sync::mpsc::Receiver<Result<String, String>>)>,
     pub dl_view: HashMap<String, (u64, u64)>,
     pub run_set: HashSet<NodeId>,
     pub start_set: HashSet<NodeId>,
@@ -214,6 +216,35 @@ impl App {
         self.feat.svc_ops.push(SvcOp { what, rx });
     }
 
+    /// Kör `argv` en gång i bakgrunden (flytten till en annan accesspunkt).
+    pub(super) fn run_once(&mut self, what: String, argv: Vec<String>) {
+        let Some(exec) = self.live_exec() else {
+            self.message(
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
+            );
+            return;
+        };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let o = exec.run_blocking(argv, Duration::from_secs(40));
+            let lost = crate::wifi_roam::parse_ping(&o.stdout)
+                .map(|(sent, got)| format!("Förlorade ping: {} av {sent}.", sent.saturating_sub(got)));
+            let r = if o.ok() {
+                Ok(lost.unwrap_or_default())
+            } else {
+                let e = o.stderr.trim();
+                Err(if e.is_empty() {
+                    "kommandot misslyckades".to_string()
+                } else {
+                    e.to_string()
+                })
+            };
+            let _ = tx.send(r);
+        });
+        self.feat.runs.push((what, rx));
+    }
+
     /// Svar från omstarter i bakgrunden.
     pub(super) fn service_tick(&mut self, ctx: &egui::Context) {
         let mut done: Vec<(String, Result<(), String>)> = Vec::new();
@@ -231,7 +262,22 @@ impl App {
                 Err(e) => self.message(&trf(format!("{what} misslyckades")), e),
             }
         }
-        if !self.feat.svc_ops.is_empty() {
+        let mut ran = Vec::new();
+        self.feat.runs.retain(|(what, rx)| match rx.try_recv() {
+            Ok(r) => {
+                ran.push((what.clone(), r));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (what, r) in ran {
+            match r {
+                Ok(extra) => self.toast(format!("{} {}", trf(format!("{what} klar.")), trl(&extra))),
+                Err(e) => self.message(&trf(format!("{what} misslyckades")), e),
+            }
+        }
+        if !self.feat.svc_ops.is_empty() || !self.feat.runs.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
@@ -1300,6 +1346,8 @@ impl App {
             } => self.traffic_start_request(profile, intensity, seconds, p),
             Request::TrafficStop => self.traffic_stop_request(p),
             Request::TrafficStatus => self.traffic_status_request(p),
+            Request::CallStart { from, to, seconds } => self.call_start_request(from, to, seconds, p),
+            Request::Calls => self.calls_request(p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, tr("Nätet är inte byggt än.")));

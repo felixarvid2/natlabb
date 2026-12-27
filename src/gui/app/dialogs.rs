@@ -95,6 +95,7 @@ impl App {
                 Purpose::Save => tr("Spara som"),
                 Purpose::Script => tr("Kör skript"),
                 Purpose::Export => tr("Exportera bygg.sh och riv.sh"),
+                Purpose::Audio => tr("Spara ljudet"),
             };
             egui::Window::new(title)
                 .collapsible(false)
@@ -120,7 +121,9 @@ impl App {
                     }
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         if fd.files.is_empty() {
-                            ui.weak(if fd.purpose == Purpose::Script {
+                            ui.weak(if fd.purpose == Purpose::Audio {
+                                tr("Inga .wav-filer hittades.")
+                            } else if fd.purpose == Purpose::Script {
                                 tr("Inga .sh-filer hittades.")
                             } else {
                                 tr("Inga .json-filer hittades.")
@@ -146,6 +149,7 @@ impl App {
                             Purpose::Save => tr("Spara"),
                             Purpose::Script => tr("Kör"),
                             Purpose::Export => tr("Exportera"),
+                            Purpose::Audio => tr("Spara"),
                         };
                         if ui.button(ok_label).clicked() {
                             outcome = Some(true);
@@ -180,6 +184,7 @@ impl App {
                                 self.run_script(p);
                             }
                             Purpose::Export => self.export_scripts(p),
+                            Purpose::Audio => self.save_audio(p),
                         }
                     }
                 }

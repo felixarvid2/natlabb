@@ -44,6 +44,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         f(&mut c.token);
     }
     for n in &mut t.nodes {
+        if let Some(p) = &mut n.ns.phone {
+            f(&mut p.password);
+        }
         for s in &mut n.ns.services {
             for v in [
                 &mut s.db_password,
@@ -77,6 +80,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         }
         if let Some(a) = &mut n.ns.ap {
             f(&mut a.password);
+            for s in &mut a.extra {
+                f(&mut s.password);
+            }
         }
         for g in &mut n.ns.gre {
             f(&mut g.psk);
@@ -254,6 +260,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             gre,
             dmvpn,
             ap,
+            phone_password,
             ..
         } => {
             let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
@@ -278,6 +285,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 (service_page, first(|s| &s.page)),
                 (dot1x_secret, n.switch.dot1x.as_ref().map(|d| d.secret.as_str())),
                 (nft, Some(n.ns.nft.as_str())),
+                (phone_password, n.ns.phone.as_ref().map(|p| p.password.as_str())),
             ] {
                 if let Some(f) = field {
                     back(f, stored);
@@ -303,6 +311,10 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             }
             if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
                 back(&mut a.password, Some(&o.password));
+                for s in &mut a.extra {
+                    let old = o.extra.iter().find(|x| x.ssid == s.ssid);
+                    back(&mut s.password, old.map(|x| x.password.as_str()));
+                }
             }
             if let Some(d) = dmvpn {
                 let old = n.ns.dmvpn.as_ref();
@@ -575,6 +587,9 @@ pub(crate) mod tests {
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
         let mut ap = crate::wifi::ApConfig::default();
         plant(&mut ap.password);
+        let mut extra = crate::wifi::Ssid::default();
+        plant(&mut extra.password);
+        ap.extra.push(extra);
         t.node_mut(web).unwrap().ns.ap = Some(ap);
         let mut tunnel = crate::gre::Gre::default();
         plant(&mut tunnel.psk);
@@ -603,6 +618,8 @@ pub(crate) mod tests {
         let mut login = crate::wifi::WifiLogin::default();
         plant(&mut login.password);
         t.link_mut(l).unwrap().b.iface.wifi = Some(login);
+        let phone = t.add_appliance(Appliance::Iptelefon, [500.0, 100.0]);
+        plant(&mut t.node_mut(phone).unwrap().ns.phone.as_mut().unwrap().password);
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         plant(&mut t.node_mut(vm).unwrap().vm.password);
         plant(&mut t.node_mut(vm).unwrap().vm.extra_args);
@@ -639,7 +656,9 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 19] = [
+        const MASKED: [(&str, &str); 21] = [
+            ("PhoneConfig", "password"),
+            ("Ssid", "password"),
             ("Cluster", "token"),
             ("ApConfig", "password"),
             ("Dmvpn", "password"),
@@ -673,7 +692,8 @@ pub(crate) mod tests {
         let item = regex::Regex::new(r"^pub (?:struct|enum) (\w+)").unwrap();
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = BTreeSet::new();
-        for file in std::fs::read_dir(src).unwrap() {
+        let voip = std::fs::read_dir(src.join("voip")).unwrap();
+        for file in std::fs::read_dir(&src).unwrap().chain(voip) {
             let file = file.unwrap().path();
             if file.extension().is_none_or(|e| e != "rs") {
                 continue;
@@ -777,6 +797,9 @@ pub(crate) mod tests {
                 if !s.ids_rules.is_empty() {
                     e["service_ids_rules"] = serde_json::to_value(&s.ids_rules).unwrap();
                 }
+            }
+            if let Some(p) = &m.ns.phone {
+                e["phone_password"] = p.password.clone().into();
             }
             if let Some(b) = &m.ns.routing.bgp {
                 e["bgp_neighbors"] = serde_json::to_value(&b.neighbors).unwrap();

@@ -456,6 +456,21 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
     }
+    // Telefonerna och växeln startas och styrs bara på den här datorn.
+    for n in &t.nodes {
+        if used(t) && (n.ns.phone.is_some() || crate::voip::is_pbx(n)) {
+            problem(
+                out,
+                Error,
+                Some(n.id),
+                None,
+                format!(
+                    "{}: IP-telefoni går inte när labbet ligger på flera datorer.",
+                    n.name
+                ),
+            );
+        }
+    }
     let name = |id: NodeId| t.node(id).map_or("?", |n| n.name.as_str()).to_string();
     let bonded: HashSet<u32> = crate::bond::groups(t).into_iter().flat_map(|g| g.links).collect();
     for l in &t.links {
@@ -1200,6 +1215,7 @@ pub fn collect_live(
             pim,
             mcast,
             rip,
+            wifi,
         } = l;
         for (k, v) in ns {
             match all.ns.get_mut(&k) {
@@ -1227,6 +1243,7 @@ pub fn collect_live(
         all.pim.extend(pim);
         all.mcast.extend(mcast);
         all.rip.extend(rip);
+        all.wifi.extend(wifi);
         all.bfd.extend(bfd);
         all.mpls.extend(mpls);
         all.nat64.extend(nat64);
