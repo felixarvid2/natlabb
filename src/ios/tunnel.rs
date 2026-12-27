@@ -65,6 +65,7 @@ fn as_gre(d: &Dmvpn) -> Gre {
         name: d.tunnel.clone(),
         local: d.local.clone(),
         address: d.address.clone(),
+        address6: d.address6.clone(),
         key: d.key,
         ipsec: d.ipsec,
         psk: d.psk.clone(),
@@ -94,7 +95,8 @@ pub(super) fn change(e: &Env, f: impl FnOnce(&mut Gre)) -> R {
         if !g.remote.is_empty() || g.mtu != 0 {
             return Err("% En multipunktstunnel har varken destination eller egen MTU.".into());
         }
-        (d.local, d.address, d.key, d.ipsec, d.psk) = (g.local, g.address, g.key, g.ipsec, g.psk);
+        (d.local, d.address, d.address6) = (g.local, g.address, g.address6);
+        (d.key, d.ipsec, d.psk) = (g.key, g.ipsec, g.psk);
         return put_dmvpn(e, d);
     }
     let mut list = e.node().ns.gre.clone();
@@ -109,11 +111,19 @@ pub(super) fn change(e: &Env, f: impl FnOnce(&mut Gre)) -> R {
 /// Adressen på tunneln (`ip address`), för `config`.
 pub(super) fn addresses(e: &Env) -> Option<Vec<String>> {
     let name = current(e)?;
-    let address = match multipoint(e, &name) {
-        Some(d) => d.address,
-        None => e.node().ns.gre.iter().find(|g| g.name == name)?.address.clone(),
+    let (address, address6) = match multipoint(e, &name) {
+        Some(d) => (d.address, d.address6),
+        None => {
+            let g = e.node().ns.gre.iter().find(|g| g.name == name)?;
+            (g.address.clone(), g.address6.clone())
+        }
     };
-    Some((!address.is_empty()).then_some(address).into_iter().collect())
+    Some(
+        [address, address6]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect(),
+    )
 }
 
 pub(super) fn source(e: &mut Env, w: &[String]) -> R {
@@ -179,6 +189,7 @@ pub(super) fn mode_multipoint(e: &mut Env, _: &[String]) -> R {
         tunnel: g.name,
         local: g.local,
         address: g.address,
+        address6: g.address6,
         key: g.key,
         ipsec: g.ipsec,
         psk: g.psk,
@@ -277,6 +288,9 @@ pub(super) fn running(n: &Node, out: &mut Vec<String>) {
             let mask = Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0));
             out.push(format!(" ip address {a} {mask}"));
         }
+        if !g.address6.is_empty() {
+            out.push(format!(" ipv6 address {}", g.address6));
+        }
         if g.mtu > 0 {
             out.push(format!(" ip mtu {}", g.mtu));
         }
@@ -303,6 +317,9 @@ pub(super) fn running(n: &Node, out: &mut Vec<String>) {
     if let Some((a, len)) = gre::parse_cidr(&d.address) {
         let mask = Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0));
         out.push(format!(" ip address {a} {mask}"));
+    }
+    if !d.address6.is_empty() {
+        out.push(format!(" ipv6 address {}", d.address6));
     }
     if !d.password.is_empty() {
         out.push(format!(" ip nhrp authentication {}", d.password));
@@ -351,6 +368,10 @@ pub(super) fn show_dmvpn(e: &mut Env, _: &[String]) -> R {
 
 pub(super) fn show_nhrp(e: &mut Env, _: &[String]) -> R {
     nhrpd(e, crate::dmvpn::nhrp_argv)
+}
+
+pub(super) fn show_nhrp6(e: &mut Env, _: &[String]) -> R {
+    nhrpd(e, crate::dmvpn::nhrp6_argv)
 }
 
 fn read(argv: Vec<String>) -> Reply {

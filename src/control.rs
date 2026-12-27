@@ -2510,6 +2510,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(g) = list.iter().find(|g| !crate::gre::name_ok(g.name.trim())) {
                     bail!("Tunnelnamnet \"{}\" går inte att använda.", g.name.trim());
                 }
+                if list
+                    .iter()
+                    .any(|g| !g.address6.is_empty() && crate::gre::parse_cidr6(&g.address6).is_none())
+                {
+                    bail!("En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.");
+                }
                 if list.iter().any(|g| g.ipsec && !crate::ipsec::psk_ok(&g.psk)) {
                     bail!("IPsec kräver en förhandsdelad nyckel med 8-64 tecken (a-z, 0-9, . _ -).");
                 }
@@ -2523,6 +2529,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 if !crate::gre::name_ok(d.tunnel.trim()) {
                     bail!("Tunnelnamnet \"{}\" går inte att använda.", d.tunnel.trim());
+                }
+                if !d.address6.is_empty() && crate::gre::parse_cidr6(&d.address6).is_none() {
+                    bail!("En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.");
                 }
                 if !crate::dmvpn::password_ok(&d.password) {
                     bail!("NHRP-lösenordet får ha högst 8 tecken (a-z, 0-9, . _ -).");

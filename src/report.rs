@@ -685,7 +685,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&d.tunnel).unwrap_or_default(),
                 name(&d.local).unwrap_or_default(),
                 addr(&d.hub_underlay).unwrap_or_default(),
-                addr(&d.address).unwrap_or_default(),
+                [addr(&d.address), addr(&d.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 format!(
                     "DMVPN {}{}",
                     tr(d.role.label()),
@@ -699,7 +703,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&g.name).unwrap_or_default(),
                 name(&g.local).unwrap_or_default(),
                 addr(&g.remote).unwrap_or_default(),
-                addr(&g.address).unwrap_or_default(),
+                [addr(&g.address), addr(&g.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if g.ipsec { "GRE + IPsec" } else { "GRE" }.into(),
             ]);
         }

@@ -932,15 +932,17 @@ mend() {
     until [ -s "$d/nhrpd.pid" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
     pid=$(cat "$d/nhrpd.pid")
     while kill -0 "$pid" 2>/dev/null; do
-        ip -4 neigh show | while read -r addr _ dev state nbma _; do
-            case "$state $nbma" in
-                "lladdr 0.0.0.0"|INCOMPLETE*|FAILED*) ;;
-                *) continue ;;
-            esac
-            VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip nhrp cache" | while read -r i _ proto real _; do
-                if [ "$proto $i" = "$addr $dev" ]; then
-                    ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
-                fi
+        for f in "-4 ip" "-6 ipv6"; do
+            ip ${f% *} neigh show | while read -r addr _ dev state nbma _; do
+                case "$state $nbma" in
+                    "lladdr 0.0.0.0"|INCOMPLETE*|FAILED*) ;;
+                    *) continue ;;
+                esac
+                VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ${f#* } nhrp cache" | while read -r i _ proto real _; do
+                    if [ "$proto $i" = "$addr $dev" ]; then
+                        ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
+                    fi
+                done
             done
         done
         sleep 2

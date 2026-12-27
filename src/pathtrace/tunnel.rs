@@ -67,7 +67,9 @@ impl Ctx<'_> {
                 name: b.name.clone(),
                 vrf: String::new(),
                 parent: b.name.clone(),
-                addrs: vec![(IpAddr::V4(b.address.0), b.address.1)],
+                addrs: std::iter::once((IpAddr::V4(b.address.0), b.address.1))
+                    .chain(b.address6.map(|(a, l)| (IpAddr::V6(a), l)))
+                    .collect(),
                 up,
                 live_down,
                 dhcp: false,
@@ -150,7 +152,9 @@ impl Ctx<'_> {
                 name: b.tunnel.clone(),
                 vrf: String::new(),
                 parent: b.tunnel.clone(),
-                addrs: vec![(IpAddr::V4(b.address.0), b.address.1)],
+                addrs: std::iter::once((IpAddr::V4(b.address.0), b.address.1))
+                    .chain(b.address6.map(|(a, l)| (IpAddr::V6(a), l)))
+                    .collect(),
                 up,
                 live_down,
                 dhcp: false,

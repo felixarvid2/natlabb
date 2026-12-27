@@ -120,6 +120,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show interfaces", "Alla gränssnitt med räknare", show::interfaces),
     cmd(EXEC, Router, "show dmvpn", "DMVPN-grannarna", tunnel::show_dmvpn),
     cmd(EXEC, Router, "show ip nhrp", "NHRP-cachen och genvägarna", tunnel::show_nhrp),
+    cmd(EXEC, Router, "show ipv6 nhrp", "NHRP-cachen för IPv6", tunnel::show_nhrp6),
     cmd(EXEC, Router, "show interfaces tunnel", "Tunnlarna med räknare", tunnel::show),
     cmd(EXEC, Any, "show interfaces <if>", "Ett gränssnitt med räknare", show::interfaces),
     cmd(EXEC, Switch, "show interfaces trunk", "Trunkportarna och deras VLAN", show::trunks),

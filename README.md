@@ -1318,7 +1318,9 @@ interface Tunnel0
 
 Tunneln får MTU 1476 (1472 med nyckel, 1400 med IPsec) och MSS kläms på TCP genom den. **Kryptera med IPsec** krypterar GRE-paketen mellan de två adresserna (strongSwan i transportläge); en nod kan inte samtidigt ha en IPsec-gateway. Spårningen och paketflödet visar det yttre och det inre huvudet, och säger till om vägen till tunnelns andra ände går genom tunneln själv (rekursiv routing, så att tunneln går upp och ner). Mallen **GRE-tunnel mellan två kontor** visar allt. Kräver kärnmodulen `ip_gre`.
 
-Gränser: ingen VRF för tunneln, bara IPv4, och Cisco-importen hoppar över tunnelgränssnitt.
+**IPv6 i tunneln.** Ange även **Inre IPv6** (t.ex. `fd00:1::1/64`, i kommandoraden `ipv6 address`) så går IPv6 i samma tunnel, med statiska rutter, OSPFv3 eller BGP.
+
+Gränser: ingen VRF för tunneln, underlaget är IPv4 (kärnan klarar `ip6gre`, men Nätlabb bygger det inte), och Cisco-importen hoppar över tunnelgränssnitt.
 
 ## DMVPN
 
@@ -1326,7 +1328,9 @@ DMVPN (fas 3) binder ihop många kontor utan att varje par behöver en egen tunn
 
 Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamma nätet, källa, navets adresser hos kontoren, nät-id, nyckel, NHRP-lösenord, giltighet och IPsec), med `set_device dmvpn` eller i kommandoraden (`interface Tunnel0`, `tunnel mode gre multipoint`, `ip nhrp ...`, `show ip nhrp`, `show dmvpn`). Kör OSPF på `dmvpn0` (punkt-till-multipunkt) eller statiska rutter via navet. Spårningen säger att första paketet går via navet och sedan direkt, och att nya genvägar inte kan bildas när navet är nere (de som finns lever tills giltigheten gått ut). Mallen **DMVPN med ett nav och tre kontor** visar allt. Kräver paketet `frr` och kärnmodulerna `ip_gre`, `nfnetlink_log` och `nft_log`.
 
-Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
+**IPv6 i tunneln.** Ge navet och kontoren en **Inre IPv6** i ett gemensamt nät (t.ex. `fd00:ff::1/64`): kontoren registrerar båda adresserna hos navet, och IPv6 går över samma IPv4-underlag. **IPv6 mellan två kontor går alltid via navet**: `nhrpd` i FRR 8.4 och 10.7 bildar inga genvägar för IPv6 (frågan når det andra kontoret men svaret kommer aldrig fram), så Nätlabb ber inte om dem. `show ipv6 nhrp` och panelen visar cachen. Ruttningen för IPv6 är statiska rutter via navet eller BGP: OSPFv3 får inga grannar, för tunneln har medvetet ingen länklokal adress (med en sådan registrerar `nhrpd` i FRR 8.4 inte den globala).
+
+Gränser: ett nav per nät, IPv4 som underlag (`nhrpd` skickar ingenting över `ip6gre`) och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
 
 ## NAT64 och DNS64
 
@@ -1828,6 +1832,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
 | `show dmvpn` | >, # | router | DMVPN-grannarna |
 | `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
+| `show ipv6 nhrp` | >, # | router | NHRP-cachen för IPv6 |
 | `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
 | `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |

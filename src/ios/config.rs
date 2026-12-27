@@ -674,9 +674,16 @@ fn addresses(e: &Env) -> Result<Vec<String>, String> {
 
 fn put_addresses(e: &Env, addrs: Vec<String>) -> R {
     if tunnel::current(e).is_some() {
-        // En tunnel har en adress: den första.
-        let first = addrs.into_iter().next().unwrap_or_default();
-        return tunnel::change(e, |g| g.address = first);
+        // En tunnel har en adress av varje familj: den första.
+        let first = |six: bool| {
+            addrs
+                .iter()
+                .find(|a| is_v6(a) == six)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let (v4, v6) = (first(false), first(true));
+        return tunnel::change(e, |g| (g.address, g.address6) = (v4, v6));
     }
     match sub_of(e)? {
         Some((parent, sub)) => one(set_sub(e, &parent, sub.vid, "addrs", json!(addrs))),
@@ -723,8 +730,18 @@ fn is_v6(a: &str) -> bool {
 pub(super) fn ipv6_address(e: &mut Env, w: &[String]) -> R {
     let new = last(w).to_string();
     let mut list = addresses(e)?;
+    let tunnel = tunnel::current(e).is_some();
+    if tunnel {
+        list.retain(|x| !is_v6(x));
+    }
     if !list.contains(&new) {
         list.push(new);
+    }
+    if tunnel && !e.node().ns.disable_ipv6 {
+        return put_addresses(e, list);
+    }
+    if tunnel {
+        return Err("% IPv6 är avstängt i enheten. Slå på det i inspektorn först.".into());
     }
     let name = e.node().name.clone();
     let mut out = Vec::new();

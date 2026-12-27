@@ -50,5 +50,16 @@
  "IPv6-indexet {} i `{name}` (nod-indexet + {INDEX6}) ligger utanför SRGB {a}-{b}.": "The IPv6 index {} in `{name}` (node index + {INDEX6}) is outside the SRGB {a}-{b}.",
  "Nod-indexet {} används redan för IPv6 i `{name}`.": "Node index {} is already used for IPv6 in `{name}`.",
  "SR-policyn {pn} i `{name}`: \"{x}\" är inget nät som 10.9.0.0/24 eller 2001:db8:9::/64.": "SR policy {pn} in `{name}`: \"{x}\" is not a network like 10.9.0.0/24 or 2001:db8:9::/64.",
- "SR-policyn {pn} i `{name}`: IPv6-nätet {x} kräver IPv6-loopback och IS-IS både här och i målet.": "SR policy {pn} in `{name}`: the IPv6 network {x} requires an IPv6 loopback and IS-IS both here and at the endpoint."
+ "SR-policyn {pn} i `{name}`: IPv6-nätet {x} kräver IPv6-loopback och IS-IS både här och i målet.": "SR policy {pn} in `{name}`: the IPv6 network {x} requires an IPv6 loopback and IS-IS both here and at the endpoint.",
+ "En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.": "A tunnel's address6 must be an IPv6 address with a prefix, e.g. fd00:ff::1/64.",
+ "DMVPN i {name}: den inre IPv6-adressen ska skrivas med nätets prefix, t.ex. fd00:ff::2/64.": "DMVPN in {name}: write the inner IPv6 address with the network prefix, e.g. fd00:ff::2/64.",
+ "DMVPN i {name} har en IPv6-adress men IPv6 är avstängt i enheten.": "DMVPN in {name} has an IPv6 address but IPv6 is disabled on the device.",
+ "DMVPN i {name}: OSPFv3 får inga grannar genom tunneln. Använd statiska rutter eller BGP för IPv6.": "DMVPN in {name}: OSPFv3 gets no neighbors through the tunnel. Use static routes or BGP for IPv6.",
+ "DMVPN i {name}: navet {hn} ska ha en IPv6-adress i samma nät i tunneln.": "DMVPN in {name}: the hub {hn} must have an IPv6 address in the same network in the tunnel.",
+ "DMVPN i {name}: den inre adressen {a} används redan.": "DMVPN in {name}: the inner address {a} is already in use.",
+ "Tunneln {tun} i {name}: den inre IPv6-adressen ska skrivas med prefix, t.ex. fd00:ff::1/64.": "Tunnel {tun} in {name}: write the inner IPv6 address with a prefix, e.g. fd00:ff::1/64.",
+ "Tunneln {tun} i {name} har en IPv6-adress men IPv6 är avstängt i enheten.": "Tunnel {tun} in {name} has an IPv6 address but IPv6 is disabled on the device.",
+ "Inre IPv6": "Inner IPv6",
+ "% IPv6 är avstängt i enheten. Slå på det i inspektorn först.": "% IPv6 is disabled on the device. Enable it in the inspector first.",
+ "NHRP-cachen för IPv6": "The NHRP cache for IPv6"
 }
