@@ -990,7 +990,7 @@ srwatch() {
                 if [ "$ticks" = 5 ]; then
                     state=$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show sr-te policy detail")
                 fi
-                state="$state $(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip route vrf all bgp")"
+                state="$state $(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip route vrf all bgp" -c "show ipv6 route vrf all bgp")"
                 case "$state" in
                     *"Status: Inactive"*|*" inactive"*) vtysh --vty_socket "$d" -c "clear bgp *" || true ;;
                 esac

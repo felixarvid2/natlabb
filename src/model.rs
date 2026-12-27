@@ -2691,6 +2691,7 @@ impl Topology {
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)
             || n.ns.nat66
+            || crate::mpls::of(n).is_some_and(|m| !m.loopback6.trim().is_empty())
             || n.ns.forwards.iter().any(|f| f.addr6().is_some())
             || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
             || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {

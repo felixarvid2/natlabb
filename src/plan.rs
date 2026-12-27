@@ -2893,7 +2893,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Utom EVPN, vars bryggor och loopback byggs med noden.
                 o2.ns.routing.evpn = o.ns.routing.evpn.clone();
                 // Och MPLS-loopbacken, när den byts (annars blir den gamla kvar).
-                let loopback = |n: &Node| crate::mpls::underlay_loopback(n);
+                let loopback = |n: &Node| (crate::mpls::underlay_loopback(n), crate::mpls::loopback6(n));
                 if loopback(o) != loopback(n) {
                     o2.ns.routing.mpls = o.ns.routing.mpls.clone();
                 }

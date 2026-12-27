@@ -954,7 +954,11 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
                 .collect();
             Some(vec![
                 n.name.clone(),
-                addr(&m.loopback).unwrap_or_default(),
+                [addr(&m.loopback), addr(&m.loopback6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 ifaces.join(", "),
                 m.peers
                     .iter()

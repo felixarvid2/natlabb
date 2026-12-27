@@ -2625,6 +2625,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if crate::mpls::loopback(m).is_none() {
                     bail!("mpls.loopback ska vara en IPv4-adress.");
                 }
+                if !m.loopback6.is_empty() && crate::mpls::loopback6_text(&m.loopback6).is_none() {
+                    bail!("mpls.loopback6 ska vara en IPv6-adress.");
+                }
                 if m.peers.iter().any(|p| p.parse::<std::net::Ipv4Addr>().is_err()) {
                     bail!("mpls.peers ska vara IPv4-adresser.");
                 }

@@ -43,6 +43,9 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
             ui.label(tr("Loopback"));
             field(ui, &mut m.loopback, "10.255.0.1");
             ui.end_row();
+            ui.label(tr("Loopback IPv6"));
+            field(ui, &mut m.loopback6, "2001:db8:ff::1");
+            ui.end_row();
             ui.label(tr("Lösenord"));
             ui.add(
                 egui::TextEdit::singleline(&mut m.password)

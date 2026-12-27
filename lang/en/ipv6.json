@@ -40,5 +40,15 @@
  "En rad med radnummer (IPv6)": "A line with a line number (IPv6)",
  "Ta bort en rad (IPv6)": "Remove a line (IPv6)",
  "Lägg en IPv6-access-lista på gränssnittet": "Put an IPv6 access list on the interface",
- "Ta bort IPv6-access-listan": "Remove the IPv6 access list"
+ "Ta bort IPv6-access-listan": "Remove the IPv6 access list",
+ "mpls.loopback6 ska vara en IPv6-adress.": "mpls.loopback6 must be an IPv6 address.",
+ "Loopback IPv6": "Loopback IPv6",
+ "MPLS i `{name}`: IPv6-loopbacken ska vara en adress som 2001:db8:ff::1.": "MPLS in `{name}`: the IPv6 loopback must be an address like 2001:db8:ff::1.",
+ "`{name}` och `{other}` har samma IPv6-loopback ({a}).": "`{name}` and `{other}` have the same IPv6 loopback ({a}).",
+ "IPv6 med etiketter i `{name}` kräver IS-IS: OSPFv3 delar inte ut etiketter i FRR. Byt till IS-IS eller töm IPv6-loopbacken.": "Labelled IPv6 in `{name}` requires IS-IS: OSPFv3 does not distribute labels in FRR. Change to IS-IS or clear the IPv6 loopback.",
+ "`{name}` har en IPv6-loopback men IPv6 är avstängt i enheten.": "`{name}` has an IPv6 loopback but IPv6 is disabled on the device.",
+ "IPv6-indexet {} i `{name}` (nod-indexet + {INDEX6}) ligger utanför SRGB {a}-{b}.": "The IPv6 index {} in `{name}` (node index + {INDEX6}) is outside the SRGB {a}-{b}.",
+ "Nod-indexet {} används redan för IPv6 i `{name}`.": "Node index {} is already used for IPv6 in `{name}`.",
+ "SR-policyn {pn} i `{name}`: \"{x}\" är inget nät som 10.9.0.0/24 eller 2001:db8:9::/64.": "SR policy {pn} in `{name}`: \"{x}\" is not a network like 10.9.0.0/24 or 2001:db8:9::/64.",
+ "SR-policyn {pn} i `{name}`: IPv6-nätet {x} kräver IPv6-loopback och IS-IS både här och i målet.": "SR policy {pn} in `{name}`: the IPv6 network {x} requires an IPv6 loopback and IS-IS both here and at the endpoint."
 }
