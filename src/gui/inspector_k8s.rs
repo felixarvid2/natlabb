@@ -283,8 +283,14 @@ fn volume_fields(ui: &mut egui::Ui, a: &mut App) {
             ui.label("MB");
         })
         .response
-        .on_hover_text(tr("En ändrad storlek ger en ny, tom volym. Kubernetes begränsar inte hur mycket som skrivs."));
-        ui.add(egui::TextEdit::singleline(&mut v.path).desired_width(135.0).hint_text("/data"))
-            .on_hover_text(tr("Katalogen i containern."));
+        .on_hover_text(tr(
+            "En ändrad storlek ger en ny, tom volym. Kubernetes begränsar inte hur mycket som skrivs.",
+        ));
+        ui.add(
+            egui::TextEdit::singleline(&mut v.path)
+                .desired_width(135.0)
+                .hint_text("/data"),
+        )
+        .on_hover_text(tr("Katalogen i containern."));
     }
 }

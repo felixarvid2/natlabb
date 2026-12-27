@@ -1486,8 +1486,11 @@ pub fn probe(
     run: &dyn Fn(Vec<String>) -> crate::exec::Output,
 ) -> Result<Probe, String> {
     let c = cluster(t, name);
-    let allowed = allowed_by_design(&c, from, to)
-        .ok_or_else(|| trf(format!("Klustret `{name}` har inte både appen {from} och appen {to}.")))?;
+    let allowed = allowed_by_design(&c, from, to).ok_or_else(|| {
+        trf(format!(
+            "Klustret `{name}` har inte både appen {from} och appen {to}."
+        ))
+    })?;
     let port = c.apps.iter().find(|a| a.name == to).map_or(80, |a| a.port);
     let mut last = String::new();
     for server in servers(t, name) {
@@ -1605,7 +1608,11 @@ pub fn probe_report(
     run: &dyn Fn(Vec<String>) -> crate::exec::Output,
 ) -> (bool, String, Value) {
     match probe(t, name.unwrap_or(DEFAULT_CLUSTER), from, to, run) {
-        Ok(p) => (true, p.message.clone(), serde_json::to_value(p).unwrap_or_default()),
+        Ok(p) => (
+            true,
+            p.message.clone(),
+            serde_json::to_value(p).unwrap_or_default(),
+        ),
         Err(e) => (false, e, Value::Null),
     }
 }
@@ -2057,13 +2064,19 @@ pub fn problems(t: &Topology, meminfo: &str) -> Vec<Issue> {
                 if routes.contains(&(a.host.as_str(), path)) {
                     error(
                         first,
-                        format!("Två appar i klustret `{name}` har värdnamnet {} och sökvägen {path}.", a.host),
+                        format!(
+                            "Två appar i klustret `{name}` har värdnamnet {} och sökvägen {path}.",
+                            a.host
+                        ),
                     );
                 }
                 routes.push((&a.host, path));
             }
             if a.access == Access::Apps
-                && let Some(bad) = a.allowed_from.iter().find(|f| !c.apps.iter().any(|x| &x.name == *f))
+                && let Some(bad) = a
+                    .allowed_from
+                    .iter()
+                    .find(|f| !c.apps.iter().any(|x| &x.name == *f))
             {
                 error(
                     first,

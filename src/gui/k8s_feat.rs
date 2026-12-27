@@ -96,25 +96,29 @@ impl App {
         }
         let name = cluster.name.clone();
         ui.add_space(4.0);
-        egui::Grid::new(("k8s_access", &name)).striped(true).show(ui, |ui| {
-            for h in [tr("App"), tr("Får nås av"), tr("Ingress"), tr("Volym")] {
-                ui.strong(h);
-            }
-            ui.end_row();
-            for a in &cluster.apps {
-                ui.label(&a.name);
-                ui.label(k8s::access_text(a));
-                ui.label(if a.host.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}{}", a.host, if a.path.is_empty() { "/" } else { &a.path })
-                });
-                ui.label(a.volume.as_ref().map_or(String::new(), |v| {
-                    format!("{} ({} MB)", v.path, v.size_mb)
-                }));
+        egui::Grid::new(("k8s_access", &name))
+            .striped(true)
+            .show(ui, |ui| {
+                for h in [tr("App"), tr("Får nås av"), tr("Ingress"), tr("Volym")] {
+                    ui.strong(h);
+                }
                 ui.end_row();
-            }
-        });
+                for a in &cluster.apps {
+                    ui.label(&a.name);
+                    ui.label(k8s::access_text(a));
+                    ui.label(if a.host.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", a.host, if a.path.is_empty() { "/" } else { &a.path })
+                    });
+                    ui.label(
+                        a.volume
+                            .as_ref()
+                            .map_or(String::new(), |v| format!("{} ({} MB)", v.path, v.size_mb)),
+                    );
+                    ui.end_row();
+                }
+            });
         if cluster.apps.len() < 2 {
             return;
         }
@@ -140,7 +144,9 @@ impl App {
             let ready = self.applied.is_some() && self.k8s.probe_rx.is_none();
             if ui
                 .add_enabled(ready, egui::Button::new(tr("Prova")))
-                .on_hover_text(tr("Ett riktigt försök från en podd till en annan i det byggda nätet."))
+                .on_hover_text(tr(
+                    "Ett riktigt försök från en podd till en annan i det byggda nätet.",
+                ))
                 .clicked()
                 && let (Some(exec), Some(t)) = (self.live_exec(), self.applied.clone())
             {

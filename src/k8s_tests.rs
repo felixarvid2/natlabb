@@ -408,10 +408,7 @@ fn ha() -> Topology {
 }
 
 fn template(id: &str) -> Topology {
-    let t = crate::templates::all()
-        .into_iter()
-        .find(|x| x.id == id)
-        .unwrap();
+    let t = crate::templates::all().into_iter().find(|x| x.id == id).unwrap();
     (t.build)()
 }
 
@@ -440,7 +437,10 @@ fn en_server_planeras_som_forut() {
     assert!(!m.contains("ingress") && !m.contains("NetworkPolicy") && !m.contains("PersistentVolume"));
     assert!(argvs(&p).iter().all(|a| !a.iter().any(|x| x == APPLY_MORE_NAME)));
     let json = serde_json::to_string(&t).unwrap();
-    assert!(!json.contains("access") && !json.contains("host\"") && !json.contains("volume"), "{json}");
+    assert!(
+        !json.contains("access") && !json.contains("host\"") && !json.contains("volume"),
+        "{json}"
+    );
 }
 
 #[test]
@@ -464,7 +464,16 @@ fn tre_servrar_startar_etcd_och_ansluter() {
     for bad in [
         join.iter().map(|a| a.replace(":6443", ":22")).collect::<Vec<_>>(),
         [join.clone(), vec!["--cluster-init".into()]].concat(),
-        r[0].argv().iter().map(|a| if a == BOOT_SCRIPT { BOOT_JOIN_SCRIPT.to_string() } else { a.clone() }).collect(),
+        r[0].argv()
+            .iter()
+            .map(|a| {
+                if a == BOOT_SCRIPT {
+                    BOOT_JOIN_SCRIPT.to_string()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect(),
     ] {
         assert!(!allowed(&bad), "{bad:?}");
     }
@@ -519,7 +528,11 @@ fn regler_och_volym_slas_pa_en_gang() {
     cluster_mut(&mut web, DEFAULT_CLUSTER).apps[0].host = "web.lab".into();
     let p = plan::diff_plan(&old, &web, &PlanOptions::detect(None));
     assert!(runs(&p).is_empty());
-    assert!(argvs(&p).iter().any(|a| a.iter().any(|x| x == VERSIONS[0].traefik)));
+    assert!(
+        argvs(&p)
+            .iter()
+            .any(|a| a.iter().any(|x| x == VERSIONS[0].traefik))
+    );
 }
 
 #[test]
@@ -552,7 +565,10 @@ fn manifestet_med_ingress_regler_och_volym() {
     assert!(m2.contains("\"ingress\":[]"), "{m2}");
     for evil in [
         m.replace("web.lab", "web.lab\\\" x"),
-        m.replace("\"storageClassName\":\"local-path\"", "\"storageClassName\":\"annan\""),
+        m.replace(
+            "\"storageClassName\":\"local-path\"",
+            "\"storageClassName\":\"annan\"",
+        ),
         m.replace(VERSIONS[0].traefik, "docker.io/library/alpine:latest"),
         m.replace("\"hostPort\":80", "\"hostPort\":22"),
         m.replace("\"ingress\":[{\"from\"", "\"ingress\":[{},{\"from\""),
@@ -570,7 +586,9 @@ fn namn_vardnamn_och_sokvagar_kontrolleras() {
     for ok in ["web", "web.lab", "a-1.it.example"] {
         assert!(host_ok(ok), "{ok}");
     }
-    for bad in ["", "Web.lab", "10.0.0.1", "a..b", "-a", "a b", "a/b", "*.lab", "a\"b"] {
+    for bad in [
+        "", "Web.lab", "10.0.0.1", "a..b", "-a", "a b", "a/b", "*.lab", "a\"b",
+    ] {
         assert!(!host_ok(bad), "{bad}");
     }
     assert!(url_path_ok("/") && url_path_ok("/butik/v1.0"));
@@ -635,13 +653,36 @@ fn provet_tolkar_svaret_och_byter_server() {
             stderr: stderr.clone(),
         }
     };
-    let p = probe(&t, DEFAULT_CLUSTER, "gast", "db", &answer(1, "wget: download timed out")).unwrap();
+    let p = probe(
+        &t,
+        DEFAULT_CLUSTER,
+        "gast",
+        "db",
+        &answer(1, "wget: download timed out"),
+    )
+    .unwrap();
     assert!(!p.reached && !p.allowed, "{p:?}");
     let p = probe(&t, DEFAULT_CLUSTER, "web", "db", &answer(0, "")).unwrap();
     assert!(p.reached && p.allowed);
-    let p = probe(&t, DEFAULT_CLUSTER, "web", "db", &answer(1, "wget: server returned error: HTTP/1.1 404")).unwrap();
+    let p = probe(
+        &t,
+        DEFAULT_CLUSTER,
+        "web",
+        "db",
+        &answer(1, "wget: server returned error: HTTP/1.1 404"),
+    )
+    .unwrap();
     assert!(p.reached);
-    assert!(probe(&t, DEFAULT_CLUSTER, "web", "db", &answer(1, "error: unable to upgrade connection")).is_err());
+    assert!(
+        probe(
+            &t,
+            DEFAULT_CLUSTER,
+            "web",
+            "db",
+            &answer(1, "error: unable to upgrade connection")
+        )
+        .is_err()
+    );
 
     // Första servern svarar inte: statusen läses från nästa.
     let t = ha();

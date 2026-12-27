@@ -228,10 +228,7 @@ fn ingress_regler_och_volym() {
         )
     };
     until("Ingressen svarar", e, &nodes, || {
-        fetch("web.lab")
-            .stdout
-            .contains("Welcome to nginx")
-            .then_some(())
+        fetch("web.lab").stdout.contains("Welcome to nginx").then_some(())
     });
     let other = fetch("annan.lab");
     assert!(!other.stdout.contains("Welcome to nginx"), "{}", other.text());

@@ -1130,7 +1130,8 @@ mod natlabb_cli {
                 },
             }
         };
-        let p = natlabb::k8s::probe(&t, cluster, from, to, &run).map_err(|e| anyhow::anyhow!(trl(&e).into_owned()))?;
+        let p = natlabb::k8s::probe(&t, cluster, from, to, &run)
+            .map_err(|e| anyhow::anyhow!(trl(&e).into_owned()))?;
         println!("{}", trl(&p.message));
         Ok(())
     }
@@ -1564,7 +1565,12 @@ mod natlabb_cli {
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
             Command::Kubectl { file, cluster, args } => kubectl(&file, &cluster, args),
-            Command::K8sProva { file, cluster, from, to } => k8s_prova(&file, &cluster, &from, &to),
+            Command::K8sProva {
+                file,
+                cluster,
+                from,
+                to,
+            } => k8s_prova(&file, &cluster, &from, &to),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),

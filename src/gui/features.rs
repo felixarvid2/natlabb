@@ -1459,9 +1459,7 @@ impl App {
             Request::AzureConnect { device } => self.az_request(&device, "connect", p),
             Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
             Request::ListContainers { engine } => self.ct_ai_list(engine, p),
-            Request::Kubernetes { cluster, from, to } => {
-                self.k8s_ai_status(cluster, from.zip(to), p)
-            }
+            Request::Kubernetes { cluster, from, to } => self.k8s_ai_status(cluster, from.zip(to), p),
             Request::Sdwan => self.sdwan_ai_status(p),
             Request::AzureStartVm { device } => self.az_request(&device, "start", p),
             Request::AzureStopVm { device } => self.az_request(&device, "stop", p),
