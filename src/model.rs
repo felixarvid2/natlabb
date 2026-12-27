@@ -202,6 +202,12 @@ pub enum Appliance {
     Telefonvaxel,
     /// En IP-telefon (en namnrymd med SIP-klienten baresip).
     Iptelefon,
+    /// En dator med en MQTT-mäklare (mosquitto).
+    Mqttmaklare,
+    /// En IoT-sensor.
+    Sensor,
+    /// Ett IoT-styrdon (lampa, fläkt, lås eller ventil).
+    Styrdon,
     /// En router med vidarebefordran, källNAT och standardbrandvägg.
     Linuxrouter,
     /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
@@ -220,7 +226,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 18] = [
+    pub const ALL: [Appliance; 21] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -232,6 +238,9 @@ impl Appliance {
         Appliance::Radiusserver,
         Appliance::Telefonvaxel,
         Appliance::Iptelefon,
+        Appliance::Mqttmaklare,
+        Appliance::Sensor,
+        Appliance::Styrdon,
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
         Appliance::Vpn,
@@ -256,6 +265,9 @@ impl Appliance {
             Appliance::Radiusserver => "RADIUS-server",
             Appliance::Telefonvaxel => "Telefonväxel",
             Appliance::Iptelefon => "IP-telefon",
+            Appliance::Mqttmaklare => "MQTT-mäklare",
+            Appliance::Sensor => "Sensor",
+            Appliance::Styrdon => "Styrdon",
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
@@ -325,6 +337,21 @@ impl Appliance {
                 "En IP-telefon (SIP-klienten baresip). Ange nummer och lösenord i panelen och koppla \
                  den till en switch; en dator kan kopplas in bakom telefonen",
             ),
+            Appliance::Mqttmaklare => (
+                "tar emot och skickar MQTT",
+                "En dator med mäklaren mosquitto. Sensorer och styrdon ansluter till den, användarna och \
+                 deras ACL ställs i panelen, och regler skickar kommandon när ett värde passerar en gräns",
+            ),
+            Appliance::Sensor => (
+                "mäter och rapporterar",
+                "En sensor (temperatur, luftfuktighet, rörelse eller effekt) som publicerar påhittade värden \
+                 till en MQTT-mäklare",
+            ),
+            Appliance::Styrdon => (
+                "lyder kommandon",
+                "Ett styrdon (lampa, fläkt, lås eller ventil) som prenumererar på kommandon och meddelar \
+                 sitt läge",
+            ),
             Appliance::Linuxrouter => (
                 "router med NAT och brandvägg",
                 "En router med vidarebefordran, källNAT (masquerade) ut genom WAN-gränssnittet och en \
@@ -381,7 +408,10 @@ impl Appliance {
             | Appliance::Filserver
             | Appliance::Radiusserver
             | Appliance::Telefonvaxel
-            | Appliance::Iptelefon => NodeKind::Pc,
+            | Appliance::Iptelefon
+            | Appliance::Mqttmaklare
+            | Appliance::Sensor
+            | Appliance::Styrdon => NodeKind::Pc,
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
@@ -400,6 +430,19 @@ impl Appliance {
             Appliance::None => {}
             Appliance::Accesspunkt => n.ns.ap = Some(crate::wifi::ApConfig::default()),
             Appliance::Iptelefon => n.ns.phone = Some(crate::voip::PhoneConfig::default()),
+            Appliance::Sensor => n.ns.iot = Some(crate::iot::IotConfig::default()),
+            Appliance::Styrdon => {
+                n.ns.iot = Some(crate::iot::IotConfig {
+                    kind: crate::iot::IotKind::Lampa,
+                    ..Default::default()
+                });
+            }
+            Appliance::Mqttmaklare => n.ns.services.push(Service {
+                kind: ServiceKind::Mqtt,
+                engine: ServiceEngine::Mosquitto,
+                https: true,
+                ..Service::default()
+            }),
             Appliance::Telefonvaxel => n.ns.services.push(Service {
                 kind: ServiceKind::Pbx,
                 engine: ServiceEngine::Asterisk,
@@ -595,10 +638,12 @@ pub enum ServiceKind {
     FlowCollector,
     /// En telefonväxel (Asterisk) för IP-telefonerna.
     Pbx,
+    /// En MQTT-mäklare (mosquitto) för IoT-enheterna.
+    Mqtt,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 17] = [
+    pub const ALL: [ServiceKind; 18] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -616,6 +661,7 @@ impl ServiceKind {
         ServiceKind::Radius,
         ServiceKind::FlowCollector,
         ServiceKind::Pbx,
+        ServiceKind::Mqtt,
     ];
 
     pub fn label(self) -> &'static str {
@@ -637,6 +683,7 @@ impl ServiceKind {
             ServiceKind::Radius => "RADIUS-servern",
             ServiceKind::FlowCollector => "flödesinsamlaren",
             ServiceKind::Pbx => "telefonväxeln",
+            ServiceKind::Mqtt => "MQTT-mäklaren",
         }
     }
 
@@ -662,6 +709,7 @@ impl ServiceKind {
             ServiceKind::Radius => 1812,
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
             ServiceKind::Pbx => 5060,
+            ServiceKind::Mqtt => crate::iot::PORT,
         }
     }
 }
@@ -798,10 +846,12 @@ pub enum ServiceEngine {
     Flowcollector,
     /// Telefonväxeln Asterisk (`chan_pjsip`).
     Asterisk,
+    /// MQTT-mäklaren mosquitto.
+    Mosquitto,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 24] = [
+    pub const ALL: [ServiceEngine; 25] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -826,6 +876,7 @@ impl ServiceEngine {
         ServiceEngine::Freeradius,
         ServiceEngine::Flowcollector,
         ServiceEngine::Asterisk,
+        ServiceEngine::Mosquitto,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -856,6 +907,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
+            ServiceEngine::Mosquitto => "mosquitto",
         }
     }
 
@@ -886,6 +938,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
+            ServiceEngine::Mosquitto => "mosquitto",
         }
     }
 
@@ -915,6 +968,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "FreeRADIUS",
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "Asterisk",
+            ServiceEngine::Mosquitto => "Mosquitto",
         }
     }
 
@@ -950,6 +1004,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => ServiceKind::Radius,
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => ServiceKind::Pbx,
+            ServiceEngine::Mosquitto => ServiceKind::Mqtt,
         }
     }
 
@@ -977,6 +1032,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => kind == ServiceKind::Pbx,
+            ServiceEngine::Mosquitto => kind == ServiceKind::Mqtt,
         }
     }
 
@@ -1473,6 +1529,15 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// MQTT-mäklaren: tillåt anslutningar utan användare.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mqtt_anonymous: bool,
+    /// MQTT-mäklarens ACL. Tom = alla inloggade får allt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mqtt_acl: Vec<crate::iot::MqttAcl>,
+    /// MQTT-mäklarens regler.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mqtt_rules: Vec<crate::iot::MqttRule>,
     /// Telefonväxelns ringgrupp: numret som ringer alla telefoner på en gång.
     /// Tomt = ingen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1535,6 +1600,9 @@ impl Default for Service {
             shares: Vec::new(),
             radius_secret: String::new(),
             ring_group: String::new(),
+            mqtt_anonymous: false,
+            mqtt_acl: Vec::new(),
+            mqtt_rules: Vec::new(),
             dns64: String::new(),
             https: false,
             web_cert: WebCert::Normal,
@@ -1733,6 +1801,9 @@ impl AzureConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NsConfig {
+    /// IoT-enhet: en sensor eller ett styrdon som pratar MQTT. Se `crate::iot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iot: Option<crate::iot::IotConfig>,
     /// IP-telefon: namnrymden kör en SIP-klient. Se `crate::voip`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<crate::voip::PhoneConfig>,
@@ -1986,6 +2057,7 @@ impl Default for NsConfig {
     fn default() -> Self {
         NsConfig {
             phone: None,
+            iot: None,
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),

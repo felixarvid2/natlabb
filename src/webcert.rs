@@ -49,6 +49,7 @@ pub fn supported(s: &Service) -> bool {
                 ServiceKind::Balancer,
                 ServiceEngine::Nginx | ServiceEngine::Haproxy
             )
+            | (ServiceKind::Mqtt, ServiceEngine::Mosquitto)
     )
 }
 

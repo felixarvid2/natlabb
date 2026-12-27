@@ -172,6 +172,28 @@ Begränsningar: bara IPv4 och en dator (inte delade labb), ingen LLDP-MED (telef
 
 Kräver paketen `asterisk`, `asterisk-core-sounds-en-gsm` och `baresip`.
 
+## IoT-nät med MQTT
+
+Mallen **IoT-nät med MQTT** har en mäklare, två sensorer och två styrdon i ett eget VLAN bakom en brandvägg.
+
+- **Mäklaren** är Mosquitto i datorns namnrymd, körd som en vanlig användare med egna filer under tjänstens katalog. Port 1883, eller 8883 med ett certifikat från labbets CA (**TLS** på tjänsten). Användare med lösenord, ACL per användare (ämnesmönster, läsa eller skriva) och anonyma anslutningar av eller på. Lösenorden hashas hos mäklaren, filerna kan bara ägaren läsa och de visas inte i förhandsvisningen eller loggarna.
+- **Sensorer** (temperatur, fukt, rörelse, effekt) skickar påhittade mätvärden som JSON till `iot/<namn>/data`. **Styrdon** (lampa, fläkt, lås, ventil) tar kommandon på `iot/<namn>/cmd` och skickar sitt läge till `iot/<namn>/state`. Båda skickar `online` till `iot/<namn>/status`, och mäklaren skickar `offline` åt en enhet som försvinner (sista viljan). Klienten är en egen liten MQTT 3.1.1 i programmet (`natlabb iot-agent`), som lämnar root innan den tolkar något paket.
+- **Regler** ställs in på mäklaren: när en sensors värde är över, under eller lika med ett värde skickas ett kommando till ett styrdon. Kommandot skickas när villkoret blir sant, inte vid varje mätning.
+- Fönstret **IoT** (Ctrl+K) visar enheterna med läge, senaste värdet och en kurva, knappar för kommandon och meddelandeloggen med filter på ämnet.
+
+```
+sudo natlabb iot labb.json [--json]
+sudo natlabb iot labb.json --till las --kommando unlock
+```
+
+AI-klienter har `natlabb_iot` och `natlabb_iot_command`.
+
+I mallen får kontoret nå mäklaren och enheterna, medan IoT-nätet bara når mäklarens TCP-port 8883, varken kontoret eller Internet. Kontrollen av nätet varnar för enheter utan mäklare, okända användare, ACL som stoppar enhetens eget ämne, anonyma anslutningar, avsaknad av TLS, en brandvägg eller access-lista som stoppar porten och IoT-enheter i samma nät som kontorsdatorerna.
+
+Begränsningar: bara IPv4, en mäklare per dator och en dator (inte delade labb), bara QoS 0 och 1, inga bryggor mellan mäklare. Enheter i samma VLAN når varandra. Lösenorden skickas kodade (base64) till de fasta skripten och syns därför för den som kan läsa processlistan medan nätet byggs, precis som för andra tjänster. Ansible- och containerlab-exporten sätter inte upp IoT-nätet.
+
+Kräver paketet `mosquitto`. Paketet startar en egen tjänst på datorn; Nätlabb använder den inte (`sudo systemctl disable --now mosquitto` stänger av den).
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1837,7 +1859,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 41 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop` och telefonins `natlabb_call_start` och `natlabb_get_calls`.
+Det finns 43 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop` telefonins `natlabb_call_start` och `natlabb_get_calls` och IoT-nätets `natlabb_iot` och `natlabb_iot_command`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

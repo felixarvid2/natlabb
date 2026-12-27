@@ -1752,6 +1752,7 @@ dependencies = [
  "libc",
  "regex",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "shell-words",

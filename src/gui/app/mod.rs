@@ -42,6 +42,8 @@ mod direct;
 mod features;
 #[path = "../flode_feat.rs"]
 mod flode_feat;
+#[path = "../iot_feat.rs"]
+mod iot_feat;
 #[path = "../k8s_feat.rs"]
 mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
@@ -273,6 +275,7 @@ impl eframe::App for App {
         self.traffic_windows(&ctx);
         self.flow_windows(&ctx);
         self.voip_windows(&ctx);
+        self.iot_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

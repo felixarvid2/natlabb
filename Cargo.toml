@@ -32,5 +32,7 @@ regex = "1.13.2"
 yaml-rust2 = { version = "0.13", default-features = false }
 # Klustrens hemlighet (HMAC). Finns redan i trädet genom ureq (rustls).
 ring = "0.17"
+# MQTT över TLS (se src/iot). Finns redan i trädet genom ureq.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 
 [dev-dependencies]

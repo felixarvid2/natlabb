@@ -1345,6 +1345,8 @@ pub(super) fn services_section(
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
                 ServiceKind::Pbx => super::voip_section::pbx_fields(ui, s),
+                // Mäklarens fält har en egen sektion (se `inspector_iot`).
+                ServiceKind::Mqtt => {}
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1563,6 +1565,15 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Pbx,
                     engine: ServiceEngine::Asterisk,
+                    ..Service::default()
+                });
+            }
+            if ui.button(tr("MQTT-mäklare")).clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Mqtt,
+                    engine: ServiceEngine::Mosquitto,
+                    https: true,
                     ..Service::default()
                 });
             }
@@ -2536,8 +2547,14 @@ fn https_fields(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    ui.checkbox(&mut s.https, tr("HTTPS (port 443)"))
-        .on_hover_text(trl(crate::webcert::hint()).into_owned());
+    if s.kind == ServiceKind::Mqtt {
+        ui.checkbox(&mut s.https, tr("TLS (port 8883)")).on_hover_text(tr(
+            "Mäklaren får ett certifikat från labbets CA, och enheterna kontrollerar det.",
+        ));
+    } else {
+        ui.checkbox(&mut s.https, tr("HTTPS (port 443)"))
+            .on_hover_text(trl(crate::webcert::hint()).into_owned());
+    }
     if !s.https {
         return;
     }

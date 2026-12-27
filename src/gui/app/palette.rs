@@ -128,6 +128,7 @@ impl App {
             Cmd::Trafik => self.traffic.win.open = true,
             Cmd::Floden => self.flows.win.open = true,
             Cmd::Telefoni => self.voip_open(None),
+            Cmd::Iot => self.iot_open(),
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,

@@ -1302,6 +1302,8 @@ impl App {
             Request::TrafficStatus => self.traffic_status_request(p),
             Request::CallStart { from, to, seconds } => self.call_start_request(from, to, seconds, p),
             Request::Calls => self.calls_request(p),
+            Request::Iot => self.iot_request(p),
+            Request::IotCommand { device, command } => self.iot_command_request(device, command, p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, tr("Nätet är inte byggt än.")));

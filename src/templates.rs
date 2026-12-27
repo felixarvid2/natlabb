@@ -2,7 +2,7 @@
 
 use crate::bond::{self, BondMode};
 use crate::model::{
-    Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
+    Account, Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
     FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId, Mirror,
     MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
     Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
@@ -265,6 +265,12 @@ pub fn all() -> Vec<Template> {
             build: telefoni,
         },
         Template {
+            id: "iot",
+            title: "IoT-nät med MQTT",
+            description: "Sensorer och styrdon i ett eget VLAN bakom en brandvägg. De når bara mäklaren, över TLS. En rörelsesensor tänder en lampa. Kräver paketet mosquitto.",
+            build: iot,
+        },
+        Template {
             id: "trafik",
             title: "Trafik: kontor över en smal WAN-länk",
             description: "Samtal, webb, nedladdning och säkerhetskopiering samtidigt över 2 Mbit/s, med QoS på routrarna.",
@@ -516,6 +522,113 @@ fn flode() -> Topology {
 /// Två kontor med 1 Mbit/s emellan: telefonväxel, fyra IP-telefoner på
 /// röst-VLAN 20, datorer bakom telefonerna på data-VLAN 10 och QoS på båda
 /// routrarnas sida av WAN-länken.
+fn iot() -> Topology {
+    use crate::iot::{IotKind, MqttAccess, MqttAcl, MqttRule, RuleOp};
+    let mut t = Topology {
+        name: "IoT-nät med MQTT".into(),
+        notes: "Bygg nätet och öppna IoT: sensorernas värden syns och lampan tänds när rörelsesensorn \
+                ser något. Kontoret når mäklaren, men IoT-enheterna når bara mäklaren: prova att pinga \
+                pc1 från temp. Enheter i samma VLAN når dock varandra."
+            .into(),
+        ..Topology::default()
+    };
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [400.0, 240.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [400.0, 100.0]);
+    let l = t.add_link(r, sw);
+    set(&mut t, l, r, "eth0", None);
+    set(&mut t, l, sw, "v-r1", None);
+    end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 30, 40]);
+    end(&mut t, l, r).vlans = [10u16, 30, 40]
+        .map(|vid| SubIface {
+            vid,
+            down: false,
+            addrs: vec![format!("10.0.{vid}.1/24")],
+            mtu: None,
+            vrf: String::new(),
+        })
+        .to_vec();
+    let internet = node(&mut t, NodeKind::Pc, "internet", [600.0, 100.0]);
+    let l = t.add_link(r, internet);
+    set(&mut t, l, r, "eth1", Some("203.0.113.1/24"));
+    set(&mut t, l, internet, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(internet).unwrap().ns.gateway = "203.0.113.1".into();
+
+    let cable = |t: &mut Topology, id: NodeId, name: &str, vlan: u16, host: u8| {
+        t.node_mut(id).unwrap().name = name.into();
+        let l = t.add_link(id, sw);
+        set(t, l, id, "eth0", Some(&format!("10.0.{vlan}.{host}/24")));
+        set(t, l, sw, &format!("v-{name}"), None);
+        end(t, l, sw).vlan = VlanMode::Access(vlan);
+        t.node_mut(id).unwrap().ns.gateway = format!("10.0.{vlan}.1");
+    };
+    let pc = t.add_node(NodeKind::Pc, [160.0, 100.0]);
+    cable(&mut t, pc, "pc1", 10, 10);
+    let broker = t.add_appliance(Appliance::Mqttmaklare, [160.0, 240.0]);
+    cable(&mut t, broker, "mqtt", 40, 10);
+    let mut accounts = Vec::new();
+    let mut acl = Vec::new();
+    for (name, kind, pos, host) in [
+        ("temp", IotKind::Temperatur, [160.0, 390.0], 11),
+        ("rorelse", IotKind::Rorelse, [320.0, 390.0], 12),
+        ("lampa", IotKind::Lampa, [480.0, 390.0], 21),
+        ("las", IotKind::Las, [640.0, 390.0], 22),
+    ] {
+        let appliance = if kind.is_sensor() {
+            Appliance::Sensor
+        } else {
+            Appliance::Styrdon
+        };
+        let id = t.add_appliance(appliance, pos);
+        cable(&mut t, id, name, 30, host);
+        let c = t.node_mut(id).unwrap().ns.iot.get_or_insert_default();
+        c.kind = kind;
+        c.user = name.into();
+        accounts.push(Account {
+            name: name.into(),
+            ..Account::default()
+        });
+        acl.push(MqttAcl {
+            user: name.into(),
+            topic: format!("iot/{name}/#"),
+            access: MqttAccess::ReadWrite,
+        });
+    }
+    let s = &mut t.node_mut(broker).unwrap().ns.services[0];
+    s.accounts = accounts;
+    s.mqtt_acl = acl;
+    s.mqtt_rules = [(RuleOp::Over, "0", "on"), (RuleOp::Under, "1", "off")]
+        .map(|(op, value, command)| MqttRule {
+            sensor: "rorelse".into(),
+            op,
+            value: value.into(),
+            device: "lampa".into(),
+            command: command.into(),
+        })
+        .to_vec();
+
+    let zone = |name: &str, iface: &str, policy| FirewallZone {
+        name: name.into(),
+        ifaces: vec![iface.into()],
+        policy,
+    };
+    let ns = &mut t.node_mut(r).unwrap().ns;
+    ns.firewall_zones = vec![
+        zone("kontor", "eth0.10", FirewallAction::Allow),
+        zone("iot", "eth0.30", FirewallAction::Deny),
+        zone("maklare", "eth0.40", FirewallAction::Deny),
+        zone("internet", "eth1", FirewallAction::Deny),
+    ];
+    ns.firewall_rules = vec![FirewallRule {
+        in_zone: "iot".into(),
+        out_zone: "maklare".into(),
+        proto: FirewallProto::Tcp,
+        port: crate::iot::TLS_PORT,
+        action: FirewallAction::Allow,
+        ..FirewallRule::default()
+    }];
+    t
+}
+
 fn telefoni() -> Topology {
     use crate::trafik::{Kind, Profile, Stream, Traffic};
     let mut t = Topology {
@@ -3187,6 +3300,7 @@ mod tests {
                 "bgp",
                 "qos",
                 "telefoni",
+                "iot",
                 "trafik",
                 "flode",
                 "tradlost",

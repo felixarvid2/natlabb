@@ -483,6 +483,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// IoT: sensorer och styrdon i det byggda nätet, deras värden, eller ett
+    /// kommando till ett styrdon (kräver root för kommandon).
+    Iot {
+        file: PathBuf,
+        /// Styrdonet som får kommandot.
+        #[arg(long = "till", requires = "command")]
+        to: Option<String>,
+        /// Kommandot: on, off, lock, unlock, open eller close.
+        #[arg(long = "kommando", requires = "to")]
+        command: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
     Sdwan {
         file: PathBuf,
@@ -502,6 +516,9 @@ enum Command {
     /// Intern: gör talet en IP-telefon skickar.
     #[command(hide = true, name = "telefon-ljud")]
     TelefonLjud { dir: String, number: String },
+    /// Intern: IoT-enheternas klient och regelmotor i en namnrymd.
+    #[command(hide = true, name = "iot-agent")]
+    IotAgent { args: Vec<String> },
     /// Intern: trafikgeneratorns klient i en enhets namnrymd.
     #[command(hide = true, name = "trafik-klient")]
     TrafikKlient,
@@ -1813,6 +1830,13 @@ mod natlabb_cli {
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
             Command::TelefonLjud { dir, number } => natlabb::voip::phone::write_sound(&dir, &number),
+            Command::IotAgent { args } => natlabb::iot::agent::main(&args),
+            Command::Iot {
+                file,
+                to,
+                command,
+                json,
+            } => iot(&file, to.as_deref(), command.as_deref(), json),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1909,6 +1933,37 @@ mod natlabb_cli {
             say!("{}", trf(format!("Insamlare: {name}")));
             for line in view::lines(&summary) {
                 say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn iot(
+        file: &std::path::Path,
+        to: Option<&str>,
+        command: Option<&str>,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::iot::{self, state};
+        let t = load_checked(file)?;
+        only_here(&t, "IoT")?;
+        if !iot::used(&t) {
+            bail!("Ritningen har inga IoT-enheter.");
+        }
+        if let (Some(to), Some(command)) = (to, command) {
+            if !is_root() {
+                bail!("Kör med sudo: sudo natlabb iot FIL --till ENHET --kommando on");
+            }
+            state::send(&natlabb::speedtest::run_local, &t, to, command).map_err(anyhow::Error::msg)?;
+            say!("{}", trf(format!("Skickade {command} till {to}.")));
+            return Ok(());
+        }
+        let r = state::read(&natlabb::speedtest::run_local, &t);
+        if json {
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        } else {
+            for line in r.lines() {
+                println!("{}", trl(&line));
             }
         }
         Ok(())

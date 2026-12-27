@@ -63,6 +63,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     access_lists(&mut o, t);
     services(&mut o, t);
     telephony(&mut o, t);
+    iot_devices(&mut o, t);
     kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -1832,17 +1833,36 @@ fn service_details(s: &Service) -> Vec<String> {
         }
         ServiceKind::Radius => push(tr("användare"), accounts(s)),
         ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
+        ServiceKind::Mqtt => {
+            push(tr("användare"), accounts(s));
+            push(
+                tr("anonyma"),
+                tr(if s.mqtt_anonymous { "tillåtna" } else { "nekas" }).to_string(),
+            );
+            push(tr("TLS"), tr(if s.https { "ja" } else { "nej" }).to_string());
+            push(tr("ACL-rader"), count(s.mqtt_acl.len()));
+            push(tr("regler"), count(s.mqtt_rules.len()));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
     d
 }
 
+/// Ett antal, tomt när det är noll.
+fn count(n: usize) -> String {
+    if n == 0 { String::new() } else { n.to_string() }
+}
+
 fn services(o: &mut String, t: &Topology) {
     let mut rows = Vec::new();
     for n in &t.nodes {
         for s in &n.ns.services {
-            let port = if s.port == 0 { s.engine.port() } else { s.port };
+            let port = match s.kind {
+                ServiceKind::Mqtt => crate::services::port(s),
+                _ if s.port == 0 => s.engine.port(),
+                _ => s.port,
+            };
             rows.push(vec![
                 n.name.clone(),
                 tr(s.kind.label()).to_string(),
@@ -1904,6 +1924,40 @@ fn telephony(o: &mut String, t: &Topology) {
         &rows,
     );
     section(o, tr("IP-telefoner"), b);
+}
+
+/// IoT-enheterna. Lösenorden visas aldrig.
+fn iot_devices(o: &mut String, t: &Topology) {
+    let rows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let c = n.ns.iot.as_ref()?;
+            Some(vec![
+                n.name.clone(),
+                tr(c.kind.label()).to_string(),
+                name(&c.user).unwrap_or_default(),
+                name(&crate::iot::base_topic(n)).unwrap_or_default(),
+                crate::iot::broker_of(t, n).map_or(String::new(), |b| b.0.name.clone()),
+            ])
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Slag"),
+            tr("Användare"),
+            tr("Ämne"),
+            tr("Mäklare"),
+        ],
+        &rows,
+    );
+    section(o, tr("IoT-enheter"), b);
 }
 
 fn kubernetes(o: &mut String, t: &Topology) {
@@ -2211,6 +2265,11 @@ mod tests {
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
         let phone = t.add_appliance(Appliance::Iptelefon, [300.0, 200.0]);
+        let sensor = t.add_appliance(Appliance::Sensor, [700.0, 200.0]);
+        plant(
+            &mut t.node_mut(sensor).unwrap().ns.iot.as_mut().unwrap().password,
+            secret(),
+        );
         plant(
             &mut t.node_mut(phone).unwrap().ns.phone.as_mut().unwrap().password,
             secret(),

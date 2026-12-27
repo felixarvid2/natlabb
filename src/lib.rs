@@ -52,6 +52,7 @@ pub mod ids;
 pub mod inspect;
 pub mod ios;
 pub mod ios_shell;
+pub mod iot;
 pub mod ipsec;
 pub mod ipsec_cert;
 pub mod isis;
