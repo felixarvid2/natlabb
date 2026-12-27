@@ -847,7 +847,8 @@ pub fn problems(t: &Topology) -> Vec<(bool, Option<NodeId>, String)> {
         out.push((
             false,
             None,
-            "wireguard-tools är inte installerat på den här datorn, så inga SD-WAN-tunnlar kan byggas.".into(),
+            "wireguard-tools är inte installerat på den här datorn, så inga SD-WAN-tunnlar kan byggas."
+                .into(),
         ));
     }
     out
