@@ -64,13 +64,13 @@ jobs:
 
   # Testerna delas på sex maskiner, ett i taget, eftersom de tar närmare en timme på en.
   integration:
-    name: integration (${{ matrix.del }} av 6)
+    name: integration (${{ matrix.del }} av 9)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        del: [1, 2, 3, 4, 5, 6]
+        del: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -136,7 +136,7 @@ jobs:
             | jq -r 'select(.executable != null and .profile.test == true) | .executable' | sort \
             | while read -r exe; do "$exe" --list --format terse | sed -n "s|: test$||;T;s|^|$exe |p"; done \
             > "$RUNNER_TEMP/alla.txt"
-          awk -v del=${{ matrix.del }} 'NR % 6 == del % 6' "$RUNNER_TEMP/alla.txt" > "$RUNNER_TEMP/real-tests.txt"
+          awk -v del=${{ matrix.del }} 'NR % 9 == del % 9' "$RUNNER_TEMP/alla.txt" > "$RUNNER_TEMP/real-tests.txt"
           cat "$RUNNER_TEMP/real-tests.txt"
           test -s "$RUNNER_TEMP/real-tests.txt"
       - name: Riktiga nättester (root)
