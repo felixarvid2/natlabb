@@ -532,6 +532,11 @@ pub fn install_argv(packages: &[&str]) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    // stayrtr rekommenderar rpki-client, som med en tidtagare hämtar data från
+    // internet. RPKI-servern i labbet använder bara ritningens ROA:er.
+    if packages.contains(&"stayrtr") {
+        v.push("--no-install-recommends".into());
+    }
     // Program utan vanligt paket (az) har tomt paketnamn och hoppas över.
     v.extend(packages.iter().filter(|p| !p.is_empty()).map(|p| p.to_string()));
     v
@@ -653,5 +658,9 @@ mod tests {
         );
         assert_eq!(v[0], "env");
         assert_eq!(install_argv(&["curl", ""]).last().unwrap(), "curl");
+        assert!(!v.contains(&"--no-install-recommends".to_string()));
+        let v = install_argv(&["stayrtr"]);
+        assert!(v.contains(&"--no-install-recommends".to_string()));
+        assert_eq!(crate::allow::check(&v), Ok(()));
     }
 }
