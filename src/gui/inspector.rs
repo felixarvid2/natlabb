@@ -22,6 +22,8 @@ mod evpn_ui;
 mod flode_ui;
 #[path = "inspector_isis.rs"]
 mod isis_ui;
+#[path = "inspector_matvarden.rs"]
+mod mat_ui;
 #[path = "inspector_mcast.rs"]
 mod mcast_ui;
 #[path = "inspector_mpls.rs"]
@@ -186,6 +188,10 @@ pub enum InspectorAction {
     /// Öppna kabeln eller gränssnittet i Wireshark.
     /// Öppnar fönstret Kubernetes.
     OpenKubernetes,
+    OpenMetrics,
+    OpenGrafana,
+    /// Kopiera Grafanas adminlösenord (nodens namn).
+    GrafanaPassword(String),
     /// Öppnar fönstret SD-WAN.
     OpenSdwan,
     /// Öppnar fönstret SIEM.
@@ -902,10 +908,11 @@ fn node_view(
     }
     k8s_section::section(ui, topo, id, info, actions);
     flode_ui::section(ui, topo, id, info, actions);
+    mat_ui::section(ui, topo, id, info, actions);
     sdwan_section::section(ui, topo, id, actions);
     siem_section::section(ui, topo, id, actions);
     if let Some(n) = topo.node_mut(id) {
-        if kind == NodeKind::Container && n.container.k8s.is_none() {
+        if kind == NodeKind::Container && n.container.k8s.is_none() && !n.container.grafana {
             live::container_section(ui, n, id, info, actions);
         }
 

@@ -1635,6 +1635,35 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32)
 pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
     match appliance {
         Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
+        Appliance::Prometheus => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En kurva på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let at = |x: f32, y: f32| c + vec2(x, y) * s;
+            painter.add(Shape::line(
+                vec![
+                    at(-0.16, 0.06),
+                    at(-0.08, -0.04),
+                    at(0.0, 0.03),
+                    at(0.08, -0.08),
+                    at(0.16, -0.02),
+                ],
+                st,
+            ));
+        }
+        Appliance::Grafana => {
+            // En container med tre staplar.
+            paint_icon(painter, rect, NodeKind::Container, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.26);
+            let st = Stroke::new((s * 0.05).max(1.0), color);
+            for (i, h) in [0.10, 0.20, 0.15].into_iter().enumerate() {
+                let x = (i as f32 - 1.0) * s * 0.08;
+                painter.line_segment([c + vec2(x, 0.0), c + vec2(x, -h * s)], st);
+            }
+        }
         Appliance::Kubernetes => {
             // En container med ett sjukantigt hjul.
             paint_icon(painter, rect, NodeKind::Container, color);

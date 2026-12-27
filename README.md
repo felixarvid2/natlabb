@@ -172,6 +172,29 @@ Begränsningar: bara IPv4 och en dator (inte delade labb), ingen LLDP-MED (telef
 
 Kräver paketen `asterisk`, `asterisk-core-sounds-en-gsm` och `baresip`.
 
+## Mätvärden med Prometheus och Grafana
+
+Slå på **Mätvärden** på en enhet (egenskapspanelen) och lägg till **Prometheus** från paletten på en dator
+i samma nät. Vid bygget startar Nätlabb en egen liten exportör i varje mätt enhets namnrymd (port 9100, inte som
+root): byte, paket, fel och tapp per gränssnitt, om gränssnittet är uppe, antal rutter och grannar, TCP-uttag,
+om tjänsterna lyssnar, OSPF- och BGP-grannar och ping eller HTTP-prober till mål du väljer. `prometheus-node-exporter`
+används inte, eftersom den visar datorns egna värden i varje namnrymd.
+
+* Prometheus körs i enhetens namnrymd som användaren `prometheus`, med egna data under `/run/natlabb`. Hur länge
+  och hur mycket som sparas är begränsat. Mållistan följer ritningen utan omstart.
+* Larmregler (enhet nere, länk nere, routinggranne nere, förlust, svarstid) ställs in på tjänsten. Larmen syns på
+  enheterna och i fönstret **Mätvärden**. Ingenting skickas ut ur labbet.
+* Fönstret **Mätvärden** visar tidsserier med färdiga frågor och ett PromQL-fält.
+* `sudo natlabb matt labb.json --fraga 'natlabb_interface_up' [--minuter N] [--json]` frågar från terminalen, och
+  MCP-verktyget `natlabb_metrics` gör samma sak.
+* **Grafana** (kräver Docker eller Podman) är en container med en fast version av `grafana/grafana`, två färdiga
+  paneler (Nätöversikt och En enhet) och anonym läsåtkomst. Adminlösenordet slumpas vid bygget. **Öppna Grafana**
+  startar en vidarekoppling som bara lyssnar på 127.0.0.1 och slutar med programmet. Utan Docker eller Podman
+  fungerar allt annat. Det går bara när Grafana körs på samma dator.
+
+Mallen **Mätvärden med Prometheus och Grafana** visar allt. Exporten till Ansible och containerlab tar inte med
+mätvärdena eller Grafanas paneler och säger det.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1933,7 +1956,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 44 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 45 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

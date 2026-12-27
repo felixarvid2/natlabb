@@ -404,6 +404,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::monitor::is_monitor(s) {
         return crate::monitor::monitor_config(n, index);
     }
+    if crate::matvarden::is_prometheus(s) {
+        return crate::matvarden::config(n, index);
+    }
     // Mailserverns filer behöver ritningen; planen anropar `crate::mail`.
     if crate::mail::is_mail(s)
         || crate::ldap::is_ldap(s)
@@ -502,6 +505,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::rpki::is_server(s) {
         return crate::rpki::setup_argv(n, index);
     }
+    if crate::matvarden::is_prometheus(s) {
+        return crate::matvarden::setup_argv(n, index);
+    }
     // Filservern och e-posten behöver labbets namn; planen anropar dem själv.
     if crate::mail::is_mail(s)
         || crate::radius::is_radius(s)
@@ -598,6 +604,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::start_argv(n, index);
+    }
+    if crate::matvarden::is_prometheus(s) {
+        return crate::matvarden::start_argv(n, index);
     }
     if crate::vpn::is_openvpn(s) {
         return crate::vpn::openvpn_start_argv(n, index);
@@ -762,7 +771,7 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) || crate::rpki::is_server(s) {
         return vec![("error.log", p.error)];
     }
-    if crate::flode::is_collector(s) {
+    if crate::flode::is_collector(s) || crate::matvarden::is_prometheus(s) {
         return vec![("error.log", p.error)];
     }
     // Beslutsloggen skickas till loggservern av loggsändaren.
@@ -942,6 +951,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Prometheus startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::matvarden::start_script()
+        && *name == crate::matvarden::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // OpenVPN:s startskript skriver pid-filen i tjänstekatalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::vpn::openvpn_start_script()
@@ -995,8 +1012,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
             Some(crate::flode::EXPORT_COMMAND) => Some(format!("startar flödesexporten på {ns}")),
             Some(crate::siem::COLLECTOR_COMMAND) => Some(format!("startar SIEM:et på {ns}")),
             Some(crate::siem::SOURCE_COMMAND) => Some(format!("startar loggkällan till SIEM på {ns}")),
+            Some(crate::matvarden::EXPORTER_COMMAND) => Some(format!("startar mätvärdesexportören på {ns}")),
             _ => None,
         };
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::matvarden::start_script()
+        && *name == crate::matvarden::START_NAME
+    {
+        return Some(format!("startar Prometheus på {ns}"));
     }
     // Databasservern startar med ett fast skript (den får inte köras som root).
     if let ["sh", "-c", script, name, ..] = &a[4..]

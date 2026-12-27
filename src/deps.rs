@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 67] = [
+static TOOLS: [Tool; 68] = [
     tool(
         "ip",
         "iproute2",
@@ -183,6 +183,12 @@ static TOOLS: [Tool; 67] = [
         false,
     ),
     tool("snmpd", "snmpd", "kör SNMP-agenterna i labben", false),
+    tool(
+        "prometheus",
+        "prometheus",
+        "samlar labbets mätvärden (Prometheus)",
+        false,
+    ),
     tool(
         "snmpget",
         "snmp",

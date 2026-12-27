@@ -1356,6 +1356,7 @@ pub(super) fn services_section(
                 ServiceKind::Siem => {
                     ui.weak(tr("Tar emot syslog på UDP och TCP 514."));
                 }
+                ServiceKind::Prometheus => super::mat_ui::prom_fields(ui, &mut s.prometheus, actions),
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1665,6 +1666,18 @@ pub(super) fn services_section(
                     kind: ServiceKind::AccessGateway,
                     engine: ServiceEngine::Nginx,
                     zt: Some(Default::default()),
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Prometheus")
+                .on_hover_text(tr("Samlar mätvärden från enheterna och larmar"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Prometheus,
+                    engine: ServiceEngine::Prometheus,
                     ..Service::default()
                 });
             }

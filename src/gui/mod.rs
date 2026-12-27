@@ -14,6 +14,7 @@ mod inspector;
 mod inspector_switch;
 mod kommandorad_win;
 mod machines_win;
+mod matvarden_win;
 mod overview_win;
 pub mod packetflow_win;
 mod siem_win;

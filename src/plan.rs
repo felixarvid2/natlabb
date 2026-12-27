@@ -27,6 +27,7 @@ use crate::k8s;
 use crate::ldap;
 use crate::lldp;
 use crate::mail;
+use crate::matvarden::{self, grafana};
 use crate::mcast;
 use crate::mlag;
 use crate::model::{
@@ -746,6 +747,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .iter()
         .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id) && k8s::of(n).is_none())
     {
+        if n.container.grafana {
+            // Utan motor byggs noden som en tom namnrymd (validate säger till).
+            if grafana::engine_ok(n.container.engine) {
+                let url = grafana::data_source(t, n).unwrap_or_else(|| "http://127.0.0.1:9090".into());
+                c.push(cmd_v(grafana::prepare_argv(&n.name, &url)));
+                c.push(cmd_v(container::pull_argv(n.container.engine, grafana::IMAGE)));
+                c.push(cmd_v(grafana::run_for(n, opts.mark.as_deref())));
+            }
+            continue;
+        }
         c.push(cmd_v(container::pull_argv(
             n.container.engine,
             n.container.image.trim(),
@@ -758,7 +769,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Namnrymder
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        if n.attaches_netns() {
+        if n.attaches_netns() && (!n.container.grafana || grafana::engine_ok(n.container.engine)) {
             // Containerns egen namnrymd får nodens namn.
             c.push(cmd_v(container::attach_argv(n)));
         } else {
@@ -2047,6 +2058,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
     });
     let mut dnssec_starts: Vec<Cmd> = Vec::new();
+    // Prometheus mål och regler skrivs före starten; en server som redan kör
+    // läser om dem.
+    for (id, index) in matvarden::servers(t) {
+        let listed = sel.node(id) || sel.svc.contains(&id) || sel.metrics_files.contains(&id);
+        if let Some(n) = t.node(id).filter(|_| listed && t.is_here(id)) {
+            c.push(cmd_v(matvarden::files_argv(t, n, index)));
+        }
+    }
     for n in t
         .nodes
         .iter()
@@ -2250,6 +2269,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Loggkällor till SIEM", c));
     steps.extend(step("Flödesexport", flow_up(t, sel)));
+    let mut c = Vec::new();
+    for s in matvarden::setups(t) {
+        if sel.node(s.node) || sel.metrics.contains(&s.node) {
+            c.push(cmd_v(s.setup));
+            c.push(in_ns_v(Some(&s.name), s.start));
+        }
+    }
+    steps.extend(step("Mätvärden", c));
     steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
     Plan {
@@ -2888,6 +2915,10 @@ struct Sel {
     siem: HashSet<NodeId>,
     /// Orörda noder vars brandvägg ska skrivas om (loggen till SIEM).
     fw: HashSet<NodeId>,
+    /// Orörda noder vars mätvärdesexportör ska startas om.
+    metrics: HashSet<NodeId>,
+    /// Prometheus-servrar vars mål eller regler ska skrivas om.
+    metrics_files: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2929,6 +2960,8 @@ impl Sel {
             zt_protect: HashSet::new(),
             siem: HashSet::new(),
             fw: HashSet::new(),
+            metrics: HashSet::new(),
+            metrics_files: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2983,6 +3016,8 @@ impl Sel {
             zt_protect: nodes(&self.zt_protect),
             siem: nodes(&self.siem),
             fw: nodes(&self.fw),
+            metrics: nodes(&self.metrics),
+            metrics_files: nodes(&self.metrics_files),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -3036,6 +3071,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.lldp = n.lldp;
                 // Flödesexporten startas om för sig.
                 o2.flow_export = n.flow_export.clone();
+                // Grafanas filer och monteringar ligger fast: byt ut noden.
+                if n.container.grafana
+                    && crate::matvarden::grafana::data_source(old, o)
+                        != crate::matvarden::grafana::data_source(new, n)
+                {
+                    dn.insert(o.id);
+                }
+                // Exportören också.
+                o2.metrics = n.metrics.clone();
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -3347,6 +3391,38 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|(_, n)| n.id)
         .collect();
 
+    // Exportörerna startas om när det de mäter ändras.
+    let metrics: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let new_setup = crate::matvarden::exporter_setup(new, n);
+            crate::matvarden::exporter_setup(old, o) != new_setup
+                || (new_setup.is_some()
+                    && old
+                        .links
+                        .iter()
+                        .chain(new.links.iter())
+                        .any(|l| dl.contains(&l.id) && l.ends_for(n.id).is_some()))
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    // Målen och reglerna skrivs om när de ändras, utan omstart.
+    let metrics_files: HashSet<NodeId> = matvarden::servers(new)
+        .into_iter()
+        .filter(|(id, index)| {
+            let files = |t: &Topology| t.node(*id).map(|n| matvarden::files_argv(t, n, *index));
+            old.node(*id).is_none_or(|o| {
+                o.ns.services
+                    .get(*index)
+                    .is_none_or(|s| !matvarden::is_prometheus(s))
+            }) || files(old) != files(new)
+        })
+        .map(|(id, _)| id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -3618,6 +3694,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             zt_protect: zt_protect.clone(),
             siem: siem.clone(),
             fw: fw.clone(),
+            metrics: metrics.clone(),
+            metrics_files: metrics_files.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3690,6 +3768,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             zt_protect: zt_protect.clone(),
             siem: siem.clone(),
             fw: fw.clone(),
+            metrics: metrics.clone(),
+            metrics_files: metrics_files.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3755,6 +3835,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             zt_protect,
             siem,
             fw,
+            metrics,
+            metrics_files,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -4051,6 +4133,30 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Flödesexport", c));
+
+    let mut c = Vec::new();
+    for s in matvarden::setups(t) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.metrics.contains(&s.node)) {
+            continue;
+        }
+        c.push(ign(cmd_v(matvarden::exporter_stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &matvarden::exporter_dir(&s.name)])));
+        if !has_services(n) && gre::teardown_argv(n).is_empty() {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    for n in t.nodes.iter().filter(|n| n.container.grafana && dirty(n.id)) {
+        c.push(ign(cmd(&["rm", "-rf", &grafana::dir(&n.name)])));
+        if !has_services(n) {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Mätvärden", c));
 
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.

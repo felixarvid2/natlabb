@@ -821,6 +821,15 @@ pub fn export(t: &Topology) -> Bundle {
             n.ns.services.retain(|s| !crate::siem::is_siem(s));
             skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));
         }
+        if n.metrics.take().is_some() {
+            skipped.push(format!("{}: mätvärdesexportören (körs bara i Nätlabb)", n.name));
+        }
+        if n.container.grafana {
+            skipped.push(format!(
+                "{}: Grafanas datakälla och paneler (körs bara i Nätlabb)",
+                n.name
+            ));
+        }
         if n.flow_export.take().is_some() {
             skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
         }
