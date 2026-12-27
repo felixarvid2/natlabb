@@ -152,6 +152,7 @@ impl MetricsWindow {
         egui::Window::new(tr("Mätvärden"))
             .open(&mut open)
             .default_width(560.0)
+            .default_pos(egui::pos2(230.0, 90.0))
             .vscroll(true)
             .show(ctx, |ui| ask = self.contents(ui, topo, built));
         self.open = open;
