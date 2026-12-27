@@ -477,6 +477,21 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("trafikgeneratorn tar inga argument".into())
             };
         }
+        // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
+        if let Some(c) = argv.get(1).filter(|c| {
+            [
+                crate::flode::COLLECTOR_COMMAND,
+                crate::flode::EXPORT_COMMAND,
+                crate::flode::RELAY_COMMAND,
+            ]
+            .contains(&c.as_str())
+        }) {
+            return if crate::flode::args_ok(c, &argv[2..], ctx.in_ns) {
+                Ok(())
+            } else {
+                Err("flödesprogrammen tar bara planens argument".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -1024,6 +1039,8 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
         number(a, 1..65536) && number(b, 1..65536) && a.parse::<u32>().ok() <= b.parse::<u32>().ok()
     };
     let uplink = crate::wan::UPLINK_TABLE..crate::wan::UPLINK_TABLE + crate::wan::MAX_UPLINKS as u32;
+    let classes = crate::sdwan::BASE..crate::sdwan::BASE + crate::sdwan::MAX_CLASSES as u32;
+    let class_prio = crate::sdwan::PRIO..crate::sdwan::PRIO + crate::sdwan::MAX_CLASSES as u32;
     // `nop` är ankaret efter route-mapens hopp.
     let (rest, nop) = match rest.split_last() {
         Some((&"nop", head)) => (head, true),
@@ -1038,6 +1055,7 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
         let ok = match key {
             "priority" => {
                 prio = number(value, routemap.clone())
+                    || number(value, class_prio.clone())
                     || number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
                 prio
             }
@@ -1050,11 +1068,18 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
                 ip.parse::<std::net::IpAddr>().is_ok() && len.is_none_or(|l| number(l, 0..129))
             }
             "iif" => crate::frr::iface_name_ok(value),
-            "fwmark" => number(value, uplink.clone()) || number(value, marks.clone()),
+            "fwmark" => {
+                number(value, uplink.clone())
+                    || number(value, marks.clone())
+                    || number(value, classes.clone())
+            }
             "ipproto" => matches!(value, "tcp" | "udp" | "icmp" | "ipv6-icmp"),
             "sport" | "dport" => ports(value),
             "table" => {
-                table = value == "main" || number(value, policy.clone()) || number(value, uplink.clone());
+                table = value == "main"
+                    || number(value, policy.clone())
+                    || number(value, uplink.clone())
+                    || number(value, classes.clone());
                 table
             }
             "suppress_prefixlength" => value == "0",
@@ -1300,6 +1325,10 @@ fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
         return ports
             .iter()
             .try_for_each(|p| protect_attach(ctx, p, "portspeglingen"));
+    }
+    // sFlow till flödesinsamlaren: exakt planens form.
+    if let Some(br) = crate::flode::parse_sflow(args) {
+        return protect(ctx, &br, "ovs-vsctl");
     }
     for seg in args.split(|a| a == "--") {
         let mut s = seg;
@@ -2893,6 +2922,10 @@ enum Script {
     WanWatch,
     WanStop,
     WanShow,
+    SdwanWg,
+    SdwanStart,
+    SdwanDown,
+    SdwanShow,
     FaultProbe,
     VrrpCrash,
     VrrpClean,
@@ -3238,6 +3271,10 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::wan::watch_script(), Script::WanWatch),
             (crate::wan::stop_script(), Script::WanStop),
             (crate::wan::show_script(), Script::WanShow),
+            (crate::sdwan::wg_setup_script(), Script::SdwanWg),
+            (crate::sdwan::start_script(), Script::SdwanStart),
+            (crate::sdwan::down_script(), Script::SdwanDown),
+            (crate::sdwan::show_script(), Script::SdwanShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -3372,6 +3409,18 @@ fn vrrp_dir(d: &str) -> R {
             "keepalived-katalogen {} ligger inte under {}",
             short(d),
             crate::vrrp::RUN_DIR
+        ))
+    }
+}
+
+fn sdwan_dir(d: &str) -> R {
+    if crate::sdwan::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "katalogen {} ligger inte under {}",
+            short(d),
+            crate::sdwan::RUN_DIR
         ))
     }
 }
@@ -4353,6 +4402,49 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             [n, dir] if n == crate::vrrp::STOP_NAME => vrrp_dir(dir),
             _ => Err("keepaliveds stoppskript tar nodens katalog".into()),
         },
+        Script::SdwanWg => {
+            need_ns(ctx, "SD-WAN:s tunnlar")?;
+            match rest {
+                [n, dir, conf, iface, addr] if n == crate::sdwan::WG_SETUP_NAME => {
+                    sdwan_dir(dir)?;
+                    base64_ok(conf)?;
+                    let inner = addr
+                        .strip_suffix("/31")
+                        .and_then(|a| a.parse::<std::net::Ipv4Addr>().ok())
+                        .is_some_and(|a| a.octets()[..2] == [100, 100]);
+                    if crate::sdwan::iface_ok(iface) && inner {
+                        Ok(())
+                    } else {
+                        Err("SD-WAN-tunneln har fel gränssnitt eller adress".into())
+                    }
+                }
+                _ => Err("skriptet för SD-WAN-tunneln har fel argument".into()),
+            }
+        }
+        Script::SdwanStart => {
+            need_ns(ctx, "SD-WAN-agenten")?;
+            match rest {
+                [n, dir, exe, config] if n == crate::sdwan::START_NAME && *exe == crate::rstpd::exe() => {
+                    sdwan_dir(dir)?;
+                    base64_ok(config)
+                }
+                _ => Err("SD-WAN-agenten får bara startas med nodens katalog och det här programmet".into()),
+            }
+        }
+        Script::SdwanDown => {
+            need_ns(ctx, "SD-WAN:s nedrivning")?;
+            match rest {
+                [n, dir] if n == crate::sdwan::DOWN_NAME => sdwan_dir(dir),
+                _ => Err("SD-WAN:s nedrivning tar nodens katalog".into()),
+            }
+        }
+        Script::SdwanShow => {
+            need_ns(ctx, "SD-WAN:s läge")?;
+            match rest {
+                [n, dir] if n == crate::sdwan::SHOW_NAME => sdwan_dir(dir),
+                _ => Err("skriptet för SD-WAN:s läge tar nodens katalog".into()),
+            }
+        }
         Script::VrrpShow => {
             need_ns(ctx, "keepaliveds skript för tillståndet")?;
             match rest {

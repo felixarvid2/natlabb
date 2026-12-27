@@ -115,10 +115,21 @@ enum Command {
         #[command(subcommand)]
         cmd: ExportCmd,
     },
-    /// Gör en ritning av en fil från ett annat verktyg.
+    /// Gör en ritning av en fil från ett annat verktyg, eller av inställningar
+    /// från Cisco, Junos och RouterOS. Lösenord och nycklar tas aldrig med.
+    #[command(args_conflicts_with_subcommands = true)]
     Import {
         #[command(subcommand)]
-        cmd: ImportCmd,
+        cmd: Option<ImportCmd>,
+        /// Filer eller mappar med inställningar.
+        files: Vec<PathBuf>,
+        /// Format för filerna. Utan (`auto`) känns varje fils format igen.
+        #[arg(long = "fran", value_name = "FORMAT", default_value = "auto",
+              value_parser = ["auto", "cisco", "junos", "routeros"])]
+        from: String,
+        /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
     },
     /// Gör en ritning av Ciscos `show running-config` (IOS och IOS-XE).
     /// Lösenord och nycklar tas aldrig med. Inget byggs.
@@ -134,6 +145,11 @@ enum Command {
     Uppdrag {
         #[command(subcommand)]
         cmd: UppdragCmd,
+    },
+    /// Klassrumsläget: rätta en mapp med inlämningar och gör elevfiler.
+    Klassrum {
+        #[command(subcommand)]
+        cmd: KlassrumCmd,
     },
     /// Slumpa ett felsökningsuppdrag och skriv det som en uppdragsfil.
     Ovning {
@@ -360,6 +376,24 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: flödesinsamlaren (NetFlow, IPFIX, sFlow) i en nods namnrymd.
+    #[command(hide = true, name = "flode-insamlare")]
+    FlodeInsamlare {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skickar flöden från en nods eller switchs gränssnitt.
+    #[command(hide = true, name = "flode-export")]
+    FlodeExport {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: lämnar Open vSwitchs sFlow vidare till insamlaren.
+    #[command(hide = true, name = "flode-rela")]
+    FlodeRela {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: startar och stoppar `lldpd` och läser grannarna.
     #[command(hide = true)]
     Lldp {
@@ -418,6 +452,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Flöden i det byggda nätet: topplistor och vem som pratar med vem, ur
+    /// flödesinsamlaren (kräver root).
+    Flode {
+        file: PathBuf,
+        /// Senaste minuterna (1-30).
+        #[arg(long = "minuter", default_value_t = 5)]
+        minutes: u32,
+        /// Bara flöden till eller från enheten.
+        #[arg(long = "nod")]
+        node: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
+    Sdwan {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Intern: SD-WAN-agenten i en routers namnrymd.
+    #[command(hide = true, name = "sdwan-agent")]
+    SdwanAgent { dir: String },
     /// Intern: trafikgeneratorns mottagare i en enhets namnrymd.
     #[command(hide = true, name = "trafik-svar")]
     TrafikSvar,
@@ -450,6 +508,26 @@ enum AzureCmd {
 }
 
 #[derive(Subcommand)]
+enum KlassrumCmd {
+    /// Rätta alla inlämningar (.natsvar) i MAPP mot lärarfilen UPPDRAG.
+    Ratta {
+        uppdrag: PathBuf,
+        mapp: PathBuf,
+        /// Skriv resultatet som JSON.
+        #[arg(long, conflicts_with = "csv")]
+        json: bool,
+        /// Skriv resultatet som CSV.
+        #[arg(long)]
+        csv: bool,
+        /// Skriv också en HTML-rapport hit (skriver inte över).
+        #[arg(long)]
+        html: Option<PathBuf>,
+    },
+    /// Skriv elevfilen av lärarfilen UPPDRAG till UT (skriver inte över).
+    Elevfil { uppdrag: PathBuf, ut: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum UppdragCmd {
     /// Visa vad uppdraget går ut på och vad ett bygge av det kör. Ledtrådar visas inte.
     Visa { file: PathBuf },
@@ -460,6 +538,24 @@ enum UppdragCmd {
         /// Vilken uppgift, från 1.
         #[arg(long = "uppgift", default_value_t = 1)]
         task: usize,
+    },
+    /// Skriv en inlämning till läraren: en labbfil per uppgift, i ordning.
+    LamnaIn {
+        file: PathBuf,
+        #[arg(required = true)]
+        labs: Vec<PathBuf>,
+        /// Inlämningsfilen (.natsvar, skriver inte över).
+        #[arg(long = "ut")]
+        out: PathBuf,
+        /// Ditt namn (får utelämnas).
+        #[arg(long = "namn", default_value = "")]
+        name: String,
+        /// Svar på frågorna, i ordning.
+        #[arg(long = "svar")]
+        answers: Vec<String>,
+        /// Ta med resultat från det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
     },
     /// Rätta labbfilen LAB mot uppgiftens mål.
     Check {
@@ -685,7 +781,8 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, MachinesCmd, SnapshotCmd, UppdragCmd,
+        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd,
+        SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
@@ -1547,6 +1644,7 @@ mod natlabb_cli {
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
             Command::Uppdrag { cmd } => uppdrag_cmd(cmd),
+            Command::Klassrum { cmd } => klassrum_cmd(cmd),
             Command::Ovning {
                 level,
                 seed,
@@ -1554,8 +1652,19 @@ mod natlabb_cli {
                 out,
             } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
-            Command::Import { cmd } => import_cmd(cmd),
-            Command::ImportCisco { files, out } => import_cisco(&files, out),
+            Command::Import {
+                cmd: Some(cmd),
+                files: _,
+                from: _,
+                out: _,
+            } => import_cmd(cmd),
+            Command::Import {
+                cmd: None,
+                files,
+                from,
+                out,
+            } => import_config(&files, &from, out),
+            Command::ImportCisco { files, out } => import_config(&files, "cisco", out),
             Command::Faulttest {
                 file,
                 fel,
@@ -1667,7 +1776,18 @@ mod natlabb_cli {
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
+            Command::FlodeInsamlare { args } => natlabb::flode::collector::main(&args),
+            Command::FlodeExport { args } => natlabb::flode::export::main(&args),
+            Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Flode {
+                file,
+                minutes,
+                node,
+                json,
+            } => flode(&file, minutes, node.as_deref(), json),
+            Command::Sdwan { file, json } => sdwan(&file, json),
+            Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1723,6 +1843,77 @@ mod natlabb_cli {
 
     extern "C" fn interrupted(_: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn flode(file: &std::path::Path, minutes: u32, node: Option<&str>, json: bool) -> anyhow::Result<()> {
+        use natlabb::flode::{self, view};
+        let t = load_checked(file)?;
+        only_here(&t, "Flödesinsamlaren")?;
+        if !(1..=30).contains(&minutes) {
+            bail!("--minuter ska vara 1-30");
+        }
+        let node = node
+            .map(|name| {
+                t.nodes
+                    .iter()
+                    .find(|n| n.name == name)
+                    .map(|n| n.id)
+                    .with_context(|| trf(format!("Det finns ingen enhet som heter {name}.")))
+            })
+            .transpose()?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb flode FIL");
+        }
+        let (snapshot, name) = flode::read(&t, &natlabb::speedtest::run_local).map_err(anyhow::Error::msg)?;
+        let filter = view::Filter {
+            minutes,
+            node,
+            exporter: None,
+        };
+        let summary = view::summarize(&t, &snapshot, filter);
+        if json {
+            say!("{}", serde_json::to_string_pretty(&summary)?);
+        } else {
+            say!("{}", trf(format!("Insamlare: {name}")));
+            for line in view::lines(&summary) {
+                say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn sdwan(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
+        use natlabb::sdwan::{self, show};
+        let t = load_checked(file)?;
+        only_here(&t, "SD-WAN")?;
+        let Some(net) = sdwan::build(&t) else {
+            bail!("Ritningen har inget SD-WAN som går att bygga.");
+        };
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb sdwan FIL");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let mut all = Vec::new();
+        for o in &net.offices {
+            let mut argv = ["ip", "netns", "exec", &o.name].map(String::from).to_vec();
+            argv.extend(sdwan::show_argv(&o.name));
+            let out = natlabb::speedtest::run_local(&argv, std::time::Duration::from_secs(20), &never);
+            match show::parse(&out.stdout) {
+                Some(l) => all.push(l),
+                None => say_err!("{}", trf(format!("{}: ingen mätning. Är nätet byggt?", o.name))),
+            }
+        }
+        if all.is_empty() {
+            bail!("Ingen SD-WAN-agent svarade. Är nätet byggt?");
+        }
+        if json {
+            println!("{}", serde_json::to_string_pretty(&all)?);
+        } else {
+            for l in &all {
+                println!("{}", show::text(l));
+            }
+        }
+        Ok(())
     }
 
     fn trafik(
@@ -2113,9 +2304,19 @@ mod natlabb_cli {
                     if !t.instructions.is_empty() {
                         println!("{}", t.instructions);
                     }
-                    say!("Mål:");
-                    for g in &t.goals {
-                        println!("  - {}", trl(&g.text()));
+                    if e.closed {
+                        say!("Målen finns hos läraren, som rättar.");
+                    } else {
+                        say!("Mål:");
+                        for g in &t.goals {
+                            println!("  - {}", trl(&g.text()));
+                        }
+                    }
+                    for q in &t.questions {
+                        say!("Fråga ({} p): {}", q.points, q.text);
+                        for o in &q.options {
+                            println!("  * {o}");
+                        }
                     }
                 }
                 say!("\nDet här körs om nätet byggs:");
@@ -2131,6 +2332,70 @@ mod natlabb_cli {
                 say!("Skrev {}", out.display());
                 Ok(())
             }
+            UppdragCmd::LamnaIn {
+                file,
+                labs,
+                out,
+                name,
+                answers,
+                live,
+            } => {
+                use natlabb::klassrum;
+                let e = Exercise::load(&file)?;
+                if labs.len() != e.tasks.len() {
+                    bail!("ange en labbfil per uppgift ({} stycken)", e.tasks.len());
+                }
+                if live && !is_root() {
+                    bail!("Kör med sudo för att pröva i det byggda nätet.");
+                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let mut answers = answers.into_iter();
+                let mut tasks = Vec::new();
+                for (task, lab) in e.tasks.iter().zip(&labs) {
+                    let topo = Topology::load(lab)?;
+                    let evidence = if live {
+                        klassrum::collect(&klassrum::probe_set(&topo), &|argv| local_run(argv).ok())
+                    } else {
+                        Default::default()
+                    };
+                    let given: Vec<String> = answers.by_ref().take(task.questions.len()).collect();
+                    let results = if e.closed {
+                        Vec::new()
+                    } else {
+                        let (l, _) = klassrum::live_results(task, &topo, &evidence);
+                        uppdrag::grade_all(task, &topo, &l, &given)
+                            .iter()
+                            .map(|g| g.ok)
+                            .collect()
+                    };
+                    tasks.push(klassrum::TaskAnswer {
+                        hints: 0,
+                        answers: given,
+                        drawing: topo,
+                        evidence,
+                        results,
+                    });
+                }
+                klassrum::Submission {
+                    version: klassrum::VERSION,
+                    assignment: klassrum::Assignment {
+                        id: e.id.clone(),
+                        sha256: klassrum::assignment_hash(&e),
+                        title: e.title.clone(),
+                    },
+                    student: name,
+                    started: now,
+                    finished: now,
+                    attempt: 1,
+                    tasks,
+                    sha256: String::new(),
+                }
+                .save(&out)?;
+                say!("Skrev {}", out.display());
+                Ok(())
+            }
             UppdragCmd::Check {
                 file,
                 lab,
@@ -2138,6 +2403,9 @@ mod natlabb_cli {
                 live,
             } => {
                 let e = Exercise::load(&file)?;
+                if e.closed {
+                    bail!("Det här är ett prov: läraren rättar. Lämna in med uppdrag lamna-in.");
+                }
                 let t = uppdrag_task(&e, task)?;
                 let topo = Topology::load(&lab)?;
                 let mut results = std::collections::BTreeMap::new();
@@ -2165,6 +2433,57 @@ mod natlabb_cli {
                     bail!("uppgiften är inte löst");
                 }
                 say!("Uppgiften är löst ({} p).", t.points);
+                Ok(())
+            }
+        }
+    }
+
+    fn klassrum_cmd(cmd: KlassrumCmd) -> anyhow::Result<()> {
+        use natlabb::klassrum;
+        use natlabb::uppdrag::Exercise;
+        match cmd {
+            KlassrumCmd::Elevfil { uppdrag, ut } => {
+                let e = Exercise::load(&uppdrag)?.student_version();
+                klassrum::write_new(&ut, &e.to_json()?)?;
+                say!("Skrev {}", ut.display());
+                Ok(())
+            }
+            KlassrumCmd::Ratta {
+                uppdrag,
+                mapp,
+                json,
+                csv,
+                html,
+            } => {
+                let o = klassrum::overview(&Exercise::load(&uppdrag)?, &mapp)?;
+                if let Some(path) = html {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    klassrum::write_new(&path, &klassrum::html(&o, &natlabb::exam::local_time(now)))?;
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&o)?);
+                } else if csv {
+                    print!("{}", klassrum::csv(&o));
+                } else {
+                    say!("{}: {} inlämningar", o.title, o.students.len());
+                    for s in &o.students {
+                        say!("{}: {} av {} p", s.student, s.total, s.max);
+                        for w in &s.warnings {
+                            println!("  {}", trl(w));
+                        }
+                    }
+                    if !o.mistakes.is_empty() {
+                        say!("Vanligaste felen:");
+                        for m in &o.mistakes {
+                            println!("  {}x {}", m.failed, trl(&m.goal));
+                        }
+                    }
+                }
+                for (file, why) in &o.errors {
+                    say_err!("{file}: {}", trl(why));
+                }
                 Ok(())
             }
         }
@@ -2332,8 +2651,16 @@ mod natlabb_cli {
         Ok(())
     }
 
-    fn import_cisco(files: &[std::path::PathBuf], out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
-        let i = natlabb::cisco_import::load(files)?;
+    fn import_config(
+        files: &[std::path::PathBuf],
+        from: &str,
+        out: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<()> {
+        use natlabb::import::{self, Vendor};
+        if files.is_empty() {
+            bail!("Ingen fil att läsa.");
+        }
+        let i = import::import_as(&import::read_files(files)?, Vendor::from_name(from))?;
         write_drawing(&i.topo, out)?;
         for line in i.report.lines() {
             say_err!("{line}");

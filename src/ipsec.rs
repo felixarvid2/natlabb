@@ -755,6 +755,7 @@ mod tests {
             pos: [0.0, 0.0],
             appliance: Appliance::Vpn,
             lldp: false,
+            flow_export: None,
             ns: crate::model::NsConfig::default(),
             switch: crate::model::SwitchConfig::default(),
             vm: crate::model::VmConfig::default(),

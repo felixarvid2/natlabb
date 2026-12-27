@@ -69,13 +69,14 @@ The network stays when you close the program. Tear it down to remove it.
 - **See what happens:** every real command in the log, a console and a terminal per device, packet capture on a cable, Wireshark, green and red status dots.
 - **Cables:** delay, jitter, packet loss and bandwidth limit (netem), QoS, link aggregation (bonding and LACP), MLAG toward two switches.
 - **Traffic generator:** web, calls, video, downloads, DNS and backups at the same time between the lab's own devices, with rate, response time, loss, jitter and an estimated MOS per stream, to show what QoS does. Plain sockets only, with hard limits.
+- **Flow analysis:** routers and Linux bridges export NetFlow v9 or IPFIX and Open vSwitch sFlow to a collector in the lab; the Flows window shows who talks to whom over time, with top lists and `show ip cache flow`.
 - **Switching:** VLAN and trunks, QinQ, STP, RSTP and MSTP, LLDP, port security, port mirroring (SPAN), DHCP snooping and ARP inspection, 802.1X with RADIUS.
 - **Routing:** static routes, OSPF, BGP and RIP with FRR, BFD, IS-IS, MPLS with L3VPN, VRF, EVPN with VXLAN, multicast, VRRP, two internet providers with policy-based routing.
 - **Addressing and access:** DHCP, network boot (PXE), IPv6, NAT64 and DNS64, PPPoE, wireless, NAT and firewall with zones and rules.
 - **Services:** web (with HTTPS), DNS (with DNSSEC), load balancer, database, mail, directory (LDAP), file server (Samba and NFS), proxy, VPN (WireGuard, OpenVPN, IPsec), IDS/IPS, NTP, syslog, SNMP monitoring.
 - **Troubleshooting:** trace the path between two devices, search the whole network for faults, packet flow animation, speed test (iperf3), fault test of the built network, routing, ARP and MAC tables.
-- **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults.
-- **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of Cisco configuration.
+- **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults, and a classroom mode where the teacher makes assignments and grades a folder of hand-ins (files only, nothing is sent).
+- **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of configuration from Cisco, Juniper (Junos) and MikroTik (RouterOS), not tested with configuration from a real device.
 - **Beyond one computer and namespaces:** real VMs, Azure VMs, Docker and Podman containers, a lab spread over several computers.
 - **Command line in routers and switches**, similar to the one on network equipment.
 - **AI:** a built-in assistant and tutor, and an MCP server so that your own AI client can build.
@@ -99,6 +100,7 @@ natlabb routes FILE DEVICE           # routing table
 sudo natlabb mac FILE SWITCH         # MAC table of a switch
 sudo natlabb speedtest FILE --fran pc1 --till pc2
 sudo natlabb trafik FILE --profil kontor --tid 30 [--json]
+sudo natlabb flode FILE [--minuter 5] [--nod NAME] [--json]   # flow analysis
 sudo natlabb faulttest FILE --fel F --mellan A,B
 natlabb snapshot save|list|diff|restore|delete FILE …
 sudo natlabb discover [-o FILE]      # read the network on this computer

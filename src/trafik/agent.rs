@@ -1024,7 +1024,7 @@ pub fn drive(c: &ClientConfig, emit: &mut dyn FnMut(&Tick) -> bool, alive: &dyn 
 // ------------------------------------------------------------ programmen
 
 /// Finns den egna namnrymden kvar under något namn?
-fn namespace_alive() -> bool {
+pub(crate) fn namespace_alive() -> bool {
     let Ok(me) = std::fs::metadata("/proc/self/ns/net") else {
         return true;
     };
@@ -1036,7 +1036,7 @@ fn namespace_alive() -> bool {
 }
 
 /// Lämnar root (inte dumpbar och utan grupper) och dör med den som startade.
-fn drop_privileges() -> anyhow::Result<()> {
+pub(crate) fn drop_privileges() -> anyhow::Result<()> {
     const NOBODY: libc::uid_t = 65534;
     // SAFETY: anropen rör inget minne utöver den tomma grupplistan.
     unsafe {

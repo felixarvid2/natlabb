@@ -19,7 +19,7 @@ use crate::i18n::{english, tr, trf, trl};
 use crate::model::{Link, Node, NodeKind, Service, ServiceKind, Topology, VlanMode};
 use crate::{firewall, pathtrace, validate};
 
-const STYLE: &str = "\
+pub(crate) const STYLE: &str = "\
 body{font-family:sans-serif;color:#1c2430;background:#fff;max-width:960px;margin:24px auto;padding:0 16px;line-height:1.4}
 h1{margin-bottom:4px}h2{border-bottom:2px solid #d8dde5;padding-bottom:3px;margin-top:28px}h3{margin-bottom:4px}
 table{border-collapse:collapse;width:100%;margin:6px 0 12px;font-size:13px}
@@ -189,7 +189,7 @@ fn names(list: &[String]) -> String {
 // ---------------------------------------------------------------- tabeller
 
 /// En tabell; inget skrivs om den saknar rader. Cellerna är ren text och kodas här.
-fn table(o: &mut String, head: &[&str], rows: &[Vec<String>]) {
+pub(crate) fn table(o: &mut String, head: &[&str], rows: &[Vec<String>]) {
     if rows.is_empty() {
         return;
     }
@@ -863,6 +863,46 @@ fn traffic(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per kontor och underlag i SD-WAN.
+fn sdwan_rows(t: &Topology) -> Vec<Vec<String>> {
+    let Some(s) = &t.sdwan else { return Vec::new() };
+    let mut rows = Vec::new();
+    for m in &s.members {
+        let Some(n) = t.node(m.node) else { continue };
+        for u in &m.underlays {
+            rows.push(vec![
+                n.name.clone(),
+                name(&u.colour).unwrap_or_default(),
+                name(&u.iface).unwrap_or_default(),
+                addr(&u.gateway).unwrap_or_default(),
+                if s.hub == Some(m.node) {
+                    tr("nav").to_string()
+                } else {
+                    tr("kontor").to_string()
+                },
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per programklass i SD-WAN.
+fn sdwan_classes(t: &Topology) -> Vec<Vec<String>> {
+    let Some(s) = &t.sdwan else { return Vec::new() };
+    s.classes()
+        .iter()
+        .map(|c| {
+            vec![
+                name(&c.name).unwrap_or_default(),
+                format!("{} %", c.loss),
+                format!("{} ms", c.latency),
+                format!("{} ms", c.jitter),
+                name(&c.prefer).unwrap_or_default(),
+            ]
+        })
+        .collect()
+}
+
 /// En rad per router med EVPN.
 fn evpn(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1214,6 +1254,35 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Loggserver"), tr("Protokoll")], &logs);
+    let flows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let f = n.flow_export.as_ref()?;
+            let collector = t.node(f.collector).map(|c| c.name.clone()).unwrap_or_default();
+            let protocol = if n.kind == crate::model::NodeKind::OvsSwitch {
+                "sFlow"
+            } else {
+                f.version.label()
+            };
+            Some(vec![
+                n.name.clone(),
+                collector,
+                protocol.to_string(),
+                crate::flode::interfaces(t, n, f).join(", "),
+            ])
+        })
+        .collect();
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Flödesinsamlare"),
+            tr("Protokoll"),
+            tr("Gränssnitt"),
+        ],
+        &flows,
+    );
     table(
         &mut b,
         &[
@@ -1302,6 +1371,28 @@ fn routing(o: &mut String, t: &Topology) {
         &mut b,
         &[tr("Ström"), tr("Slag"), tr("Från"), tr("Till"), tr("Takt")],
         &traffic(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Underlag"),
+            tr("Gränssnitt"),
+            "Gateway",
+            tr("SD-WAN"),
+        ],
+        &sdwan_rows(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Klass"),
+            tr("Förlust"),
+            tr("Fördr."),
+            tr("Jitter"),
+            tr("Föredrar"),
+        ],
+        &sdwan_classes(t),
     );
     table(
         &mut b,

@@ -254,6 +254,9 @@ pub struct Progress {
     /// Tidigare provförsök, äldst först.
     #[serde(default)]
     pub exams: Vec<crate::exam::ExamResult>,
+    /// Inlämningar per uppdrag (uppdragets SHA-256), för gränsen för antal försök.
+    #[serde(default)]
+    pub klass_attempts: BTreeMap<String, u32>,
     /// Ritningen (som JSON) när ett steg i "Bygg företagsnätet" senast gick framåt.
     #[serde(default)]
     pub network: String,

@@ -108,12 +108,12 @@ impl App {
                     ui.label(tr("Rättigheter"));
                 }
                 ui.separator();
-                let exam = self.acad.win.exam_active();
+                let ai = self.acad.win.aids().ai;
                 let open = self.prefs.ai_panel;
                 if ui
-                    .add_enabled(!exam, egui::Button::selectable(open, tr("AI")))
+                    .add_enabled(ai, egui::Button::selectable(open, tr("AI")))
                     .on_hover_text(tr("AI-assistenten (Ctrl+J)"))
-                    .on_disabled_hover_text(tr("Avstängd under provet"))
+                    .on_disabled_hover_text(tr("Avstängd för det här uppdraget"))
                     .clicked()
                 {
                     self.asst_toggle();

@@ -22,6 +22,27 @@ pub(super) struct TunIf {
     broken: Option<String>,
     /// DMVPN: navet. Den andra änden väljs då av nästa hopp.
     hub: Option<NodeId>,
+    /// SD-WAN: WireGuard i stället för GRE, med motpartens lyssnarport.
+    wg: Option<u16>,
+}
+
+impl TunIf {
+    /// En SD-WAN-tunnel.
+    pub(super) fn wireguard(local: Ipv4Addr, remote: Ipv4Addr, port: u16) -> TunIf {
+        TunIf {
+            local,
+            remote,
+            key: 0,
+            ipsec: false,
+            broken: None,
+            hub: None,
+            wg: Some(port),
+        }
+    }
+
+    pub(super) fn is_sdwan(&self) -> bool {
+        self.wg.is_some()
+    }
 }
 
 /// Vart paketet går efter en tunnel.
@@ -84,6 +105,7 @@ impl Ctx<'_> {
                     ipsec: b.ipsec,
                     broken: None,
                     hub: None,
+                    wg: None,
                 },
             );
             idx.push((i, *node, b.clone()));
@@ -376,9 +398,9 @@ impl Ctx<'_> {
             iface: name.clone(),
             local,
             remote,
-            port: 0,
+            port: tun.wg.unwrap_or(0),
             action,
-            gre: Some(GreInfo {
+            gre: tun.wg.is_none().then_some(GreInfo {
                 key: tun.key,
                 ipsec: tun.ipsec,
             }),
@@ -389,8 +411,12 @@ impl Ctx<'_> {
         for (i, h) in inner.iter().enumerate() {
             let note = if i == 0 {
                 format!(
-                    "{label}, in i {name} (GRE{} till {}: {} -> {}; underlaget: {}){via_hub}",
-                    if tun.ipsec { " med IPsec" } else { "" },
+                    "{label}, in i {name} ({} till {}: {} -> {}; underlaget: {}){via_hub}",
+                    match (tun.wg, tun.ipsec) {
+                        (Some(_), _) => "WireGuard",
+                        (None, true) => "GRE med IPsec",
+                        (None, false) => "GRE",
+                    },
                     self.name(peer),
                     tun.local,
                     tun.remote,
@@ -447,6 +473,7 @@ fn multi(b: &dmvpn::Built, hub: NodeId, broken: Option<String>) -> TunIf {
         ipsec: b.ipsec,
         broken,
         hub: Some(hub),
+        wg: None,
     }
 }
 

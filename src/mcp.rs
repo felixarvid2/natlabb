@@ -27,7 +27,7 @@ Workflow / Arbetsgång:
 3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).
 4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.
 5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.
-Cisco: when the user gives you show running-config texts, natlabb_import_cisco makes the drawing (the user approves; passwords are dropped); tell the user what the report says was not imported or was assumed.
+Import: when the user gives you Cisco show running-config, Junos show configuration or RouterOS /export texts, natlabb_import_config makes the drawing (the user approves; passwords are dropped); tell the user what the report says was not imported or was assumed.
 Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to change):
 1. natlabb_troubleshoot (whole network or one device) and/or natlabb_trace_path from a device to another device or IP. Then read the evidence: natlabb_routes, natlabb_neighbors, natlabb_mac_table, natlabb_diagnose.
 2. Separate what is VERIFIED (seen in the drawing or in the built network) from HYPOTHESES (plausible but unproven; say what would confirm them). Findings carry a `certainty` field; keep it.
@@ -351,6 +351,24 @@ fn edit_schema() -> Value {
                     "node_port": {"type": "integer", "description": "30000-32767; 0 = chosen (30080 + position)"}
                 }, "required": ["name", "image"], "additionalProperties": false}}
             }), &["cluster"]),
+            op("set_sdwan", "SD-WAN between routers: WireGuard tunnels over each underlay colour (e.g. internet, mpls) that both ends have, measured by an agent that picks the path per application class. Replaces the whole SD-WAN; sdwan null removes it. Each member needs forwarding and 1-4 underlays (its WAN interfaces); prefixes default to the router's other connected networks. With hub all tunnels go to it. classes empty gives Samtal (DSCP 46), Video (34), Affärssystem (18) and Övrigt.", json!({
+                "sdwan": {"type": ["object", "null"], "properties": {
+                    "members": {"type": "array", "items": {"type": "object", "properties": {
+                        "device": {"type": "string"},
+                        "underlays": {"type": "array", "items": {"type": "object", "properties": {
+                            "colour": {"type": "string"}, "iface": {"type": "string"}, "gateway": {"type": "string"}},
+                            "required": ["colour", "iface"]}},
+                        "prefixes": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["device", "underlays"]}},
+                    "hub": {"type": "string"},
+                    "classes": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"}, "dscp": {"type": "integer"}, "proto": {"type": "string"},
+                        "port": {"type": "integer"}, "port_to": {"type": "integer"}, "net": {"type": "string"},
+                        "loss": {"type": "integer"}, "latency": {"type": "integer"}, "jitter": {"type": "integer"},
+                        "prefer": {"type": "string"}, "share": {"type": "boolean"}},
+                        "required": ["name", "loss", "latency", "jitter"]}}},
+                    "required": ["members"]}
+            }), &["sdwan"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
                 "kubernetes": {"type": "string", "enum": ["server", "agent", "off"], "description": "Container only: make it a k3s node (runs --privileged, full access to the computer: tell the user). One server per cluster; every node needs a static address and a gateway"},
@@ -396,7 +414,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd", "samba", "ganesha", "freeradius", "flowcollector"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_https": {"type": "boolean", "description": "Web server (nginx/apache) or load balancer (haproxy/nginx) service only: also answer HTTPS on port 443 with a certificate from the lab CA; lab computers trust it inside their own namespace, never the host"},
                 "service_web_cert": {"type": "string", "enum": ["normal", "expired", "wrong-name", "unknown-ca"], "description": "With service_https: give a deliberately bad certificate to show that clients reject it"},
@@ -462,6 +480,7 @@ fn edit_schema() -> Value {
                 "ntp_servers": {"type": "array", "items": {"type": "string"}, "description": "NTP servers (IPv4) the device syncs to with its own chronyd, which never changes the clock; replaces the list, empty = none"},
                 "syslog_server": {"type": "string", "description": "IPv4 address of the log server the device sends its service logs and interface events to (its own rsyslogd); empty = send nothing"},
                 "syslog_tcp": {"type": "boolean", "description": "Send the logs with TCP instead of UDP"},
+                "flow_export": {"type": "object", "properties": {"collector": {"type": "string", "description": "name (or address) of the device with a flow collector service; empty = no export"}, "version": {"type": "string", "enum": ["v9", "ipfix"]}, "active_secs": {"type": "integer", "minimum": 1, "maximum": 600}, "inactive_secs": {"type": "integer", "minimum": 1, "maximum": 600}, "interfaces": {"type": "array", "items": {"type": "string"}, "description": "interfaces measured (incoming traffic); empty = all cabled"}, "vrf": {"type": "string"}, "sampling": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Open vSwitch only: count every Nth packet"}}, "additionalProperties": false, "description": "Send NetFlow v9/IPFIX (routers, hosts, Linux bridges) or sFlow (Open vSwitch) to a flow collector. Read it with natlabb_flows; the template flode shows it"},
                 "service_community": {"type": "string", "description": "SNMP agent or monitoring only: the SNMP v2c community string (secret; 1-32 letters, digits, . _ -; empty = natlabb)"},
                 "service_targets": {"type": "array", "items": {"type": "string"}, "description": "Monitoring only: IPv4 addresses of the SNMP agents to poll; replaces the list. Makes the first service a monitor (netsnmp)"},
                 "ospf": {"type": "boolean", "description": "Turn OSPF (FRR) on or off on a router (or another device with its own namespace). When turned on without ospf_ifaces every interface with an address takes part and forwarding is enabled. Any other ospf_ field also turns it on"},
@@ -520,7 +539,7 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 19] = [
+const READ_ONLY: [&str; 20] = [
     "natlabb_export",
     "natlabb_snapshot_list",
     "natlabb_list_machines",
@@ -531,6 +550,7 @@ const READ_ONLY: [&str; 19] = [
     "natlabb_list_vm_images",
     "natlabb_list_containers",
     "natlabb_kubernetes",
+    "natlabb_sdwan",
     "natlabb_routes",
     "natlabb_mac_table",
     "natlabb_neighbors",
@@ -544,7 +564,7 @@ const READ_ONLY: [&str; 19] = [
 
 /// Verktyg som kan ta bort eller stoppa något.
 const DESTRUCTIVE: [&str; 9] = [
-    "natlabb_import_cisco",
+    "natlabb_import_config",
     "natlabb_snapshot_restore",
     "natlabb_faulttest",
     "natlabb_edit",
@@ -728,6 +748,12 @@ fn tool_list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "natlabb_flows",
+            "Read the flow collector in the built network: who talks to whom (top sources, destinations, ports, DSCP), the flows with device names and which exporters have been heard. Add a FlowCollector service (service_engine flowcollector) to a computer and flow_export on a router or switch first.",
+            json!({"node": {"type": "string", "description": "only flows to or from this device"}, "minutes": {"type": "integer", "minimum": 1, "maximum": 30, "description": "default 5"}}),
+            &[],
+        ),
+        tool(
             "natlabb_start_vm",
             "Start a VM device (downloads its image first if needed; can take a while).",
             json!({"device": {"type": "string", "description": "Name of a Vm device"}}),
@@ -779,6 +805,12 @@ fn tool_list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "natlabb_sdwan",
+            "Read the built SD-WAN: per office and tunnel the latency (one way), jitter, loss and MOS, the path each application class uses now and the log of path switches with reasons. Change the SD-WAN with natlabb_edit set_sdwan.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "natlabb_list_vm_images",
             "List the ready-made VM images that natlabb_edit set_device vm_image can use.",
             json!({}),
@@ -818,9 +850,9 @@ fn tool_list() -> Vec<Value> {
             &["a"],
         ),
         tool(
-            "natlabb_import_cisco",
-            "Make a drawing from Cisco IOS or IOS-XE `show running-config` texts (optionally with `show cdp neighbors detail` / `show lldp neighbors detail` output) and replace the current drawing with it (one undo step; the user must approve; nothing is built). Passwords, hashes, communities and keys are dropped. The reply lists what was not imported and what was assumed. Only pass text the user gave you.",
-            json!({"configs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "File or device name"}, "config": {"type": "string"}}, "required": ["config"]}}}),
+            "natlabb_import_config",
+            "Make a drawing from Cisco IOS or IOS-XE `show running-config`, Juniper Junos `show configuration` (curly braces or `| display set`) or MikroTik RouterOS `/export` texts (optionally with `show cdp neighbors detail` / `show lldp neighbors detail` output; vendors may be mixed) and replace the current drawing with it (one undo step; the user must approve; nothing is built). Passwords, hashes, communities and keys are dropped. The reply lists what was not imported and what was assumed. Only pass text the user gave you.",
+            json!({"configs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "File or device name"}, "config": {"type": "string"}}, "required": ["config"]}}, "vendor": {"type": "string", "enum": ["auto", "cisco", "junos", "routeros"], "description": "Format of all files; default auto detects each file"}}),
             &["configs"],
         ),
         tool(
@@ -1065,6 +1097,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         }
         "natlabb_traffic_stop" => Request::TrafficStop,
         "natlabb_traffic_status" => Request::TrafficStatus,
+        "natlabb_flows" => Request::Flows {
+            node: s("node").ok(),
+            minutes: args["minutes"].as_u64().map(|m| m.min(30) as u32),
+        },
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
         "natlabb_export" => Request::Export {
             format: serde_json::from_value(json!(s("format")?))
@@ -1082,9 +1118,15 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .filter(|v| !v.is_empty()),
         },
         "natlabb_snapshot_restore" => Request::SnapshotRestore { name: s("name")? },
-        "natlabb_import_cisco" => Request::ImportCisco {
+        // Det gamla namnet fungerar fortfarande.
+        "natlabb_import_config" | "natlabb_import_cisco" => Request::ImportConfig {
             configs: serde_json::from_value(args.get("configs").cloned().unwrap_or_default())
                 .map_err(|e| format!("configs: {e}"))?,
+            vendor: args
+                .get("vendor")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
         },
         "natlabb_azure_status" => Request::AzureStatus,
         "natlabb_azure_list_vms" => Request::AzureListVms {
@@ -1103,6 +1145,7 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .filter(|v| !v.is_empty())
                 .map(String::from),
         },
+        "natlabb_sdwan" => Request::Sdwan,
         "natlabb_list_containers" => Request::ListContainers {
             engine: match args
                 .get("engine")
@@ -1369,6 +1412,7 @@ mod tests {
                 "natlabb_traffic_start",
                 "natlabb_traffic_stop",
                 "natlabb_traffic_status",
+                "natlabb_flows",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",
@@ -1377,13 +1421,14 @@ mod tests {
                 "natlabb_azure_power",
                 "natlabb_list_containers",
                 "natlabb_kubernetes",
+                "natlabb_sdwan",
                 "natlabb_list_vm_images",
                 "natlabb_export",
                 "natlabb_snapshot_save",
                 "natlabb_snapshot_list",
                 "natlabb_list_machines",
                 "natlabb_snapshot_diff",
-                "natlabb_import_cisco",
+                "natlabb_import_config",
                 "natlabb_snapshot_restore"
             ]
         );
@@ -1404,7 +1449,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 24);
+        assert_eq!(ops.len(), 25);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -1504,6 +1549,7 @@ mod tests {
             "ntp_servers",
             "syslog_server",
             "syslog_tcp",
+            "flow_export",
             "service_community",
             "service_targets",
             "firewall_zones",

@@ -139,6 +139,9 @@ pub struct Topology {
     /// Kubernetes-klustrens inställningar och appar, se `crate::k8s`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clusters: Vec<crate::k8s::Cluster>,
+    /// SD-WAN-nätet, se `crate::sdwan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdwan: Option<Box<crate::sdwan::Sdwan>>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -160,6 +163,7 @@ impl Default for Topology {
             local_address: String::new(),
             traffic: Default::default(),
             clusters: Vec::new(),
+            sdwan: None,
             here: None,
         }
     }
@@ -561,10 +565,12 @@ pub enum ServiceKind {
     Fileserver,
     /// En RADIUS-server (FreeRADIUS) för 802.1X.
     Radius,
+    /// En flödesinsamlare för NetFlow, IPFIX och sFlow (se `crate::flode`).
+    FlowCollector,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 15] = [
+    pub const ALL: [ServiceKind; 16] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -580,6 +586,7 @@ impl ServiceKind {
         ServiceKind::Ldap,
         ServiceKind::Fileserver,
         ServiceKind::Radius,
+        ServiceKind::FlowCollector,
     ];
 
     pub fn label(self) -> &'static str {
@@ -599,6 +606,7 @@ impl ServiceKind {
             ServiceKind::Ldap => "katalogservern",
             ServiceKind::Fileserver => "filservern",
             ServiceKind::Radius => "RADIUS-servern",
+            ServiceKind::FlowCollector => "flödesinsamlaren",
         }
     }
 
@@ -622,6 +630,90 @@ impl ServiceKind {
             ServiceKind::Ldap => 389,
             ServiceKind::Fileserver => 445,
             ServiceKind::Radius => 1812,
+            ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
+        }
+    }
+}
+
+/// Version av NetFlow-exporten.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FlowVersion {
+    #[default]
+    V9,
+    Ipfix,
+}
+
+impl FlowVersion {
+    pub const ALL: [FlowVersion; 2] = [FlowVersion::V9, FlowVersion::Ipfix];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FlowVersion::V9 => "NetFlow v9",
+            FlowVersion::Ipfix => "IPFIX",
+        }
+    }
+
+    /// Versionsnumret i paketen.
+    pub fn number(self) -> u16 {
+        match self {
+            FlowVersion::V9 => 9,
+            FlowVersion::Ipfix => 10,
+        }
+    }
+}
+
+fn flow_active_default() -> u16 {
+    10
+}
+
+fn flow_inactive_default() -> u16 {
+    5
+}
+
+fn flow_sampling_default() -> u16 {
+    1
+}
+
+/// Flödesexport från en router, värd eller switch till en insamlare (se `crate::flode`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FlowExport {
+    /// Noden med flödesinsamlaren.
+    pub collector: NodeId,
+    /// Insamlarens adress. Tom = väljs ur nodens adresser.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// NetFlow-versionen (routrar och Linuxbryggor; Open vSwitch skickar alltid sFlow).
+    #[serde(default)]
+    pub version: FlowVersion,
+    /// Ett pågående flöde skickas så här ofta (sekunder).
+    #[serde(default = "flow_active_default")]
+    pub active_secs: u16,
+    /// Ett tyst flöde skickas efter så här lång tid (sekunder).
+    #[serde(default = "flow_inactive_default")]
+    pub inactive_secs: u16,
+    /// Gränssnitten som mäts (inkommande trafik). Tomt = alla med kabel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<String>,
+    /// VRF:en som insamlaren nås genom. Tom = den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
+    /// Open vSwitch: var N:te paket räknas (sFlow).
+    #[serde(default = "flow_sampling_default")]
+    pub sampling: u16,
+}
+
+impl FlowExport {
+    pub fn new(collector: NodeId) -> FlowExport {
+        FlowExport {
+            collector,
+            address: String::new(),
+            version: FlowVersion::V9,
+            active_secs: flow_active_default(),
+            inactive_secs: flow_inactive_default(),
+            interfaces: Vec::new(),
+            vrf: String::new(),
+            sampling: flow_sampling_default(),
         }
     }
 }
@@ -671,10 +763,12 @@ pub enum ServiceEngine {
     Ganesha,
     /// RADIUS-servern FreeRADIUS.
     Freeradius,
+    /// Nätlabbs egen flödesinsamlare.
+    Flowcollector,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 22] = [
+    pub const ALL: [ServiceEngine; 23] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -697,6 +791,7 @@ impl ServiceEngine {
         ServiceEngine::Samba,
         ServiceEngine::Ganesha,
         ServiceEngine::Freeradius,
+        ServiceEngine::Flowcollector,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -725,6 +820,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "smbd",
             ServiceEngine::Ganesha => "ganesha.nfsd",
             ServiceEngine::Freeradius => "freeradius",
+            ServiceEngine::Flowcollector => "natlabb",
         }
     }
 
@@ -753,6 +849,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "samba",
             ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
             ServiceEngine::Freeradius => "freeradius",
+            ServiceEngine::Flowcollector => "natlabb",
         }
     }
 
@@ -780,6 +877,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "Samba (SMB)",
             ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
             ServiceEngine::Freeradius => "FreeRADIUS",
+            ServiceEngine::Flowcollector => "natlabb",
         }
     }
 
@@ -813,6 +911,7 @@ impl ServiceEngine {
             ServiceEngine::Slapd => ServiceKind::Ldap,
             ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
             ServiceEngine::Freeradius => ServiceKind::Radius,
+            ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
         }
     }
 
@@ -838,6 +937,7 @@ impl ServiceEngine {
             ServiceEngine::Slapd => kind == ServiceKind::Ldap,
             ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
+            ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
         }
     }
 
@@ -1453,6 +1553,9 @@ pub struct Node {
     /// Noden kör LLDP (`lldpd`), se `crate::lldp`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub lldp: bool,
+    /// Flödesexport till en insamlare, se `crate::flode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_export: Option<FlowExport>,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -2737,6 +2840,7 @@ impl Topology {
             pos,
             appliance: Appliance::None,
             lldp: false,
+            flow_export: None,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
@@ -2784,6 +2888,9 @@ impl Topology {
     pub fn remove_node(&mut self, id: NodeId) {
         self.nodes.retain(|n| n.id != id);
         self.links.retain(|l| l.a.node != id && l.b.node != id);
+        if let Some(s) = &mut self.sdwan {
+            s.forget(id);
+        }
     }
 
     pub fn remove_link(&mut self, id: LinkId) {

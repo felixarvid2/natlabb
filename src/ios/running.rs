@@ -134,6 +134,31 @@ fn port_lines(n: &Node, i: &Iface) -> Vec<String> {
     out
 }
 
+/// `ip flow ingress` på ett mätt gränssnitt.
+fn flow_line(t: &Topology, n: &Node, iface: &str, out: &mut Vec<String>) {
+    if let Some(f) = &n.flow_export
+        && crate::flode::interfaces(t, n, f).iter().any(|i| i == iface)
+    {
+        out.push(" ip flow ingress".into());
+    }
+}
+
+/// `ip flow-export ...`, de globala raderna.
+fn flow_export_lines(t: &Topology, n: &Node, out: &mut Vec<String>) {
+    let Some(f) = &n.flow_export else { return };
+    if let Some(ip) = crate::flode::collector_address(t, n.id, f) {
+        out.push(format!(
+            "ip flow-export destination {ip} {}",
+            crate::flode::NETFLOW_PORT
+        ));
+    }
+    let version = match f.version {
+        crate::model::FlowVersion::V9 => "9",
+        crate::model::FlowVersion::Ipfix => "10",
+    };
+    out.push(format!("ip flow-export version {version}"));
+}
+
 fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
     let groups = ifname::bonds(t, n.id);
     for port in ifname::ports(t, n.id) {
@@ -173,6 +198,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
             out.push(format!(" ip helper-address {}", relay.server));
         }
         policy_line(n, &port.name, out);
+        flow_line(t, n, &port.name, out);
         ospf_lines(n, &port.name, out);
         super::acl::group_lines(n, &port.name, out);
         out.push("!".into());
@@ -506,6 +532,7 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
     if !n.ns.syslog_server.is_empty() {
         out.push(format!("logging host {}", n.ns.syslog_server));
     }
+    flow_export_lines(t, n, out);
     vrrp_lines(t, n, out, |i| name_of(t, n.id, i));
     for s in &n.ns.services {
         out.push(format!("! tjänst: {} (ställs in i inspektorn)", s.engine.label()));
@@ -513,6 +540,7 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
 }
 
 fn switch(t: &Topology, n: &Node, out: &mut Vec<String>) {
+    flow_export_lines(t, n, out);
     let s = &n.switch;
     if s.stp {
         out.push(format!(

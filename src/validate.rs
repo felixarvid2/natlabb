@@ -104,6 +104,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     }
     for (node, severity, message) in crate::span::problems(t)
         .into_iter()
+        .chain(crate::flode::problems(t))
         .chain(crate::snoop::problems(t))
     {
         push(&mut out, severity, Some(node), None, message);
@@ -206,6 +207,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
                 severity: if error { Severity::Error } else { Severity::Warning },
                 message,
                 node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
+        crate::sdwan::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node,
                 link: None,
             }),
     );

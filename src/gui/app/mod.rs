@@ -40,6 +40,8 @@ mod container_feat;
 mod direct;
 #[path = "../features.rs"]
 mod features;
+#[path = "../flode_feat.rs"]
+mod flode_feat;
 #[path = "../k8s_feat.rs"]
 mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
@@ -48,6 +50,8 @@ mod kommandorad_feat;
 mod live_feat;
 #[path = "../mcast_win.rs"]
 mod mcast_win;
+#[path = "../sdwan_feat.rs"]
+mod sdwan_feat;
 #[path = "../speedtest_feat.rs"]
 mod speedtest_feat;
 #[path = "../trace_feat.rs"]
@@ -265,6 +269,7 @@ impl eframe::App for App {
         self.trace_windows(&ctx);
         self.speedtest_windows(&ctx);
         self.traffic_windows(&ctx);
+        self.flow_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);
@@ -272,6 +277,7 @@ impl eframe::App for App {
         self.ct_windows(&ctx);
         self.k8s_tick(&ctx);
         self.k8s_window(&ctx);
+        self.sdwan_window(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);

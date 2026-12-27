@@ -46,6 +46,7 @@ use crate::vpn;
 
 mod anycast;
 mod ppp;
+mod sdwan;
 pub(crate) mod tunnel;
 pub use ppp::session_addresses;
 
@@ -598,6 +599,7 @@ fn set_device(
         evpn: None,
         bfd: None,
         mpls: None,
+        flow_export: None,
         lldp: None,
         pim: None,
         multicast: None,
@@ -983,6 +985,7 @@ impl<'a> Ctx<'a> {
         c.assume_dhcp();
         c.assume_auto6();
         c.assume_tunnels();
+        c.assume_sdwan();
         c.assume_anycast();
         c.elect_vrrp(&live_vips);
         c.assume_routing();
@@ -1635,6 +1638,7 @@ impl<'a> Ctx<'a> {
                     vrf,
                 });
             }
+            self.sdwan_routes(n, &mut rts);
             return (rts, bad);
         }
         let (mut rts, bad) = self.model_table(n);
@@ -1868,6 +1872,7 @@ impl<'a> Ctx<'a> {
                 });
             }
         }
+        self.sdwan_routes(n, &mut rts);
         (rts, bad)
     }
 
@@ -2737,6 +2742,11 @@ impl<'a> Ctx<'a> {
                     })
                 });
             let best = ruled.as_ref().or(best);
+            // SD-WAN: klassen väljer tunneln.
+            let picked = best
+                .filter(|_| w.vrf.is_empty())
+                .and_then(|r| self.sdwan_pick(cur, r, w.src_now, dst));
+            let best = picked.as_ref().or(best);
             let Some(rt) = best else {
                 self.no_route(&mut w, cur, dst, dst_node, &bad, ret);
                 let note = if nat_note.is_empty() {

@@ -128,7 +128,28 @@ Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skilln
 
 Portarna är 47020-47024 (och 47030 för egna strömmar); en brandvägg i ritningen öppnas inte åt dig. Varje enhet som skickar eller tar emot får en process (`natlabb trafik-klient`, `natlabb trafik-svar`) i sin namnrymd som körs som användaren nobody, slutar efter tiden och försvinner när nätet rivs eller programmet stängs. Containrar går att skicka från och till; virtuella maskiner kan bara ta emot webb och DNS.
 
-På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
+På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`, och flödesanalysens `natlabb_flows`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
+
+## Flödesanalys (NetFlow, IPFIX och sFlow)
+
+Routrar, datorer och Linuxbryggor kan berätta för en **flödesinsamlare** vem som pratar med vem. Lägg till tjänsten **Flödesinsamlare** på en dator, och slå på **Flödesexport** i egenskaperna för en router eller switch (insamlare, NetFlow v9 eller IPFIX, aktiv tid 10 s, tyst tid 5 s, gränssnitt). En Open vSwitch skickar sin egen sFlow och kan räkna vart N:te paket.
+
+- Fönstret **Flöden** (menyn efter Trafik, eller Ctrl+K) visar en tidslinje över de största paren, topplistor per källa, mottagare, port och DSCP och en tabell över flödena. Välj 1, 5 eller 30 minuter och filtrera på en enhet eller på den som har sett trafiken. Källan i tabellen öppnar vägspårningen för paret.
+- I kommandoraden: `ip flow-export destination ADRESS`, `ip flow-export version 9|10`, `ip flow ingress` på ett gränssnitt, `show ip flow export`, `show ip cache flow` och `show flow top`.
+- `sudo natlabb flode labb.json [--minuter 5] [--nod NAMN] [--json]`, och för en AI `natlabb_flows` och fältet `flow_export`.
+- Mallen **Flödesanalys med NetFlow** (`natlabb template flode`) är kontoret från trafikgeneratorn med en insamlare.
+
+Både insamlaren och exportören är egna program i `natlabb` (som körs som nobody, med tak för minne, mallar och filstorlek); inga extra paket behövs. Tidsserien sparas i 30 minuter i tjänstens katalog och försvinner när nätet rivs.
+
+Begränsningar:
+
+- Bara inkommande trafik på de valda gränssnitten räknas. Ser flera enheter samma paket räknas det en gång i totalen; går ett paket två gånger genom samma enhet (router på en pinne) räknas det två gånger där.
+- En switch export går utanför labbets kablar (från datorn in i insamlarens namnrymd), så den syns inte i en inspelning och stoppas inte av labbets brandväggar. Switchen och insamlaren måste ligga på samma dator.
+- Exporten är inte inloggad: en enhet i labbet kan skicka påhittade flöden till insamlaren.
+- En insamlare per enhet, och fönstret och kommandona läser den första i ritningen. Adresser som delats ut med DHCP visas som adresser, inte namn.
+- Virtuella maskiner, containrar och Kubernetes-noder kan inte exportera.
+
+`tests/real_flode.rs` provar det på riktigt.
 
 ## Länkaggregering (bonding och LACP)
 
@@ -1302,6 +1323,25 @@ Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamm
 
 Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
 
+## SD-WAN
+
+SD-WAN binder ihop upp till åtta routrar ("kontor") med krypterade tunnlar (WireGuard) över flera förbindelser och väljer väg efter hur de faktiskt mår. Markera en router, kryssa i **Med i SD-WAN** och lägg till 1-4 underlag (WAN-förbindelser): ett namn ("färg", t.ex. `internet` eller `mpls`), gränssnittet och vid behov gatewayen. Tunnlar byggs mellan underlag med samma färg, mellan alla kontor eller bara till navet. Näten bakom kontoret tas ur ritningen om de inte skrivs in. Nycklarna genereras vid bygget och sparas inte i labbfilen.
+
+En agent per kontor (`natlabb sdwan-agent`) skickar fem små prober i sekunden i varje tunnel och mäter fördröjning (i ett håll), jitter och förlust över tio sekunder. Trafiken delas i klasser med krav:
+
+| Klass | Känns igen på | Förlust | Fördröjning | Jitter |
+|---|---|---|---|---|
+| Samtal | DSCP 46 | 1 % | 150 ms | 30 ms |
+| Video | DSCP 34 | 2 % | 200 ms | 50 ms |
+| Affärssystem | DSCP 18 | 2 % | 200 ms | 100 ms |
+| Övrigt | allt annat | 5 % | 400 ms | 200 ms |
+
+Kraven, det föredragna underlaget och lastdelning ändras i fönstret **SD-WAN** (**Fönster**-menyn) eller med `set_sdwan`; matchning på port, protokoll och nät går att ange i labbfilen och med `set_sdwan`. Klassen byter väg direkt när kraven bryts och går tillbaka först efter 30 sekunder utan fel. Håller ingen kraven tas den bästa. Fönstret visar mätvärden, MOS, tidslinje, vald väg och varför den byttes. Samma sak ger `natlabb sdwan FIL`, `show sdwan` och `natlabb_sdwan`. Mallen **SD-WAN: huvudkontor och två filialer** har Internet och MPLS med olika fördröjning.
+
+Klassvalet görs med nftables-märken och policyregler med märke och tabell 5000-5007 (prioritet 900-907). Dör agenten ligger de senast valda rutterna kvar.
+
+Begränsningar: bara IPv4. Trafik till Internet går alltid ut lokalt, bara näten bakom de andra kontoren går i tunnlarna. Inte i delade labb eller tillsammans med VRF, EVPN eller MPLS i samma router. Varje riktning väljer väg för sig, och DSCP kopieras inte till det yttre huvudet. En brandvägg på kontorets router måste släppa in UDP 51900-51931. Paketvägen följer det byggda valet, annars det föredragna underlaget, och känner inte paketets DSCP. Kräver `wireguard-tools` och kärnans WireGuard (eller `wireguard-go`).
+
 ## NAT64 och DNS64
 
 Datorer med bara IPv6 kan nå servrar med bara IPv4. Det kräver paketet `tayga` (översättningen sker i vanlig användarrymd genom ett TUN-gränssnitt, utan egna kärnmoduler) och `bind9` för DNS64.
@@ -1503,6 +1543,32 @@ Ett exempel finns i `docs/exempel/tva-datorer.natuppdrag`.
 natlabb ovning --svarighet latt|medel|svar [--fro N] [--mall ID] --ut FIL.natuppdrag
 ```
 
+### Klassrumsläge (för lärare)
+
+**Hjälp → Klassrum (lärare)…** (eller kommandopaletten, Ctrl+K) är lärarens sida. Allt sker med filer: inget skickas över nätet, och elevernas namn och svar finns bara i de filer du väljer.
+
+**1. Gör uppdraget** i uppdragsredigeraren. **Börja från exempel** ger två färdiga uppdrag (en övning om adresser och gateway, och ett prov om VLAN) att utgå från.
+
+1. Rita startnätet och tryck **Använd ritningen som startnät**. Rita sedan det rätta nätet och tryck **Använd ritningen som facit**.
+2. **Skapa mål ur facit** föreslår mål ur skillnaden mellan startnätet och facit (adresser, VLAN, rutter, vad som når och inte når, väg, routinggrannar, DHCP-lån, namn, HTTPS); kryssa för dem du vill ha. Egna mål går att lägga till: når/når inte, namn, adress, VLAN och trunk, rutt, tjänst, antal enheter, inga fel, går genom en enhet, OSPF- eller BGP-granne, DHCP-lån i ett intervall och HTTPS med giltigt certifikat.
+3. Poäng kan ges för hela uppgiften (allt eller inget) eller per mål. Ledtrådar kan kosta poäng. **Frågor** kan vara flervalsfrågor, fri text eller tal (flera godtagbara svar skiljs med `|`).
+4. Välj **Övning** eller **Prov**, tidsgräns, antal försök, om resultatet visas direkt eller först efter inlämningen, och vilka hjälpmedel som är tillåtna (felsökningen, paketvägen, AI-assistenten). I ett prov är AI:n alltid avstängd och det finns inga ledtrådar.
+5. Spara **lärarfilen** (med mål, svar och facit) och **elevfilen**. Dela bara ut elevfilen.
+
+**Övning och prov.** I en övning rättas målen på elevens dator och eleven får besked direkt, så elevfilen innehåller målen och svaren: den som vill kan läsa dem. I ett prov innehåller elevfilen bara uppgiften, startnätet och frågorna utan svar, och du rättar. Antalet försök räknas på elevens dator och går att kringgå, liksom tidsgränsen.
+
+**Eleven** öppnar elevfilen under **Egna uppdrag och slumpade fel…**, löser uppgiften och trycker **Lämna in uppgiften**. Har nätet byggts trycker eleven först **Ta med det byggda nätet**, som kör ett allmänt urval av läsande prov (ping, portar, traceroute, routinggrannar, DHCP-adresser, namn och HTTPS) och lägger resultaten i inlämningen. Sedan skriver eleven sitt namn (får utelämnas) och sparar en `.natsvar`-fil.
+
+**2. Rätta.** Samla filerna i en mapp, ange lärarfilen och mappen och tryck **Läs in**. Varje inlämning rättas om på ritningen (och med resultaten från det byggda nätet). Tabellen visar poäng, tid, försök och varningar, de vanligaste felen listas, och per elev visas varje mål, elevens ritning, facit och en jämförelse mellan dem. Du kan justera poängen och skriva en kommentar (sparas i `klassrum-bedomning.json` i mappen). Exportera som CSV (öppnas i kalkylprogram) eller HTML (skriv ut till PDF).
+
+**Vad det inte skyddar mot.** Filerna är inte signerade. En summa i inlämningen visar om den ändrats av misstag, och överblicken varnar, men den som vet hur kan räkna om den. Ritningen rättas alltid om hos dig, men resultaten från det byggda nätet kommer från elevens dator och kan vara påhittade. Mål om byggda nät som inte finns i inlämningen rättas bara mot ritningen, och det står i varningarna. Ritningen i en inlämning följer med som den är, även lösenord eleven skrivit in. Inlämningar behandlas som opålitliga filer: storlek och antal är begränsade, de får inte peka på datorns egna gränssnitt eller liknande, och inget i dem körs.
+
+```
+natlabb klassrum elevfil LARARFIL ELEVFIL
+natlabb uppdrag lamna-in ELEVFIL labb.json --ut kim.natsvar [--namn Kim] [--svar TEXT]... [--live]
+natlabb klassrum ratta LARARFIL MAPP [--json|--csv] [--html rapport.html]
+```
+
 ## Labbrapport
 
 **Arkiv → Exportera rapport…** eller `natlabb report lab.json --ut rapport.html` skriver en fristående HTML-fil om nätet: ritningen, enheterna, adressplanen, VLAN, rutter, NAT och tunnlar, DHCP, brandväggsregler, tjänster och resultatet av kontrollen och felsökningen (på ritningen, inte på ett byggt nät). Öppna filen i webbläsaren och skriv ut till PDF. Den har inga skript och hämtar inget utifrån.
@@ -1545,23 +1611,31 @@ natlabb export ansible lab.json -o ansible/      # inventory.yml, playbook.yml, 
 
 AI-verktyget `natlabb_export` ger samma filer som text, utan lösenord.
 
-## Importera Cisco-konfiguration
+## Importera konfiguration (Cisco, Junos, RouterOS)
 
-**Arkiv → Importera Cisco-konfiguration…** gör en ritning av en eller flera `show running-config` (IOS och IOS-XE). Skriv en sökväg per rad; flera enheter får stå i samma fil, och en mapp tar med sina `.txt`-, `.cfg`-, `.conf`- och `.log`-filer. Lägg gärna till `show cdp neighbors detail` eller `show lldp neighbors detail`, så blir kablarna säkrare.
+**Arkiv → Importera konfiguration…** gör en ritning av en eller flera inställningar: `show running-config` (Cisco IOS och IOS-XE), `show configuration` (Juniper Junos, med klamrar eller `| display set`) och `/export` (MikroTik RouterOS 6 och 7). Skriv en sökväg per rad eller klistra in texten. Fönstret visar vilket format varje fil känns igen som, och det går att bestämma själv. Flera Cisco-enheter får stå i samma fil, och en mapp tar med sina `.txt`-, `.cfg`-, `.conf`-, `.log`-, `.rsc`- och `.set`-filer. Lägg gärna till `show cdp neighbors detail` eller `show lldp neighbors detail`, så blir kablarna säkrare. Olika leverantörer går bra att blanda i samma import: kablarna dras mellan dem efter gemensamma nät, taggade VLAN och beskrivningar.
 
 ```sh
-natlabb import-cisco R1.cfg SW1.cfg -o lab.json   # skriver inte över; rapporten på stderr
+natlabb import R1.cfg ex1.conf gw.rsc -o lab.json    # skriver inte över; rapporten på stderr
+natlabb import --fran junos ex1.set                  # utan --fran känns formatet igen per fil
+natlabb import-cisco R1.cfg SW1.cfg                  # som förut
 ```
 
-AI-verktyget `natlabb_import_cisco` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
+AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
 
-**Det här tas med:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+**Obs:** importen är skriven efter leverantörernas offentliga syntax och provad med påhittade exempelfiler. Den är inte provad med inställningar från riktiga enheter, så läs rapporten.
 
-**Så blir enheterna:** en switch som routar (L3-switch) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Cisconamnet står i portens beskrivning.
+**Det här tas med från Cisco:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
 
-**Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
+**Från Junos:** host-name, gränssnitt och units (IPv4, IPv6, vlan-id, ethernet-switching, irb), ae med LACP, VLAN, statiska rutter, router-id, OSPF och OSPF3, IS-IS, BGP, VRRP, routing-instances (virtual-router och vrf), filter som access-listor, säkerhetszoner och policyer, käll- och mål-NAT, DHCP-pooler och DHCP-relä, NTP, syslog, LLDP, RSTP och MSTP. `groups`, `apply-groups`, `inactive:` och `deactivate` följs.
 
-**Gränser:** bara IPv4-delen av BGP, inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går (BGP:s `set` hoppas över) och inga VRF:er utöver det kommandoraden själv förstår. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+**Från RouterOS:** identity, gränssnitt, en brygga med portar och VLAN-filtrering, `/interface vlan`, bonding, GRE, adresser, DHCP-klient, DHCP-server och relä, VRF, statiska rutter, OSPF och BGP (v6 och v7), VRRP, brandväggens kedja `forward`, masquerade och dst-nat, DNS, NTP, syslog och spanning tree.
+
+**Så blir enheterna:** en switch som routar (L3-switch, eller en MikroTik med brygga och adresser) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Portens ursprungliga namn står i beskrivningen.
+
+**Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Inget tolkas om i tysthet: det som inte går att uttrycka exakt står där. En brandvägg eller ett filter tas med helt eller inte alls. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
+
+**Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
 ## Felsökningsuppdrag
 
@@ -1633,6 +1707,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 | l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
+| sdwan | Huvudkontor och två filialer med Internet och MPLS, se [SD-WAN](#sd-wan). Kräver paketet wireguard-tools |
 | segmentrouting | Operatörsnät med Segment Routing, två vägar och en SR-policy, se [Segment Routing](#segment-routing). Kräver paketet frr |
 
 ## Egna skript och nät som redan finns
@@ -1741,7 +1816,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 37 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 39 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1795,6 +1870,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show dmvpn` | >, # | router | DMVPN-grannarna |
 | `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
 | `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
+| `show sdwan` | >, # | router | SD-WAN: tunnlar och vald väg |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
 | `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |
 | `show ip route [vrf <name>]` | >, # | båda | Routingtabellen (på en switch: dess routers) |
@@ -1806,6 +1882,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
 | `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
+| `show ip flow export` | >, # | båda | Flödesexporten och dess räknare |
+| `show ip cache flow` | >, # | båda | Flödena enheten har exporterat (5 min) |
+| `show flow top` | >, # | båda | Största avsändare, mottagare och portar (5 min) |
 | `show segment-routing mpls` | >, # | router | Nod-SID med etikett och väg |
 | `show segment-routing traffic-eng policy` | >, # | router | SR-policyer och deras läge |
 | `show mpls forwarding-table` | >, # | router | Etiketterna i LFIB |
@@ -1856,6 +1935,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no ip route <ip> <ip> <if>` | config | router | Ta bort en statisk rutt |
 | `ipv6 route <prefix6> <ip6>` | config | router | Statisk IPv6-rutt |
 | `no ipv6 route <prefix6> <ip6>` | config | router | Ta bort en IPv6-rutt |
+| `ip flow-export destination <ip>` | config | båda | Skicka flöden till insamlaren |
+| `ip flow-export destination <ip> <num>` | config | båda | Skicka flöden till insamlaren (port 2055) |
+| `ip flow-export version {9\|10\|ipfix}` | config | båda | NetFlow v9 eller IPFIX |
+| `no ip flow-export destination` | config | båda | Sluta exportera flöden |
+| `ip flow ingress` | config-if | båda | Mät inkommande trafik på gränssnittet |
+| `no ip flow ingress` | config-if | båda | Mät inte gränssnittet |
 | `lldp run` | config | båda | Slå på LLDP (grannupptäckt) |
 | `no lldp run` | config | båda | Stäng av LLDP |
 | `ip routing` | config | router | Vidarebefordra IPv4 mellan näten |
@@ -2060,6 +2145,7 @@ natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
 sudo natlabb port-reset FIL SWITCH PORT  # återställer en port security-port
+sudo natlabb sdwan FIL [--json]      # SD-WAN: tunnlarnas mätvärden, vald väg och byten
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
 natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser ("server tcp/80" för policyregler)
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)

@@ -205,6 +205,9 @@ pub(super) enum AcademyAsk {
     Solution(String, String),
 }
 
+/// Ritningen, resultaten och om det byggda nätet var inaktuellt.
+type Collected = Receiver<(Topology, crate::klassrum::Evidence, bool)>;
+
 #[derive(Default)]
 pub(super) struct AcademyState {
     pub win: AcademyWindow,
@@ -215,22 +218,26 @@ pub(super) struct AcademyState {
     check_rx: Vec<Receiver<(String, bool)>>,
     /// Väntande prövning av ett uppdrags mål, och om det byggda nätet var inaktuellt.
     probe_rx: Option<Receiver<(std::collections::BTreeMap<usize, bool>, bool)>>,
+    collect_rx: Option<Collected>,
     pub ask: Option<AcademyAsk>,
 }
 
 impl App {
     /// Under ett prov är felsökningen, vägspårningen och paketvägen stängda.
     pub(super) fn exam_guard(&mut self) {
-        if !self.acad.win.exam_active() {
-            return;
+        let aids = self.acad.win.aids();
+        let mut closed = false;
+        if !aids.troubleshoot {
+            closed |= std::mem::take(&mut self.tr.win.open);
+            self.tr.highlight = None;
         }
-        if self.tr.win.open || self.pf.win.open {
-            self.tr.win.open = false;
-            self.pf.win.open = false;
-            self.toast(tr("Felsök och paketvägen är avstängda under provet."));
+        if !aids.packetflow {
+            closed |= std::mem::take(&mut self.pf.win.open);
+            self.pf.cursor = None;
         }
-        self.tr.highlight = None;
-        self.pf.cursor = None;
+        if closed {
+            self.toast(tr("Hjälpmedlet är avstängt för det här uppdraget."));
+        }
     }
 
     pub(super) fn academy_windows(&mut self, ctx: &egui::Context) {
@@ -246,6 +253,12 @@ impl App {
         {
             self.acad.probe_rx = None;
             self.acad.win.set_probe_results(Some(results), stale);
+        }
+        if let Some(rx) = &self.acad.collect_rx
+            && let Ok((drawing, evidence, stale)) = rx.try_recv()
+        {
+            self.acad.collect_rx = None;
+            self.acad.win.set_evidence(drawing, Some(evidence), stale);
         }
         let mut got = Vec::new();
         self.acad.ping_rx.retain(|rx| match rx.try_recv() {
@@ -272,6 +285,7 @@ impl App {
             self.acad.win.set_check_result(key, ok);
         }
         let waiting = !self.acad.ping_rx.is_empty() || !self.acad.check_rx.is_empty();
+        let waiting = waiting || self.acad.collect_rx.is_some();
         if self.acad.live_rx.is_some() || self.acad.probe_rx.is_some() || waiting {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -291,7 +305,9 @@ impl App {
             Some(AcademyAction::StartExam(t)) => self.academy_replace(t),
             Some(AcademyAction::ExamTask(t)) => self.academy_do_replace(t),
             Some(AcademyAction::RestoreDrawing(t)) => self.academy_replace(t),
-            Some(AcademyAction::Probe(task)) => self.academy_probe(task),
+            Some(AcademyAction::Probe(task)) => self.academy_probe(*task),
+            Some(AcademyAction::Collect(drawing)) => self.academy_collect(drawing),
+            Some(AcademyAction::ShowDrawing(t)) => self.academy_replace(t),
             None => {}
         }
         // Ett nytt provuppdrag: ingen väg tillbaka till ett annat nät med Ctrl+Z.
@@ -390,6 +406,25 @@ impl App {
                 })
                 .collect();
             let _ = tx.send((results, stale));
+        });
+    }
+
+    /// Prövar det allmänna urvalet i det byggda nätet för en inlämning.
+    fn academy_collect(&mut self, drawing: Topology) {
+        let (Some(applied), Some(exec)) = (self.applied.clone(), self.live_exec()) else {
+            self.acad.win.set_evidence(drawing, None, false);
+            return;
+        };
+        let stale = applied != self.topo;
+        let (tx, rx) = channel();
+        self.acad.collect_rx = Some(rx);
+        std::thread::spawn(move || {
+            let probes = crate::klassrum::probe_set(&applied);
+            let evidence = crate::klassrum::collect(&probes, &|argv| {
+                let out = exec.run_blocking(argv.to_vec(), Duration::from_secs(10));
+                out.ok().then_some(out.stdout)
+            });
+            let _ = tx.send((drawing, evidence, stale));
         });
     }
 

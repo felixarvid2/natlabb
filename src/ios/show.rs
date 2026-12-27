@@ -16,6 +16,9 @@ use crate::{bond, dhcp, firewall, frr, nat, snoop, stp, vrf, vrrp};
 
 type R = Result<Reply, String>;
 
+#[path = "show_flow.rs"]
+pub(super) mod flow;
+
 #[path = "show_sr.rs"]
 pub(super) mod sr;
 

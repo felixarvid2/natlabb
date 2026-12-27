@@ -73,7 +73,7 @@ pub enum Gate {
 /// och gäller bara bygge.
 pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate {
     if exam {
-        return Gate::Refuse(tr("Assistenten är avstängd under provet.").into());
+        return Gate::Refuse(tr("Assistenten är avstängd för det här uppdraget.").into());
     }
     let confirm = |title: String| Gate::Confirm {
         kind: QuestionKind::Action,
@@ -93,6 +93,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::AzureListVms { .. }
         | Request::ListContainers { .. }
         | Request::Kubernetes { .. }
+        | Request::Sdwan
         // Sparar en fil bredvid labbet; nätet och ritningen rörs inte.
         | Request::Export { .. }
         | Request::SnapshotSave { .. }
@@ -100,6 +101,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::ListMachines
         | Request::SnapshotDiff { .. }
         | Request::TrafficStatus
+        | Request::Flows { .. }
         | Request::TrafficStop => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,
@@ -117,8 +119,8 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             }
         }
         Request::Teardown => confirm(tr("Riva det byggda nätet?").into()),
-        Request::ImportCisco { .. } => {
-            confirm(tr("Ersätta ritningen med en import av Cisco-konfiguration?").into())
+        Request::ImportConfig { .. } => {
+            confirm(tr("Ersätta ritningen med en import av konfiguration?").into())
         }
         Request::SnapshotRestore { name } => {
             confirm(trf(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?")))
@@ -526,9 +528,9 @@ pub fn show(ui: &mut Ui, state: &mut PanelState, view: View<'_>) -> Vec<PanelAct
     if view.exam {
         ui.separator();
         ui.label(if state.tutor {
-            tr("Handledaren är avstängd under provet: provet görs utan ledtrådar och rättning.")
+            tr("Handledaren är avstängd för det här uppdraget: provet eller läraren tillåter den inte.")
         } else {
-            tr("Assistenten är avstängd under provet, precis som Felsök.")
+            tr("Assistenten är avstängd för det här uppdraget.")
         });
         return actions;
     }

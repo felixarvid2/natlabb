@@ -360,6 +360,28 @@ fn read(argv: Vec<String>) -> Reply {
     }))
 }
 
+/// `show sdwan`: mätningarna och valen på routern.
+pub(super) fn show_sdwan(e: &mut Env, _: &[String]) -> R {
+    let built = e.ctx.built.ok_or("% Nätet är inte byggt.")?;
+    let n = built
+        .node(e.s.node)
+        .ok_or("% Enheten finns inte i det byggda nätet. Bygg det igen.")?;
+    if !crate::sdwan::member_node(built, n.id) {
+        return config::text("Enheten är inte med i något SD-WAN.");
+    }
+    let mut argv = ["ip", "netns", "exec", &n.name].map(String::from).to_vec();
+    argv.extend(crate::sdwan::show_argv(&n.name));
+    Ok(Reply::Show(super::Show::new(vec![argv], |out| {
+        match out.first() {
+            Some(Ok(text)) => crate::sdwan::show::parse(text).map_or_else(
+                || crate::i18n::tr("% Agenten har inte mätt något ännu.").to_string(),
+                |l| crate::sdwan::show::text(&l),
+            ),
+            _ => crate::i18n::tr("% Kunde inte läsa.").to_string(),
+        }
+    })))
+}
+
 /// `show interfaces tunnel`: alla tunnlar i det byggda nätet.
 pub(super) fn show(e: &mut Env, _: &[String]) -> R {
     let built = e.ctx.built.ok_or("% Nätet är inte byggt.")?;

@@ -1152,6 +1152,7 @@ impl App {
             Request::AzureListVms { .. } => Some(tr("Azure-VM:ar").to_string()),
             Request::ListContainers { .. } => Some(tr("containrar").to_string()),
             Request::Kubernetes { .. } => Some("Kubernetes".to_string()),
+            Request::Sdwan => Some("SD-WAN".to_string()),
             _ => None,
         };
         if let Some(r) = read {
@@ -1186,7 +1187,8 @@ impl App {
             | Request::MacTable { .. }
             | Request::Neighbors { .. }
             | Request::Trace { .. }
-            | Request::Troubleshoot { .. } => self.ai_read(p),
+            | Request::Troubleshoot { .. }
+            | Request::Flows { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);
@@ -1206,7 +1208,7 @@ impl App {
                 let r = control::export_reply(&self.topo, format);
                 p.reply(r);
             }
-            Request::ImportCisco { .. } => self.cisco_request(p),
+            Request::ImportConfig { .. } => self.config_request(p),
             Request::SnapshotSave { .. }
             | Request::SnapshotList
             | Request::SnapshotDiff { .. }
@@ -1408,6 +1410,7 @@ impl App {
             Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
             Request::ListContainers { engine } => self.ct_ai_list(engine, p),
             Request::Kubernetes { cluster } => self.k8s_ai_status(cluster, p),
+            Request::Sdwan => self.sdwan_ai_status(p),
             Request::AzureStartVm { device } => self.az_request(&device, "start", p),
             Request::AzureStopVm { device } => self.az_request(&device, "stop", p),
             Request::StartVm { device } => {

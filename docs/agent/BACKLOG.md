@@ -1373,23 +1373,43 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 "Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
 Ny text översätts till engelska i samma ändring (`lang/en/`).
 
-- [ ] (claimed: claude) NetFlow och sFlow med grafer över tid.
+- [x] NetFlow och sFlow med grafer över tid.
   Routrar skickar NetFlow v9/IPFIX och switchar sFlow till en insamlare i labbet. Fönstret visar vem som pratar med vem, topplistor
   per enhet, port och DSCP, och tidslinjer. `show flow`-kommandon, mall och riktigt test.
+  Klart: routrar, datorer och Linuxbryggor exporterar NetFlow v9 eller IPFIX med en egen exportör i Rust (softflowd 1.1.0 i
+  Ubuntu 24.04 behandlade inga paket vid låg trafik), Open vSwitch skickar sFlow som förs in i insamlarens namnrymd. Tjänsten
+  Flödesinsamlare, fönstret Flöden, `natlabb flode`, `ip flow-export`/`show ip cache flow`, MCP (`natlabb_flows`, `flow_export`),
+  kontroller och mallen `flode`. Begränsningar: bara inkommande trafik; switch och insamlare på samma dator; exporten är inte
+  inloggad; en insamlare per enhet och den första läses; VM, containrar och Kubernetes exporterar inte. `tests/real_flode.rs`
+  är kört och godkänt i VM med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) IP-telefoni.
   En växel (Asterisk) och telefoner som registrerar sig och ringer varandra på riktigt, med röst-VLAN och QoS. Samtalets kvalitet mäts,
   och ljudet som kom fram går att spara och lyssna på. Mall och riktigt test.
-- [ ] (claimed: claude) Klassrumsläge.
+- [x] Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
-- [ ] (claimed: claude) SD-WAN.
+  Klart: redigeraren har facit, mål ur facit, poäng per mål, ledtrådar som kostar, frågor, hjälpmedel, försök, Övning och Prov;
+  nya mål för väg, OSPF/BGP-granne, DHCP-lån och HTTPS; inlämning `.natsvar` med summor; Hjälp, Klassrum rättar en mapp med översikt,
+  vanliga fel, jämförelse, bedömning, CSV och HTML; `natlabb klassrum ratta|elevfil`, `uppdrag lamna-in`; två exempel.
+  Gränser: inget signeras (byggda nätets resultat kommer från elevens dator), ingen PDF (skriv ut HTML:en), inget MCP-verktyg för att
+  göra uppdrag, DHCP-klienters adress saknas i ritningen så regler med avsändare prövas bara i det byggda nätet.
+  Riktiga testet: `tests/real_klassrum.rs`, godkänt på kärna 6.8 och 7.0 (FRR 8.4.4). OSPF-grannen prövas där,
+  BGP-grannen och klassrumsfönstret på en riktig skärm är inte prövade.
+- [x] SD-WAN.
   Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
+  Klart: SD-WAN mellan 2-8 routrar (nav eller fullt nät) med WireGuard per underlag, agenten `natlabb sdwan-agent` (förlust, fördröjning, jitter, MOS), klasser med krav, hysteres och lastdelning, inspektör, fönstret SD-WAN, `show sdwan`, `natlabb sdwan`, MCP (`natlabb_sdwan`, `set_sdwan`), ögonblicksbild, rapport, vägspårning och mall. Gränser: bara IPv4; bara näten bakom kontoren går i tunnlarna (ingen valbar lokal utgång per klass); inte i delade labb eller med VRF, EVPN eller MPLS; vägen ritas inte särskilt på ritytan; spårningen känner inte DSCP. `tests/real_sdwan.rs` har körts och gått igenom på 6.8 och 7.0, men inte på 7.3.
 - [ ] (claimed: claude) RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
 - [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
 - [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
-- [ ] (claimed: claude) Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
+- [x] Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
+  Klart: `src/import/` (tidigare `cisco_import`) med en gemensam enhetsbeskrivning; `natlabb import FIL... --fran`,
+  verktyget `natlabb_import_config` och importfönstret med klistrad text och format per fil. Cisco ger samma
+  resultat som förut. Riktigt test `tests/real_import.rs` (Cisco, Junos och RouterOS i samma nät: OSPF, VLAN-trunk,
+  ping) körd på kärna 6.8 och 7.0 med FRR 8.4 och på 7.0 med FRR 10.7.1. Gränser: inte provad med inställningar från
+  riktiga enheter; ingen route reflector eller ruttfilter för BGP, inga fasta DHCP-adresser, en brygga per MikroTik,
+  inget WireGuard, EoIP eller trådlöst.
 - [ ] (claimed: claude) Zero trust.
   En åtkomstgateway som släpper in användare efter certifikat och grupp per tjänst, i stället för efter plats i nätet.
 - [ ] (claimed: claude) SIEM: samlad logganalys.

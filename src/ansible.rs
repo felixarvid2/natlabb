@@ -784,6 +784,9 @@ pub fn export(t: &Topology) -> Bundle {
     if !t.traffic.is_empty() {
         skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
     }
+    if t.sdwan.is_some() {
+        skipped.push("SD-WAN (tunnlarna och agenten körs bara i Nätlabb)".into());
+    }
     // Playbooken sätter inte upp EVPN (bryggorna och VXLAN): det tas bort och
     // sägs.
     for n in &mut work.nodes {
@@ -803,6 +806,9 @@ pub fn export(t: &Topology) -> Bundle {
                 "{}: MPLS (etiketterna och L3VPN följde inte med)",
                 n.name
             ));
+        }
+        if n.flow_export.take().is_some() {
+            skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
         }
         if n.switch.multicast.take().is_some() {
             skipped.push(format!(

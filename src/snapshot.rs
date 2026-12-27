@@ -85,6 +85,9 @@ pub struct NodeState {
     /// NAT64: om översättaren kör och vilka IPv6-datorer som har en adress.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub nat64: BTreeSet<String>,
+    /// SD-WAN: `"klass mot motpart: underlag"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sdwan: BTreeSet<String>,
     /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -443,6 +446,16 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             s.nat64.insert(format!("NAT64 {state}"));
             for (v6, v4) in live.mappings {
                 s.nat64.insert(format!("{v6} är {v4}"));
+            }
+        }
+        if !s.missing
+            && t.sdwan.as_ref().is_some_and(|x| x.member(n.id).is_some())
+            && let Ok(out) = run(&crate::sdwan::show_argv(&n.name))
+            && let Some(live) = crate::sdwan::show::parse(&out)
+        {
+            for p in &live.state.paths {
+                s.sdwan
+                    .insert(format!("{} mot {}: {}", p.class, p.peer, p.colours.join(" + ")));
             }
         }
         if !s.missing
@@ -1232,6 +1245,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.nat64.difference(&x.nat64) {
             d.add(name, format!("NAT64 ny: {new}"));
+        }
+        for gone in x.sdwan.difference(&y.sdwan) {
+            d.add(name, format!("SD-WAN borta: {gone}"));
+        }
+        for new in y.sdwan.difference(&x.sdwan) {
+            d.add(name, format!("SD-WAN ny: {new}"));
         }
         for gone in x.evpn.difference(&y.evpn) {
             d.add(name, format!("EVPN borta: {gone}"));

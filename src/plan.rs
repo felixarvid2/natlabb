@@ -42,6 +42,7 @@ use crate::pxe;
 use crate::qinq;
 use crate::radius;
 use crate::rstpd;
+use crate::sdwan;
 use crate::services;
 use crate::snoop;
 use crate::span;
@@ -1686,6 +1687,20 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Internetlänkar och regler", c));
 
+    // SD-WAN när adresserna, rutterna och internetlänkarna finns.
+    let mut c = Vec::new();
+    if let Some(net) = sdwan::build(t).filter(|_| sel.sdwan)
+        && let Some(keys) = sdwan::keys(&net)
+    {
+        for (i, o) in net.offices.iter().enumerate() {
+            let ns = Some(o.name.as_str());
+            for a in sdwan::plan_argv(&net, i, &keys, &rstpd::exe()) {
+                c.push(in_ns_v(ns, a));
+            }
+        }
+    }
+    steps.extend(step("SD-WAN", c));
+
     // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
     // inte rutterna som planen lagt.
     let mut c = Vec::new();
@@ -2115,12 +2130,30 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggsändare", c));
+    steps.extend(step("Flödesexport", flow_up(t, sel)));
     steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
     Plan {
         steps,
         restore: Vec::new(),
     }
+}
+
+/// Flödesexportörerna, och sFlow på Open vSwitch (se `crate::flode`). Efter
+/// tjänsterna, så att insamlaren redan lyssnar.
+fn flow_up(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for s in crate::flode::setups(t) {
+        if !(sel.node(s.node) || sel.flow.contains(&s.node)) {
+            continue;
+        }
+        match &s.netns {
+            Some(ns) => c.push(in_ns_v(Some(ns), s.start)),
+            None => c.push(cmd_v(s.start)),
+        }
+        c.extend(s.ovs.map(cmd_v));
+    }
+    c
 }
 
 /// Speglingen på de switchar `sel` pekar ut, och lyssnarportarna bakom den.
@@ -2726,6 +2759,8 @@ struct Sel {
     rstp: HashSet<NodeId>,
     /// Orörda noder vars lldpd ska startas om.
     lldp: HashSet<NodeId>,
+    /// Orörda noder vars flödesexport ska startas om.
+    flow: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2745,6 +2780,8 @@ struct Sel {
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
     /// gång)?
     wifi: bool,
+    /// Byggs SD-WAN om (alla medlemmar på en gång: tunnlarna får nya nycklar)?
+    sdwan: bool,
 }
 
 impl Sel {
@@ -2760,6 +2797,7 @@ impl Sel {
             frr: HashSet::new(),
             rstp: HashSet::new(),
             lldp: HashSet::new(),
+            flow: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2768,6 +2806,7 @@ impl Sel {
             pppoe: HashSet::new(),
             acl: HashSet::new(),
             wifi: true,
+            sdwan: true,
             apps: HashSet::new(),
         }
     }
@@ -2792,6 +2831,7 @@ impl Sel {
             return self.clone();
         }
         Sel {
+            sdwan: self.sdwan,
             nodes: chosen(&self.nodes),
             links: Some(
                 t.links
@@ -2807,6 +2847,7 @@ impl Sel {
             ps: nodes(&self.ps),
             frr: nodes(&self.frr),
             lldp: nodes(&self.lldp),
+            flow: nodes(&self.flow),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -2856,6 +2897,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
                 o2.lldp = n.lldp;
+                // Flödesexporten startas om för sig.
+                o2.flow_export = n.flow_export.clone();
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -3077,6 +3120,26 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|(_, n)| n.id)
         .collect();
 
+    // Flödesexporten startas om när den, insamlaren eller kablarna ändras.
+    let flow: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let rebuilt = |x: &Node| x.flow_export.as_ref().is_some_and(|f| dn.contains(&f.collector));
+            crate::flode::setup(old, o) != crate::flode::setup(new, n)
+                || (crate::flode::setup(new, n).is_some()
+                    && (rebuilt(n)
+                        || old
+                            .links
+                            .iter()
+                            .chain(new.links.iter())
+                            .any(|l| dl.contains(&l.id) && l.ends_for(n.id).is_some())))
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -3293,6 +3356,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // SD-WAN byggs om i sin helhet när nätet, en medlem eller en av dess
+    // kablar ändras: nycklarna är nya varje gång.
+    let sdwan_changed = {
+        let (a, b) = (sdwan::build(old), sdwan::build(new));
+        let member =
+            |n: &Option<sdwan::Built>, id: NodeId| n.as_ref().is_some_and(|n| n.office_of(id).is_some());
+        let either = |id: NodeId| member(&a, id) || member(&b, id);
+        a != b
+            || dn.iter().any(|&id| either(id))
+            || old
+                .links
+                .iter()
+                .chain(&new.links)
+                .filter(|l| dl.contains(&l.id))
+                .any(|l| either(l.a.node) || either(l.b.node))
+    };
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3306,6 +3385,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
             lldp: lldp.clone(),
+            flow: flow.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3314,6 +3394,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             pppoe: pppoe_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
+            sdwan: sdwan_changed,
             apps: HashSet::new(),
         },
     );
@@ -3369,6 +3450,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
             lldp: lldp.clone(),
+            flow: flow.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3377,6 +3459,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             pppoe: pppoe_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
+            sdwan: sdwan_changed,
             apps: apps_changed,
         },
     );
@@ -3412,6 +3495,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed,
             rstp,
             lldp,
+            flow,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3420,6 +3504,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             pppoe: pppoe_changed,
             acl: acl_changed,
             wifi: wifi_changed,
+            sdwan: sdwan_changed,
             apps: k8s::cluster_names(old).into_iter().collect(),
         },
     )
@@ -3656,6 +3741,26 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Tunnlar", c));
 
+    // Flödesexportörerna stoppas före tjänsterna och bryggorna.
+    let mut c = Vec::new();
+    for s in crate::flode::setups(t) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.flow.contains(&s.node)) {
+            continue;
+        }
+        if s.ovs.is_some() {
+            c.push(ign(cmd_v(crate::flode::sflow_clear_argv(&s.name))));
+        }
+        c.push(ign(cmd_v(crate::flode::stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &crate::flode::exporter_dir(&s.name)])));
+        if !has_services(n) && gre::teardown_argv(n).is_empty() {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Flödesexport", c));
+
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
     let mut c = Vec::new();
@@ -3737,6 +3842,18 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    // SD-WAN: agenten stoppas och tunnlarna tas bort före namnrymden.
+    let c = sdwan::build(t)
+        .filter(|_| sel.sdwan)
+        .map(|net| {
+            net.offices
+                .iter()
+                .map(|o| ign(in_ns_v(Some(&o.name), sdwan::down_argv(&o.name))))
+                .collect()
+        })
+        .unwrap_or_default();
+    steps.extend(step("SD-WAN", c));
 
     // Vakten för internetlänkarna stoppas före namnrymden.
     let mut c = Vec::new();
@@ -4198,8 +4315,9 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 14] = [
+const SECRET_SCRIPTS: [&str; 15] = [
     crate::vpn::OPENVPN_SETUP_NAME,
+    crate::sdwan::WG_SETUP_NAME,
     crate::pppoe::SETUP_NAME,
     crate::wifi::SETUP_NAME,
     crate::frr::SECRET_SETUP_NAME,
@@ -4252,6 +4370,7 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::frr::SECRET_SETUP_NAME,
             crate::pppoe::SETUP_NAME,
             crate::wifi::SETUP_NAME,
+            crate::sdwan::WG_SETUP_NAME,
         ]
         .contains(&a.as_str())
     }) {

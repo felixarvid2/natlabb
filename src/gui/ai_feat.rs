@@ -16,7 +16,7 @@ pub(super) struct Approval {
     /// En ögonblicksbild att återställa i stället för ändringar.
     restore: Option<String>,
     /// En importerad ritning att byta till.
-    import: Option<Box<crate::cisco_import::Import>>,
+    import: Option<Box<crate::import::Import>>,
 }
 
 fn reply(p: Option<Pending>, r: Response) {
@@ -96,23 +96,24 @@ impl App {
         });
     }
 
-    /// En AI vill ersätta ritningen med Cisco-inställningar. Utifrån: användaren
+    /// En AI vill ersätta ritningen med inställningar från andra enheter. Utifrån: användaren
     /// godkänner, och inget byggs förrän hen har tittat.
-    pub(super) fn cisco_request(&mut self, p: Pending) {
-        let Request::ImportCisco { configs } = p.request.clone() else {
+    pub(super) fn config_request(&mut self, p: Pending) {
+        let Request::ImportConfig { configs, vendor } = p.request.clone() else {
             return;
         };
         if self.acad.win.exam_active() {
             return p.reply(resp(false, tr("Avsluta eller avbryt provet först.")));
         }
         let files: Vec<(String, String)> = configs.into_iter().map(|c| (c.name, c.config)).collect();
-        let import = match crate::cisco_import::import(&files) {
+        let vendor = crate::import::Vendor::from_name(&vendor);
+        let import = match crate::import::import_as(&files, vendor) {
             Ok(i) => i,
             Err(e) => return p.reply(resp(false, format!("{e:#}"))),
         };
         // Assistenten har redan frågat i panelen.
         if !matches!(p.origin, control::Origin::External(_)) || self.prefs.ai_auto_apply {
-            let r = self.cisco_apply(import);
+            let r = self.import_apply(import);
             return p.reply(r);
         }
         self.feat_event_ai_waiting();
@@ -125,14 +126,14 @@ impl App {
         self.ai.approvals.push_back(Approval {
             pending: Some(p),
             edits: Vec::new(),
-            reason: tr("Importera Cisco-konfiguration.").into(),
+            reason: tr("Importera konfiguration.").into(),
             lines,
             restore: None,
             import: Some(Box::new(import)),
         });
     }
 
-    fn cisco_apply(&mut self, i: crate::cisco_import::Import) -> Response {
+    fn import_apply(&mut self, i: crate::import::Import) -> Response {
         if self.mode == Mode::Direct {
             self.mode = Mode::Manual;
             self.pending_since = None;
@@ -266,7 +267,7 @@ impl App {
             && let Some(mut a) = self.ai.approvals.pop_front()
         {
             if ok && let Some(import) = a.import.take() {
-                let r = self.cisco_apply(*import);
+                let r = self.import_apply(*import);
                 reply(a.pending, r);
             } else if ok && let Some(name) = &a.restore {
                 reply(a.pending, self.snapshot_restore_reply(name));
@@ -289,6 +290,7 @@ impl App {
         let req = p.request.clone();
         let log = match &req {
             Request::Routes { device } => trf(format!("routingtabellen i {device}")),
+            Request::Flows { .. } => tr("flödena").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -403,6 +405,7 @@ fn ai_read_blocking(
     };
     match req {
         Request::Routes { device } => table(device, 0),
+        Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
@@ -442,6 +445,45 @@ fn ai_read_blocking(
             }
         }
         _ => resp(false, tr("Okänd förfrågan.")),
+    }
+}
+
+/// Flödena ur insamlaren, för `natlabb_flows`.
+fn flows(
+    topo: &Topology,
+    applied: Option<&Topology>,
+    exec: Option<&Executor>,
+    node: Option<&str>,
+    minutes: Option<u32>,
+) -> Response {
+    let (Some(_), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let node = match node {
+        Some(name) => match node_by_name(topo, name) {
+            Some(n) => Some(n.id),
+            None => return resp(false, trf(format!("Enheten {name} finns inte."))),
+        },
+        None => None,
+    };
+    let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+        exec.run_cancellable(argv.to_vec(), timeout, cancel)
+    };
+    match crate::flode::read(topo, &run) {
+        Ok((s, _)) => {
+            let filter = crate::flode::view::Filter {
+                minutes: minutes.unwrap_or(5),
+                node,
+                exporter: None,
+            };
+            let summary = crate::flode::view::summarize(topo, &s, filter);
+            Response {
+                ok: true,
+                message: crate::flode::view::lines(&summary).join("\n"),
+                data: serde_json::to_value(&summary).unwrap_or_default(),
+            }
+        }
+        Err(e) => resp(false, e),
     }
 }
 
