@@ -9,7 +9,6 @@ mod canvas;
 mod design;
 mod faulttest_win;
 mod flode_win;
-mod zt_win;
 mod graphs;
 mod inspector;
 mod inspector_switch;
@@ -24,6 +23,7 @@ pub mod trafik_win;
 mod troubleshoot_win;
 mod tutorial;
 mod welcome;
+mod zt_win;
 
 use crate::i18n::{tr, trl};
 use crate::model::Topology;

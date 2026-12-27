@@ -73,10 +73,7 @@ pub fn trusts(n: &Node) -> bool {
         && n.ns.services.iter().all(|s| {
             matches!(
                 s.kind,
-                ServiceKind::Web
-                    | ServiceKind::Balancer
-                    | ServiceKind::Dns
-                    | ServiceKind::AccessGateway
+                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::Dns | ServiceKind::AccessGateway
             )
         })
 }
@@ -166,7 +163,10 @@ pub fn sans(t: &Topology, n: &Node, s: &Service) -> String {
     // Gatewayen ska ha programmens namn även innan DNS-posterna finns.
     if crate::zerotrust::is_gateway(s) {
         let c = crate::zerotrust::config_of(s);
-        for d in crate::zerotrust::apps(&c).iter().filter_map(|a| crate::zerotrust::dns_of(a)) {
+        for d in crate::zerotrust::apps(&c)
+            .iter()
+            .filter_map(|a| crate::zerotrust::dns_of(a))
+        {
             out.push(format!("DNS:{d}"));
         }
         let mut seen = std::collections::HashSet::new();

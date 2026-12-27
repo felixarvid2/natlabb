@@ -740,7 +740,10 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     // Beslutsloggen skickas till loggservern av loggsändaren.
     if crate::zerotrust::is_gateway(s) {
         return vec![
-            (crate::zerotrust::LOG_FILE, format!("{}/{}", p.dir, crate::zerotrust::LOG_FILE)),
+            (
+                crate::zerotrust::LOG_FILE,
+                format!("{}/{}", p.dir, crate::zerotrust::LOG_FILE),
+            ),
             ("error.log", p.error),
         ];
     }

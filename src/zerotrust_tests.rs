@@ -3,7 +3,11 @@ use crate::model::{NodeKind, ServiceEngine};
 
 /// Mallen `zerotrust`.
 pub(crate) fn lab() -> Topology {
-    (crate::templates::all().into_iter().find(|x| x.id == "zerotrust").unwrap().build)()
+    (crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "zerotrust")
+        .unwrap()
+        .build)()
 }
 
 fn gw(t: &Topology) -> (&Node, usize) {
@@ -134,7 +138,11 @@ fn argumenten_till_skripten() {
         v.extend(rest.iter().map(|x| x.to_string()));
         v
     };
-    assert!(setup_args_ok(&base(&["/run/natlabb/zt/pc/anna", "anna", "valid"])));
+    assert!(setup_args_ok(&base(&[
+        "/run/natlabb/zt/pc/anna",
+        "anna",
+        "valid"
+    ])));
     for bad in [
         vec!["/etc".to_string(), one.clone(), conf.clone()],
         vec![dir.clone(), one.clone(), "a b".into()],
@@ -190,7 +198,10 @@ fn allow_godtar_planens_kommandon_och_nekar_andra() {
     let mut bad = reload.clone();
     bad[3] = "/var/run/sshd.pid".into();
     assert!(crate::allow::check(&bad).is_err());
-    assert_eq!(crate::allow::check(&probe_argv("anstalld-pc", "anna", "lon.foretag.test", true)), Ok(()));
+    assert_eq!(
+        crate::allow::check(&probe_argv("anstalld-pc", "anna", "lon.foretag.test", true)),
+        Ok(())
+    );
     let rm: Vec<String> = ["rm", "-rf", CLIENT_DIR].map(String::from).to_vec();
     assert_eq!(crate::allow::check(&rm), Ok(()));
 }
@@ -211,12 +222,18 @@ fn andrad_policy_laser_bara_om() {
     cfg(&mut revoked).users[0].cert = ZtCert::Revoked;
     let d = text(&t, &revoked);
     assert!(d.contains("pkill -HUP -F") && d.contains(SETUP_NAME), "{d}");
-    assert!(!d.contains(crate::webcert::PKI_NAME) && !d.contains("rm -rf") && !d.contains("netns"), "{d}");
+    assert!(
+        !d.contains(crate::webcert::PKI_NAME) && !d.contains("rm -rf") && !d.contains("netns"),
+        "{d}"
+    );
     // Utan skydd tas regeln på backenden bort, utan att något startas om.
     let mut open = t.clone();
     cfg(&mut open).apps[1].protect = false;
     let d = text(&t, &open);
-    assert!(d.contains("ip netns exec lon sh -c") && !d.contains(START_NAME), "{d}");
+    assert!(
+        d.contains("ip netns exec lon sh -c") && !d.contains(START_NAME),
+        "{d}"
+    );
     // En ny användare utfärdar om certifikaten och startar om gatewayen.
     let mut more = t.clone();
     let admin = id(&t, "admin-pc");
@@ -226,7 +243,10 @@ fn andrad_policy_laser_bara_om() {
         ..ZtUser::default()
     });
     let d = text(&t, &more);
-    assert!(d.contains(crate::webcert::PKI_NAME) && d.contains(START_NAME), "{d}");
+    assert!(
+        d.contains(crate::webcert::PKI_NAME) && d.contains(START_NAME),
+        "{d}"
+    );
 }
 
 #[test]
@@ -265,7 +285,11 @@ fn varningar() {
     cfg(&mut t).apps[0].dns = "finns-inte.foretag.test".into();
     cfg(&mut t).apps[1].protect = false;
     cfg(&mut t).users[0].devices.clear();
-    let all: String = problems(&t).into_iter().map(|p| p.1).collect::<Vec<_>>().join("\n");
+    let all: String = problems(&t)
+        .into_iter()
+        .map(|p| p.1)
+        .collect::<Vec<_>>()
+        .join("\n");
     for want in ["ingen grupp", "pekar inte", "kan nås direkt", "ingen dator"] {
         assert!(all.contains(want), "{want}: {all}");
     }
@@ -310,14 +334,22 @@ fn vagen_genom_gatewayen() {
     let run = |from: &str, to: &str| crate::pathtrace::trace(&t, id(&t, from), to, None).unwrap();
     let ok = run("anstalld-pc", "intranat.foretag.test");
     assert_eq!(ok.outcome, crate::pathtrace::Outcome::Reached, "{ok:?}");
-    assert_eq!(ok.hops.iter().map(|h| h.node).collect::<Vec<_>>(), [
-        id(&t, "anstalld-pc"),
-        id(&t, "gateway"),
-        id(&t, "intranat")
-    ]);
+    assert_eq!(
+        ok.hops.iter().map(|h| h.node).collect::<Vec<_>>(),
+        [id(&t, "anstalld-pc"), id(&t, "gateway"), id(&t, "intranat")]
+    );
     let no = run("gast-pc", "Lön");
-    assert_eq!(no.outcome, crate::pathtrace::Outcome::Stopped { at: id(&t, "gateway") });
-    assert!(no.findings[0].message.contains("enheten är inte hanterad"), "{:?}", no.findings);
+    assert_eq!(
+        no.outcome,
+        crate::pathtrace::Outcome::Stopped {
+            at: id(&t, "gateway")
+        }
+    );
+    assert!(
+        no.findings[0].message.contains("enheten är inte hanterad"),
+        "{:?}",
+        no.findings
+    );
 }
 
 /// Arbetsprocessen kör som nobody: root får inte skriva i kataloger den äger.

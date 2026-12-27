@@ -62,14 +62,12 @@ fn lab() -> Topology {
     });
     let dns = id(&t, "ztdns");
     let n = t.node_mut(dns).unwrap();
-    n.ns.services[0].zones[0]
-        .records
-        .push(natlabb::model::DnsRecord {
-            kind: natlabb::model::DnsRecordKind::A,
-            name: "eko".into(),
-            value: "10.60.0.2".into(),
-            priority: 0,
-        });
+    n.ns.services[0].zones[0].records.push(natlabb::model::DnsRecord {
+        kind: natlabb::model::DnsRecordKind::A,
+        name: "eko".into(),
+        value: "10.60.0.2".into(),
+        priority: 0,
+    });
     n.ns.services.push(Service {
         kind: ServiceKind::Syslog,
         engine: ServiceEngine::Rsyslog,
@@ -234,17 +232,17 @@ fn zero_trust_behind_the_gateway() {
         probe(&t, "anna", "Lön").reason,
         "gruppen Personal får inte öppna Lön"
     );
-    let page = curl(
-        "ztanna",
-        Some("anna"),
-        "https://intranat.foretag.test/",
-        &[],
-    );
+    let page = curl("ztanna", Some("anna"), "https://intranat.foretag.test/", &[]);
     assert!(page.stdout.contains("Intranätet"), "{}", page.text());
     step("rätt och fel grupp");
 
     // Utan certifikat.
-    let o = curl("ztanna", None, "https://lon.foretag.test/", &["-w", "%{http_code}"]);
+    let o = curl(
+        "ztanna",
+        None,
+        "https://lon.foretag.test/",
+        &["-w", "%{http_code}"],
+    );
     assert!(
         o.stdout.contains("nekad: inget certifikat") && o.stdout.ends_with("403"),
         "{}",
@@ -289,7 +287,10 @@ fn zero_trust_behind_the_gateway() {
             let o = ns(pc, &["curl", "-sS", "--noproxy", "*", "--max-time", "3", &url]);
             assert!(!o.ok, "{pc} nådde {url} direkt: {}", o.text());
         }
-        let o = ns("ztgw", &["curl", "-sS", "--noproxy", "*", "--max-time", "5", &url]);
+        let o = ns(
+            "ztgw",
+            &["curl", "-sS", "--noproxy", "*", "--max-time", "5", &url],
+        );
         assert!(o.ok, "{url} från gatewayen: {}", o.text());
     }
     step("skyddet");
@@ -305,7 +306,9 @@ fn zero_trust_behind_the_gateway() {
     // nginx arbetsprocess kör inte som root.
     let workers = run(&["ps", "-C", "nginx", "-o", "user=,cmd="]).stdout;
     assert!(
-        workers.lines().any(|l| l.starts_with("nobody") && l.contains("worker")),
+        workers
+            .lines()
+            .any(|l| l.starts_with("nobody") && l.contains("worker")),
         "{workers}"
     );
 
@@ -330,11 +333,7 @@ fn zero_trust_behind_the_gateway() {
         "{}",
         cli.text()
     );
-    let cli = run(&[
-        env!("CARGO_BIN_EXE_natlabb"),
-        "zerotrust",
-        file.to_str().unwrap(),
-    ]);
+    let cli = run(&[env!("CARGO_BIN_EXE_natlabb"), "zerotrust", file.to_str().unwrap()]);
     assert!(
         cli.ok && cli.stdout.contains("alma på ztadmin till Lön: tillåten"),
         "{}",
@@ -372,13 +371,31 @@ fn zero_trust_behind_the_gateway() {
     let log = decisions(&regrouped);
     let has = |user: &str, app: &str, result: &str, reason: &str| {
         log.iter().any(|e| {
-            e.anvandare == user && e.app == app && e.resultat == result && e.skal == reason && !e.tid.is_empty()
+            e.anvandare == user
+                && e.app == app
+                && e.resultat == result
+                && e.skal == reason
+                && !e.tid.is_empty()
         })
     };
-    assert!(has("anna", "Intranät", "tillåten", "tillåten: medlem i Personal"), "{log:?}");
-    assert!(has("gustav", "Intranät", "nekad", "gruppen Gäst får inte öppna Intranät"), "{log:?}");
+    assert!(
+        has("anna", "Intranät", "tillåten", "tillåten: medlem i Personal"),
+        "{log:?}"
+    );
+    assert!(
+        has(
+            "gustav",
+            "Intranät",
+            "nekad",
+            "gruppen Gäst får inte öppna Intranät"
+        ),
+        "{log:?}"
+    );
     assert!(has("", "Lön", "nekad", "inget certifikat"), "{log:?}");
-    assert!(log.iter().any(|e| e.skal == "certifikatet är spärrat" && e.status == 403));
+    assert!(
+        log.iter()
+            .any(|e| e.skal == "certifikatet är spärrat" && e.status == 403)
+    );
     assert!(
         log.iter()
             .any(|e| e.enhet == "ztanna" && e.kalla == "10.60.0.11" && e.status == 200)

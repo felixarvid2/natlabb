@@ -2129,7 +2129,7 @@ fn vpn() -> Topology {
 fn zerotrust() -> Topology {
     use crate::zerotrust::{ZtApp, ZtConfig, ZtUser};
     let mut t = Topology {
-        name: "Zero trust: rätt person på rätt dator".into(),
+        name: "Zero trust med åtkomstgateway".into(),
         notes: "Alla datorer sitter i samma nät, men det räcker inte. Gatewayen släpper in efter \
                 certifikat och grupp. Bygg nätet, öppna Zero trust och prova: anställd får Intranät \
                 men inte Lön, gästen får inget, administratören får båda. Spärra ett certifikat under \
@@ -2222,7 +2222,12 @@ fn zerotrust() -> Topology {
                     user("alma", "Admin", admin),
                 ],
                 apps: vec![
-                    app("Intranät", "intranat.foretag.test", intranet, &["Personal", "Admin"]),
+                    app(
+                        "Intranät",
+                        "intranat.foretag.test",
+                        intranet,
+                        &["Personal", "Admin"],
+                    ),
                     pay_app,
                 ],
                 managed: vec![staff, admin],
@@ -3046,6 +3051,7 @@ mod tests {
                 "brandvagg",
                 "vpn",
                 "ipsec-certifikat",
+                "zerotrust",
                 "overvakning",
                 "portsecurity",
                 "span",

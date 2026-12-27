@@ -552,10 +552,7 @@ fn policy(c: &ZtConfig, u: &ZtUser, device: NodeId, a: &ZtApp) -> Decision {
         .map(String::as_str)
         .collect();
     if mine.is_empty() {
-        deny(format!(
-            "användaren har ingen grupp som får öppna {}",
-            a.name
-        ))
+        deny(format!("användaren har ingen grupp som får öppna {}", a.name))
     } else {
         deny(format!(
             "gruppen {} får inte öppna {}",
@@ -770,7 +767,9 @@ pub fn nginx_conf(t: &Topology, n: &Node, index: usize) -> String {
         o.push_str("    }\n");
         let nets = sources(a);
         if a.sources.is_empty() {
-            o.push_str(&format!("    map $host $nl_src{i} {{\n        default 1;\n    }}\n"));
+            o.push_str(&format!(
+                "    map $host $nl_src{i} {{\n        default 1;\n    }}\n"
+            ));
         } else {
             o.push_str(&format!("    geo $nl_src{i} {{\n        default 0;\n"));
             for net in nets {
@@ -779,7 +778,9 @@ pub fn nginx_conf(t: &Topology, n: &Node, index: usize) -> String {
             o.push_str("    }\n");
         }
         match hours(a) {
-            None => o.push_str(&format!("    map $host $nl_time{i} {{\n        default 1;\n    }}\n")),
+            None => o.push_str(&format!(
+                "    map $host $nl_time{i} {{\n        default 1;\n    }}\n"
+            )),
             Some(hs) => {
                 let alt: Vec<String> = hs.iter().map(|h| format!("{h:02}")).collect();
                 o.push_str(&format!(
@@ -847,12 +848,12 @@ pub fn nginx_conf(t: &Topology, n: &Node, index: usize) -> String {
             None => "return 502 \"backenden har ingen adress\\n\";".to_string(),
             Some(ip) => {
                 let scheme = if a.https { "https" } else { "http" };
-                let mut s = format!(
+                let mut s = String::from(
                     "proxy_set_header Host $host;\n\
                      \x20           proxy_set_header X-Forwarded-User $nl_user;\n\
                      \x20           proxy_set_header X-Forwarded-For $remote_addr;\n\
                      \x20           proxy_set_header X-Forwarded-Groups \"\";\n\
-                     \x20           proxy_set_header X-Remote-User \"\";\n"
+                     \x20           proxy_set_header X-Remote-User \"\";\n",
                 );
                 if a.https {
                     let label = t
@@ -1165,7 +1166,16 @@ pub fn protect_args_ok(args: &[String]) -> bool {
 /// `cert` = false när användaren inte har något certifikat.
 pub fn probe_argv(pc: &str, user: &str, dns: &str, cert: bool) -> Vec<String> {
     let mut v: Vec<String> = [
-        "ip", "netns", "exec", pc, "curl", "-sS", "--noproxy", "*", "--max-time", "10",
+        "ip",
+        "netns",
+        "exec",
+        pc,
+        "curl",
+        "-sS",
+        "--noproxy",
+        "*",
+        "--max-time",
+        "10",
     ]
     .map(String::from)
     .to_vec();
@@ -1240,9 +1250,10 @@ pub fn probe(
         else {
             continue;
         };
-        let Some((u, pc)) = identities(t, &c).into_iter().find(|(u, pc)| {
-            u.name == user && device.is_none_or(|d| d == pc.name)
-        }) else {
+        let Some((u, pc)) = identities(t, &c)
+            .into_iter()
+            .find(|(u, pc)| u.name == user && device.is_none_or(|d| d == pc.name))
+        else {
             return Err(format!(
                 "Användaren {user} finns inte, eller har ingen sådan dator."
             ));
@@ -1324,7 +1335,11 @@ impl Overview {
             out.push(format!(
                 "{} {} {} {}: {}",
                 e.tid,
-                if e.anvandare.is_empty() { &e.kalla } else { &e.anvandare },
+                if e.anvandare.is_empty() {
+                    &e.kalla
+                } else {
+                    &e.anvandare
+                },
                 e.app,
                 e.resultat,
                 e.skal

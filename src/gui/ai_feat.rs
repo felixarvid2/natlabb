@@ -416,8 +416,14 @@ fn ai_read_blocking(
             let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
                 exec.run_cancellable(argv.to_vec(), timeout, cancel)
             };
-            match crate::zerotrust::probe(topo, user, device.as_deref(), app, Some(crate::zerotrust::hour_now()), &run)
-            {
+            match crate::zerotrust::probe(
+                topo,
+                user,
+                device.as_deref(),
+                app,
+                Some(crate::zerotrust::hour_now()),
+                &run,
+            ) {
                 Ok(p) => Response {
                     ok: true,
                     message: trl(&p.line()).into_owned(),
@@ -479,7 +485,12 @@ fn zero_trust(topo: &Topology, applied: Option<&Topology>, exec: Option<&Executo
     match crate::zerotrust::overview(topo, log, Some(crate::zerotrust::hour_now())) {
         Ok(o) => Response {
             ok: true,
-            message: o.lines().iter().map(|l| trl(l).into_owned()).collect::<Vec<_>>().join("\n"),
+            message: o
+                .lines()
+                .iter()
+                .map(|l| trl(l).into_owned())
+                .collect::<Vec<_>>()
+                .join("\n"),
             data: serde_json::to_value(&o).unwrap_or_default(),
         },
         Err(e) => resp(false, trl(&e).into_owned()),

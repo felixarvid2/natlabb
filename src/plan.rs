@@ -29,7 +29,6 @@ use crate::lldp;
 use crate::mail;
 use crate::mcast;
 use crate::mlag;
-use crate::zerotrust;
 use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
     VlanMode, Vxlan, is_v6,
@@ -54,6 +53,7 @@ use crate::vrrp;
 use crate::wan;
 use crate::webcert;
 use crate::wifi;
+use crate::zerotrust;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]

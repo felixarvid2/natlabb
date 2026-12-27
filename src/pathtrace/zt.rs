@@ -6,12 +6,7 @@ use crate::zerotrust::{self, Decision};
 
 /// Är `to` namnet (eller DNS-namnet) på ett publicerat program? Ger då hela
 /// vägen. Annars `None`.
-pub(super) fn trace(
-    t: &Topology,
-    from: NodeId,
-    to: &str,
-    live: Option<&LiveState>,
-) -> Option<Result<Trace>> {
+pub(super) fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Option<Result<Trace>> {
     let wanted = to.trim().trim_end_matches('.').to_ascii_lowercase();
     for (gw, i) in zerotrust::gateways(t) {
         let c = zerotrust::config_of(&gw.ns.services[i]);

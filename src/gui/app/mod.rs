@@ -42,8 +42,6 @@ mod direct;
 mod features;
 #[path = "../flode_feat.rs"]
 mod flode_feat;
-#[path = "../zt_feat.rs"]
-mod zt_feat;
 #[path = "../k8s_feat.rs"]
 mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
@@ -60,6 +58,8 @@ mod trace_feat;
 mod trafik_feat;
 #[path = "../updater.rs"]
 mod updater;
+#[path = "../zt_feat.rs"]
+mod zt_feat;
 
 mod actions;
 mod assistant;

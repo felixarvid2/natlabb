@@ -4256,12 +4256,12 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
         },
         Script::ZtSetup => match rest {
-            [n, args @ ..]
-                if n == crate::zerotrust::SETUP_NAME && crate::zerotrust::setup_args_ok(args) =>
-            {
+            [n, args @ ..] if n == crate::zerotrust::SETUP_NAME && crate::zerotrust::setup_args_ok(args) => {
                 Ok(())
             }
-            _ => Err("åtkomstgatewayens skript tar tjänstekatalogen, konfigurationen och certifikaten".into()),
+            _ => {
+                Err("åtkomstgatewayens skript tar tjänstekatalogen, konfigurationen och certifikaten".into())
+            }
         },
         Script::ZtStart => match rest {
             [n, dir] if n == crate::zerotrust::START_NAME && crate::services::dir_ok(dir) => Ok(()),

@@ -163,13 +163,10 @@ impl ZtWindow {
         if let Some(e) = &self.error {
             ui.colored_label(RED, trl(e));
         }
-        let Some(service) = topo
+        let service = topo
             .node(gw)
             .and_then(|n| n.ns.services.get(index))
-            .filter(|s| s.kind == ServiceKind::AccessGateway)
-        else {
-            return None;
-        };
+            .filter(|s| s.kind == ServiceKind::AccessGateway)?;
         let mut c = zerotrust::config_of(service);
         let old = c.clone();
         let request = match self.tab {
@@ -334,9 +331,7 @@ fn apps_tab(ui: &mut egui::Ui, topo: &Topology, c: &mut ZtConfig) {
                 ui.checkbox(&mut a.https, tr("HTTPS mot backenden"));
                 ui.checkbox(&mut a.managed_only, tr("Bara hanterade datorer"));
                 ui.checkbox(&mut a.protect, tr("Skydda bakom gatewayen"))
-                    .on_hover_text(tr(
-                        "Backenden tar bara emot porten från gatewayen (nftables).",
-                    ));
+                    .on_hover_text(tr("Backenden tar bara emot porten från gatewayen (nftables)."));
             });
             if a.groups.is_empty() {
                 ui.colored_label(RED, tr("Ingen grupp: ingen kommer in."));
