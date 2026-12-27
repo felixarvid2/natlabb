@@ -388,11 +388,13 @@ fn grafana_i_containern() {
     assert_ne!(uid.split_whitespace().nth(2), Some("0"), "{uid}");
 
     // Utan inloggning: båda panelerna och värden ur labbets Prometheus.
-    let search = get(port, "/api/search?type=dash-db", None).unwrap();
-    assert!(
-        search.contains("natlabb-oversikt") && search.contains("natlabb-enhet"),
-        "{search}"
-    );
+    // Panelerna läses in en stund efter att Grafana svarar.
+    wait("panelerna", 180, || {
+        let search = get(port, "/api/search?type=dash-db", None)?;
+        (search.contains("natlabb-oversikt") && search.contains("natlabb-enhet"))
+            .then_some(())
+            .ok_or(search)
+    });
     wait("data genom Grafana", 180, || {
         let a = get(
             port,
