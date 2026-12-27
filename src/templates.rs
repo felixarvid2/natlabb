@@ -483,7 +483,7 @@ fn flode() -> Topology {
     let (Some(sw), Some(r)) = (find(&t, "sw-huvud"), find(&t, "r-filial")) else {
         return t;
     };
-    let c = node(&mut t, NodeKind::Pc, "insamlare", [760.0, 220.0]);
+    let c = node(&mut t, NodeKind::Pc, "insamlare", [760.0, 390.0]);
     let l = t.add_link(c, sw);
     set(&mut t, l, c, "eth0", Some("10.1.0.30/24"));
     set(&mut t, l, sw, "v-insamlare", None);
