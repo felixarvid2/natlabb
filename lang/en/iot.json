@@ -158,5 +158,10 @@
  "skriva": "write",
  "IoT-enheter": "IoT devices",
  "IoT-enheter (MQTT)": "IoT devices (MQTT)",
- "MQTT-mäklaren ({}) i {}": "the MQTT broker ({}) in {}"
+ "MQTT-mäklaren ({}) i {}": "the MQTT broker ({}) in {}",
+ "IoT: sensorer och styrdon i det byggda nätet, deras värden, eller ett kommando till ett styrdon (kräver root för kommandon)": "IoT: sensors and actuators in the built network, their values, or a command to an actuator (commands require root)",
+ "Styrdonet som får kommandot": "The actuator that gets the command",
+ "Kommandot: on, off, lock, unlock, open eller close": "The command: on, off, lock, unlock, open or close",
+ "Läser av IoT-enheterna": "Reading the IoT devices",
+ "Skickar {} till {}": "Sending {} to {}"
 }

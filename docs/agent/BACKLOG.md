@@ -1420,7 +1420,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) SIEM: samlad logganalys.
   Loggar från brandväggar, IDS, servrar och switchar tolkas till händelser i samma vy, med regler och larm.
 - [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
-- [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
+- [x] IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
+  Klart: MQTT-mäklare (Mosquitto, TLS, användare, ACL), sensorer och styrdon med egen MQTT-klient, regler, fönstret IoT,
+  `natlabb iot`, `natlabb_iot` och mallen `iot`. Riktiga testet `tests/real_iot.rs`.
+  Gränser: bara IPv4 och en dator, QoS 0 och 1, enheter i samma VLAN når varandra, fönstret inte provat på skärm.
 - [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
 - [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
 - [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
