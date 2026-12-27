@@ -151,7 +151,8 @@ impl MetricsWindow {
         let mut ask = None;
         egui::Window::new(tr("Mätvärden"))
             .open(&mut open)
-            .default_width(560.0)
+            .default_width(640.0)
+            .default_height(560.0)
             .default_pos(egui::pos2(230.0, 90.0))
             .vscroll(true)
             .show(ctx, |ui| ask = self.contents(ui, topo, built));
@@ -234,7 +235,8 @@ impl MetricsWindow {
             .striped(true)
             .show(ui, |ui| {
                 for (i, s) in self.series.iter().take(SHOWN).enumerate() {
-                    ui.colored_label(COLORS[i % COLORS.len()], "■");
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, COLORS[i % COLORS.len()]);
                     ui.label(s.name());
                     ui.label(s.last().map(number).unwrap_or_default());
                     ui.end_row();

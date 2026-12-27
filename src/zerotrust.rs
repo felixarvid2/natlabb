@@ -1284,9 +1284,13 @@ impl Probe {
     pub fn line(&self) -> String {
         let got = if self.allowed { "tillåten" } else { "nekad" };
         let want = if self.expected { "tillåten" } else { "nekad" };
+        let (user, device, app, why) = (&self.user, &self.device, &self.app, &self.expected_reason);
+        if self.reason == got || self.reason.is_empty() {
+            return format!("{user} på {device} till {app}: {got}. Ritningen säger {want} ({why}).");
+        }
         format!(
-            "{} på {} till {}: {got} ({}). Ritningen säger {want} ({}).",
-            self.user, self.device, self.app, self.reason, self.expected_reason
+            "{user} på {device} till {app}: {got} ({}). Ritningen säger {want} ({why}).",
+            self.reason
         )
     }
 }
