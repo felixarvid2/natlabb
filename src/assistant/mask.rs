@@ -679,8 +679,10 @@ pub(crate) mod tests {
             ("Service", "radius_secret"),
             ("VmConfig", "password"),
         ];
-        // Publika nycklar och BGP:s communities är inga hemligheter.
-        const OPEN: [(&str, &str); 3] = [
+        // Publika nycklar och BGP:s communities är inga hemligheter. `Spec` är
+        // VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
+        const OPEN: [(&str, &str); 4] = [
+            ("Spec", "password"),
             ("AzureConfig", "remote_pubkey"),
             ("Rule", "community"),
             ("VpnLive", "public_key"),

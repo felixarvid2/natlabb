@@ -452,6 +452,34 @@ Kryssa i **Nätverksstart (PXE)** på en DHCP-pool och **Starta från nätet** p
 
 Ändrar du filen på datorn kopieras den igen först när DHCP-servern byggs om. Nätstarten förutsätter iPXE; ett vanligt nätverkskorts PXE-ROM kan inte köra startskriptet. AI-fälten heter `pxe` i `set_dhcp` och `vm_netboot`.
 
+## Nätverkssystem i virtuella maskiner (MikroTik, OPNsense, VyOS)
+
+En VM kan köra ett riktigt nätverkssystem. Välj **MikroTik**, **OPNsense** eller **VyOS** i paletten, eller under **System** i panelen för en VM. Varje kabel blir en port i kablarnas ordning (`ether1`, `ether2` ... i RouterOS), högst åtta. Adresserna ställs in per port under **Gränssnitt**, standardrutten i fältet **Gateway**. Mallen **mikrotik** ("Labb: MikroTik mellan två nät") visar en RouterOS mellan två nät.
+
+**Avbilder.** Nätlabb hämtar en avbild bara när du trycker på **Ladda ner**, från tillverkarens egen adress över https, med fast version och kontrollerad SHA-256, och sprider den aldrig själv.
+
+| System | Avbild | Villkor |
+|---|---|---|
+| MikroTik | RouterOS CHR 7.16 från download.mikrotik.com (41 MB, 128 MB uppackad) | Utan licens är varje port begränsad till 1 Mbit/s. |
+| OPNsense | 26.7 nano från pkg.opnsense.org (491 MB, 3 GB uppackad) | Fri programvara (BSD 2-klausul). Minst 2 GB minne. |
+| VyOS | ingen; peka ut en egen qcow2- eller iso-fil | VyOS egna villkor. |
+
+**Grundinställningen** (värdnamn, adresser, standardrutt och administratörens lösenord) skrivs genom serieporten första gången maskinen startar. **Skriv grundinställningen** skriver den igen medan maskinen kör. Lösenordet slumpas per labb (16 tecken), står i panelen och maskeras som andra hemligheter; det hamnar aldrig på kommandoraden eller i loggen. Inget annat ur ritningen skickas, och adresser och namn kontrolleras strikt först. Maskinen har bara de kablar du ritat: ingen användarnätverk eller annan väg ut.
+
+**Läs av** pingar portarnas adresser från en granne i samma nät och läser för MikroTik även version, gränssnitt, adresser och rutter.
+
+Utan KVM går det mycket långsamt: CHR startar på under en minut, OPNsense tar en kvart.
+
+Gränser:
+
+- VyOS är **inte provat** (deras färdiga avbilder kunde inte hämtas vid utvecklingen).
+- OPNsense: bara LAN (första kabeln) och WAN (andra), bara IPv4. Gatewayen måste ligga på WAN-nätet. DHCP-servern på LAN stängs av. Brandväggsreglerna är OPNsenses förval (allt inifrån LAN släpps, inget utifrån på WAN).
+- Alla portar måste ligga i samma namnrymd, alltså koppla dem till switchar och inte direkt till datorer eller routrar.
+- Det går inte att hämta inställningen från enheten tillbaka till ritningen.
+- **Läs av** och **Skriv grundinställningen** loggar ut den som är inloggad i konsolen.
+- Avläsningen visas i panelen; den följer inte med i ögonblicksbilden eller rapporten.
+- Ändras lösenordet efter första starten måste disken återställas.
+
 ## Webbserver (tjänster)
 
 Palettposten **Webbserver** skapar en dator med en webbserver. Koppla den till en switch, ge den en adress och bygg nätet. Då startar Nätlabb värdens egen webbserver inuti datorns namnrymd och skriver startsidan. Öppna den från en annan dator med `curl http://ADRESS/` eller i en webbläsare.
@@ -2377,7 +2405,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
 - Kabelegenskaperna kräver kärnmodulen `sch_netem`.
 - Länkaggregeringen kräver kärnmodulen `bonding`.
-- Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
+- Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket. Nätverkssystemen behöver också `unzip` (MikroTik) och `bzip2` (OPNsense) för att packa upp avbilden.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.
 

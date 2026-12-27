@@ -42,8 +42,14 @@ impl App {
     pub(super) fn on_line(&mut self, job: JobId, text: String) {
         match self.routes.get(&job).cloned() {
             Some(Route::Console(id)) => {
-                if let Some(c) = self.bottom.console_mut(id) {
-                    c.print(text);
+                if let Some(line) = text.strip_prefix(crate::vmsys::agent::CONTROL) {
+                    self.vm_control_line(job, line);
+                } else if let Some(c) = self.bottom.console_mut(id) {
+                    if text.starts_with("natlabb: ") {
+                        c.print(trl(&text).to_string());
+                    } else {
+                        c.print(text);
+                    }
                 }
             }
             Some(Route::Grafana) => self.grafana_line(job, &text),

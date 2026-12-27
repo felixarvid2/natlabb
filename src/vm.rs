@@ -30,6 +30,26 @@ pub struct ImageInfo {
     pub login_hint: &'static str,
     /// Minsta minne som behövs, i MB.
     pub min_memory_mb: u32,
+    /// SHA-256 för filen som laddas ner. Tom = kontrolleras inte (avbilder som
+    /// byts på samma adress).
+    pub sha256: &'static str,
+    /// Uppackning efter nedladdningen.
+    pub unpack: Option<Unpack>,
+}
+
+/// Hur en nedladdad fil packas upp.
+#[derive(Clone, Copy, Debug)]
+pub struct Unpack {
+    pub kind: UnpackKind,
+    /// Den uppackade filens exakta storlek. Något annat är ett fel.
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum UnpackKind {
+    /// En namngiven fil i ett zip-arkiv.
+    Zip(&'static str),
+    Bz2,
 }
 
 static CATALOG: [ImageInfo; 4] = [
@@ -42,6 +62,8 @@ static CATALOG: [ImageInfo; 4] = [
         cloud_init: true,
         login_hint: "natlabb / natlabb",
         min_memory_mb: 256,
+        sha256: "",
+        unpack: None,
     },
     ImageInfo {
         id: "cirros",
@@ -52,6 +74,8 @@ static CATALOG: [ImageInfo; 4] = [
         cloud_init: false,
         login_hint: "cirros / gocubsgo",
         min_memory_mb: 128,
+        sha256: "",
+        unpack: None,
     },
     ImageInfo {
         id: "debian",
@@ -62,6 +86,8 @@ static CATALOG: [ImageInfo; 4] = [
         cloud_init: true,
         login_hint: "natlabb / natlabb",
         min_memory_mb: 512,
+        sha256: "",
+        unpack: None,
     },
     ImageInfo {
         id: "ubuntu",
@@ -72,6 +98,8 @@ static CATALOG: [ImageInfo; 4] = [
         cloud_init: true,
         login_hint: "natlabb / natlabb",
         min_memory_mb: 1024,
+        sha256: "",
+        unpack: None,
     },
 ];
 
@@ -80,8 +108,12 @@ pub fn catalog() -> &'static [ImageInfo] {
     &CATALOG
 }
 
+/// Avbilden med id `id`, även de för nätverkssystemen (`crate::vmsys`).
 pub fn find_image(id: &str) -> Option<&'static ImageInfo> {
-    CATALOG.iter().find(|i| i.id == id.trim())
+    CATALOG
+        .iter()
+        .chain(crate::vmsys::images())
+        .find(|i| i.id == id.trim())
 }
 
 fn data_dir() -> PathBuf {
@@ -104,13 +136,19 @@ pub fn vm_dir(vm_name: &str) -> PathBuf {
     data_dir().join("vms").join(safe)
 }
 
-/// Var avbilden hamnar när den laddats ner.
+/// Var avbilden hamnar när den laddats ner (och packats upp).
 pub fn image_path(img: &ImageInfo) -> PathBuf {
-    images_dir().join(img.url.rsplit('/').next().unwrap_or(img.id))
+    let name = img.url.rsplit('/').next().unwrap_or(img.id);
+    let name = match img.unpack {
+        Some(_) => name.trim_end_matches(".zip").trim_end_matches(".bz2"),
+        None => name,
+    };
+    images_dir().join(name)
 }
 
 pub fn is_downloaded(img: &ImageInfo) -> bool {
-    std::fs::metadata(image_path(img)).is_ok_and(|m| m.is_file() && m.len() > 0)
+    std::fs::metadata(image_path(img))
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && img.unpack.is_none_or(|u| u.size == m.len()))
 }
 
 /// Storleken i `Content-Length` (den sista efter omdirigeringar), 0 om den saknas.
@@ -146,7 +184,16 @@ pub fn download_image(img: &ImageInfo, progress: &dyn Fn(u64, u64)) -> anyhow::R
         .unwrap_or(0);
     let _ = std::fs::remove_file(&part);
     let mut child = Command::new(&curl)
-        .args(["-fsSL", "--retry", "3", "-o"])
+        .args([
+            "-fsSL",
+            "--retry",
+            "3",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "-o",
+        ])
         .arg(&part)
         .arg(img.url)
         .stdout(Stdio::null())
@@ -170,9 +217,106 @@ pub fn download_image(img: &ImageInfo, progress: &dyn Fn(u64, u64)) -> anyhow::R
         bail!("Nedladdningen av {} misslyckades: {}", img.title, err.trim());
     }
     let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    std::fs::rename(&part, &dest).context("Kunde inte byta namn på den nedladdade filen")?;
     progress(size, size.max(total));
+    finish_download(img, &part, &dest)?;
     Ok(dest)
+}
+
+/// Kontrollerar summan och packar upp eller byter namn på `part`. Den
+/// nedladdade filen tas bort vid fel.
+fn finish_download(img: &ImageInfo, part: &Path, dest: &Path) -> anyhow::Result<()> {
+    let r = (|| {
+        if !img.sha256.is_empty() && crate::update::sha256_of(part)? != img.sha256 {
+            bail!(
+                "Kontrollsumman för {} stämmer inte. Filen har kastats; försök igen.",
+                img.title
+            );
+        }
+        match img.unpack {
+            None => std::fs::rename(part, dest).context("Kunde inte byta namn på den nedladdade filen"),
+            Some(u) => unpack(part, dest, u),
+        }
+    })();
+    let _ = std::fs::remove_file(part);
+    r
+}
+
+/// Packar upp till en fil med bestämt namn. Namnen i arkivet används aldrig
+/// som sökvägar, så inget kan skrivas utanför avbildskatalogen, och inte mer
+/// än den väntade storleken skrivs.
+fn unpack(archive: &Path, dest: &Path, u: Unpack) -> anyhow::Result<()> {
+    let (program, package) = match u.kind {
+        UnpackKind::Zip(_) => ("unzip", "unzip"),
+        UnpackKind::Bz2 => ("bzip2", "bzip2"),
+    };
+    let found = deps::find_in_path(program)
+        .with_context(|| format!("Programmet {program} saknas. Installera paketet {package}."))?;
+    let mut cmd = Command::new(found);
+    match u.kind {
+        UnpackKind::Zip(member) => cmd.arg("-p").arg(archive).arg(member),
+        UnpackKind::Bz2 => cmd.arg("-dc").arg(archive),
+    };
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Kunde inte starta uppackningen")?;
+    let tmp = dest.with_extension("tmp");
+    let r = child
+        .stdout
+        .take()
+        .context("Kunde inte läsa uppackningen")
+        .and_then(|out| write_sparse(out, &tmp, u.size));
+    if r.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let r = r.and_then(|()| {
+        if status.success() {
+            std::fs::rename(&tmp, dest).context("Kunde inte byta namn på den uppackade filen")
+        } else {
+            Err(anyhow::anyhow!("Uppackningen misslyckades"))
+        }
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// Skriver exakt `size` byte ur `from`. Block med bara nollor hoppas över, så
+/// att en stor tom avbild inte tar plats på disken.
+fn write_sparse(mut from: impl std::io::Read, to: &Path, size: u64) -> anyhow::Result<()> {
+    use std::io::{Seek, Write};
+    let mut file = std::fs::File::create(to).context("Kunde inte skapa filen")?;
+    let mut block = vec![0u8; 64 * 1024];
+    let mut done = 0u64;
+    loop {
+        let mut n = 0;
+        while n < block.len() {
+            match from.read(&mut block[n..])? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        if n == 0 {
+            break;
+        }
+        done += n as u64;
+        if done > size {
+            bail!("Den uppackade filen är större än väntat");
+        }
+        if block[..n].iter().all(|b| *b == 0) {
+            file.seek(std::io::SeekFrom::Current(n as i64))?;
+        } else {
+            file.write_all(&block[..n])?;
+        }
+    }
+    if done != size {
+        bail!("Den uppackade filen har fel storlek");
+    }
+    file.set_len(size)?;
+    Ok(())
 }
 
 /// En VM som är redo att startas.
@@ -185,6 +329,9 @@ pub struct Prepared {
     pub console: bool,
     /// Hur man loggar in, att visa i konsolen.
     pub login_hint: String,
+    /// Rader att skriva till kommandot direkt när det startat (lösenord ska
+    /// aldrig stå på kommandoraden).
+    pub input: Vec<String>,
 }
 
 /// Är filen en qcow2-avbild (annars rå)? Avgörs av de fyra första byten, `QFI\xfb`.
@@ -399,6 +546,27 @@ fn build_argv(a: &ArgvIn) -> Vec<String> {
     argv
 }
 
+/// En ny disk ovanpå avbilden `base`.
+pub(crate) fn create_overlay(base: &Path, disk: &Path) -> anyhow::Result<()> {
+    let qemu_img = deps::find_in_path("qemu-img").context(
+        "Programmet qemu-img saknas. Installera paketet qemu-utils (knappen under Inställningar).",
+    )?;
+    let out = Command::new(qemu_img)
+        .args(["create", "-f", "qcow2", "-b"])
+        .arg(base)
+        .args(["-F", disk_format(base)])
+        .arg(disk)
+        .output()
+        .context("Kunde inte starta qemu-img")?;
+    if !out.status.success() {
+        bail!(
+            "qemu-img kunde inte skapa VM:ens disk: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// Förbereder VM-noden `vm` (som användaren, utan root): skapar VM:ens disk
 /// ovanpå avbilden om den saknas (`qemu-img create -f qcow2 -b BAS -F qcow2`),
 /// skriver cloud-init-data (användare, lösenord, värdnamn = nodens namn,
@@ -409,6 +577,9 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     let node = t.node(vm).context("Noden finns inte")?;
     if node.kind != NodeKind::Vm {
         bail!("{} är inte en virtuell maskin", node.name);
+    }
+    if node.vm.system.is_some() {
+        return crate::vmsys::prepare(t, vm);
     }
     let Some(link) = t.links_of(vm).next() else {
         bail!("Koppla VM:en till en switch eller dator med en kabel först");
@@ -446,22 +617,7 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     std::fs::create_dir_all(&dir).with_context(|| format!("Kunde inte skapa {}", dir.display()))?;
     let disk = dir.join("disk.qcow2");
     if !diskless && !disk.exists() {
-        let qemu_img = deps::find_in_path("qemu-img").context(
-            "Programmet qemu-img saknas. Installera paketet qemu-utils (knappen under Inställningar).",
-        )?;
-        let out = Command::new(qemu_img)
-            .args(["create", "-f", "qcow2", "-b"])
-            .arg(&base)
-            .args(["-F", disk_format(&base)])
-            .arg(&disk)
-            .output()
-            .context("Kunde inte starta qemu-img")?;
-        if !out.status.success() {
-            bail!(
-                "qemu-img kunde inte skapa VM:ens disk: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
+        create_overlay(&base, &disk)?;
     }
 
     let mac = node.vm.mac_for(vm);
@@ -493,6 +649,7 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
         argv,
         console: !node.vm.graphical,
         login_hint,
+        input: Vec::new(),
     })
 }
 
@@ -546,6 +703,31 @@ mod tests {
         assert_eq!(find_image(" debian ").unwrap().id, "debian");
         assert!(find_image("nix").is_none());
         assert!(image_path(&c[0]).ends_with("alpine-3.25.0-x86_64-cloudinit-r0.qcow2"));
+    }
+
+    #[test]
+    fn uppackning_kontrolleras() {
+        let d = tmp("sparse");
+        let data: Vec<u8> = [vec![0u8; 200_000], vec![7u8; 10], vec![0u8; 100_000]].concat();
+        let f = d.join("ut");
+        write_sparse(&data[..], &f, data.len() as u64).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), data);
+        assert!(write_sparse(&data[..], &f, data.len() as u64 - 1).is_err());
+        assert!(write_sparse(&data[..], &f, data.len() as u64 + 1).is_err());
+        // Fel summa: filen kastas och inget skrivs.
+        let part = d.join("x.part");
+        std::fs::write(&part, b"fel").unwrap();
+        let img = find_image("mikrotik-chr").unwrap();
+        if deps::find_in_path("sha256sum").is_some() {
+            let e = finish_download(img, &part, &d.join("x")).unwrap_err().to_string();
+            assert!(e.contains("Kontrollsumman"), "{e}");
+            assert!(!part.exists() && !d.join("x").exists());
+        }
+        assert!(image_path(img).ends_with("chr-7.16.img"));
+        assert!(image_path(find_image("opnsense-nano").unwrap()).ends_with("OPNsense-26.7-nano-amd64.img"));
+        for i in crate::vmsys::images() {
+            assert!(i.url.starts_with("https://") && i.sha256.len() == 64 && i.unpack.is_some());
+        }
     }
 
     #[test]

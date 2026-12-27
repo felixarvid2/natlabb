@@ -971,7 +971,7 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
     }
 
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Vm) {
-        check_vm_guest(out, n, &mut all_addrs);
+        check_vm_guest(t, out, n, &mut all_addrs);
     }
 
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
@@ -1026,9 +1026,9 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
 }
 
 /// Gästens egna adresser och gateway i en VM.
-fn check_vm_guest(out: &mut Vec<Problem>, n: &Node, all: &mut BTreeMap<IpAddr, Vec<NodeId>>) {
+fn check_vm_guest(t: &Topology, out: &mut Vec<Problem>, n: &Node, all: &mut BTreeMap<IpAddr, Vec<NodeId>>) {
     let mut nets = Vec::new();
-    for a in &n.vm.addrs {
+    for a in &crate::vmsys::guest_addrs(t, n) {
         match parse_cidr(a) {
             Some((ip, len)) => {
                 all.entry(ip).or_default().push(n.id);
@@ -1819,6 +1819,12 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
         let links: Vec<_> = t.links_of(n.id).filter(|l| l.a.node != l.b.node).collect();
         match n.kind {
             NodeKind::Azure => check_azure(out, n, links.len()),
+            // Ett nätverkssystem har en port per kabel och egna kontroller.
+            NodeKind::Vm if n.system().is_some() => {
+                if let Some(sys) = n.system() {
+                    out.extend(crate::vmsys::problems(t, n, crate::vmsys::Env::of(sys)));
+                }
+            }
             NodeKind::Vm | NodeKind::External => {
                 let what = if n.kind == NodeKind::Vm {
                     "Den virtuella maskinen"

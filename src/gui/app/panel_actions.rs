@@ -80,6 +80,8 @@ impl App {
                 InspectorAction::AzureStopVm(n) => self.az_stop_vm(n),
                 InspectorAction::AzureInstallWg => self.az_install_wg(),
                 InspectorAction::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
+                InspectorAction::VmWrite(n) => self.vm_write(n),
+                InspectorAction::VmStatus(n) => self.vm_status(n),
                 InspectorAction::InstallQemu => {
                     let pk = self.qemu_packages();
                     self.install_deps(pk);

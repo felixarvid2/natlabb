@@ -224,11 +224,17 @@ pub enum Appliance {
     Prometheus,
     /// En container med Grafana.
     Grafana,
+    /// En virtuell maskin med MikroTik RouterOS (CHR).
+    Mikrotik,
+    /// En virtuell maskin med OPNsense.
+    Opnsense,
+    /// En virtuell maskin med VyOS.
+    Vyos,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 20] = [
+    pub const ALL: [Appliance; 23] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -249,6 +255,9 @@ impl Appliance {
         Appliance::Kubernetes,
         Appliance::Prometheus,
         Appliance::Grafana,
+        Appliance::Mikrotik,
+        Appliance::Opnsense,
+        Appliance::Vyos,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -275,6 +284,9 @@ impl Appliance {
             Appliance::Kubernetes => "Kubernetes-nod",
             Appliance::Prometheus => "Prometheus",
             Appliance::Grafana => "Grafana",
+            Appliance::Mikrotik => "MikroTik",
+            Appliance::Opnsense => "OPNsense",
+            Appliance::Vyos => "VyOS",
         }
     }
 
@@ -374,6 +386,21 @@ impl Appliance {
                 "En dator med Prometheus, som hämtar mätvärden från enheterna med Mätvärden påslaget \
                  och larmar när något är fel. Koppla den till nätet och öppna fönstret Mätvärden",
             ),
+            Appliance::Mikrotik => (
+                "riktig RouterOS i en VM",
+                "MikroTik RouterOS (CHR) i en virtuell maskin med en port per kabel. Hämta \
+                 avbilden i egenskapspanelen och tryck på Starta VM. Kräver QEMU",
+            ),
+            Appliance::Opnsense => (
+                "riktig brandvägg i en VM",
+                "OPNsense i en virtuell maskin: första kabeln är LAN, den andra WAN. Hämta \
+                 avbilden i egenskapspanelen. Kräver QEMU och minst 2 GB minne",
+            ),
+            Appliance::Vyos => (
+                "riktig VyOS i en VM",
+                "VyOS i en virtuell maskin. Du pekar ut en egen VyOS-avbild i egenskapspanelen. \
+                 Kräver QEMU",
+            ),
             Appliance::Grafana => (
                 "paneler över nätet",
                 "Grafana i Docker eller Podman med två färdiga paneler. Koppla den till nätet, ge den en \
@@ -410,6 +437,7 @@ impl Appliance {
             }
             Appliance::Accesspunkt => NodeKind::Host,
             Appliance::Kubernetes | Appliance::Grafana => NodeKind::Container,
+            Appliance::Mikrotik | Appliance::Opnsense | Appliance::Vyos => NodeKind::Vm,
         }
     }
 
@@ -432,6 +460,9 @@ impl Appliance {
                 n.container.image = crate::k8s::VERSIONS[0].k3s.into();
                 n.container.k8s = Some(crate::k8s::K8sNode::default());
             }
+            Appliance::Mikrotik => crate::vmsys::set_system(n, Some(NetSystem::Mikrotik)),
+            Appliance::Opnsense => crate::vmsys::set_system(n, Some(NetSystem::Opnsense)),
+            Appliance::Vyos => crate::vmsys::set_system(n, Some(NetSystem::Vyos)),
             Appliance::Grafana => {
                 n.container.image = crate::matvarden::grafana::IMAGE.into();
                 n.container.grafana = true;
@@ -2637,6 +2668,20 @@ pub struct VmConfig {
     /// Starta från nätverket (PXE) i stället för från disken. Se `crate::pxe`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub netboot: bool,
+    /// Ett riktigt nätverkssystem, se `crate::vmsys`. Då får maskinen en port
+    /// per kabel med adresserna på kabeländen, och `password` är
+    /// administratörens lösenord. `None` = en vanlig VM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<NetSystem>,
+}
+
+/// Nätverkssystemet i en VM.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum NetSystem {
+    Mikrotik,
+    Opnsense,
+    Vyos,
 }
 
 impl VmConfig {
@@ -2676,6 +2721,7 @@ impl Default for VmConfig {
             cpus: 0,
             graphical: false,
             netboot: false,
+            system: None,
         }
     }
 }
@@ -2924,6 +2970,11 @@ impl Node {
     /// veth-par måste tas bort uttryckligen vid nedrivning.
     pub fn attaches_netns(&self) -> bool {
         self.kind == NodeKind::Container
+    }
+
+    /// Nätverkssystemet i en VM, se `crate::vmsys`.
+    pub fn system(&self) -> Option<NetSystem> {
+        self.vm.system.filter(|_| self.kind == NodeKind::Vm)
     }
 
     /// Containerns namn hos Docker/Podman (`container.name` eller nodens namn).
@@ -3202,6 +3253,22 @@ impl Topology {
             NodeKind::Vm => {
                 let mut s = format!("tap-{}", n.name);
                 s.truncate(MAX_IFNAME);
+                // Ett nätverkssystem har en port per kabel: tap1-namn, tap2-namn ...
+                let taken: Vec<&str> = self
+                    .links_of(node)
+                    .filter_map(|l| l.ends_for(node))
+                    .map(|(e, _)| e.iface.name.as_str())
+                    .collect();
+                if n.system().is_some() && taken.contains(&s.as_str()) {
+                    s = (1..)
+                        .map(|i| {
+                            let mut s = format!("tap{i}-{}", n.name);
+                            s.truncate(MAX_IFNAME);
+                            s
+                        })
+                        .find(|c| !taken.contains(&c.as_str()))
+                        .unwrap_or(s);
+                }
                 s
             }
             NodeKind::External => n.name.clone(),
@@ -3307,6 +3374,19 @@ impl VmConfig {
             return self.mac.trim().to_string();
         }
         format!("52:54:00:4e:{:02x}:{:02x}", (id >> 8) & 0xff, id & 0xff)
+    }
+
+    /// MAC-adressen för port `port` (0 är den första) i ett nätverkssystem.
+    pub fn mac_for_port(&self, id: NodeId, port: usize) -> String {
+        if port == 0 {
+            return self.mac_for(id);
+        }
+        format!(
+            "52:54:00:{:02x}:{:02x}:{:02x}",
+            0x4e + port as u64,
+            (id >> 8) & 0xff,
+            id & 0xff
+        )
     }
 }
 

@@ -128,6 +128,7 @@ catalog![
     "tjanster",
     "rpki",
     "raguard",
+    "vmsys",
     "styrning",
     "hjalp",
     "gui",

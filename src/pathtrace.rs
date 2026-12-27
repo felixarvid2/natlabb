@@ -317,6 +317,29 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                 continue;
             };
             match n.kind {
+                // Ett nätverkssystem är en router: ett gränssnitt per kabel.
+                NodeKind::Vm if n.system().is_some() => {
+                    let i = crate::vmsys::ports(t, n.id)
+                        .iter()
+                        .position(|p| p.0 == l.id)
+                        .unwrap_or_default();
+                    let name = n.system().map_or_else(String::new, |s| s.port_name(i));
+                    out.push(If3 {
+                        node: n.id,
+                        link: l.id,
+                        vid: None,
+                        name: name.clone(),
+                        vrf: String::new(),
+                        parent: name,
+                        addrs: parse_addrs(&ep.iface.addrs),
+                        up: ep.iface.up,
+                        live_down: None,
+                        dhcp: false,
+                        auto6: Auto6::Off,
+                        assumed: false,
+                        gw: None,
+                    })
+                }
                 NodeKind::Vm | NodeKind::Azure => out.push(If3 {
                     node: n.id,
                     link: l.id,
@@ -622,6 +645,7 @@ fn set_device(
         forward_ports: None,
         firewall_zones: None,
         firewall_rules: None,
+        vm_system: None,
         vm_image: None,
         vm_addrs: None,
         vm_gateway,
@@ -1553,6 +1577,9 @@ impl<'a> Ctx<'a> {
 
     fn forwards(&self, n: NodeId, v6: bool) -> bool {
         let Some(node) = self.t.node(n) else { return false };
+        if node.system().is_some() {
+            return true;
+        }
         if !matches!(
             node.kind,
             NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container

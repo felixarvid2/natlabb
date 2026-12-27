@@ -182,6 +182,7 @@ impl eframe::App for App {
                             downloads: &self.feat.dl_view,
                             running: &self.feat.run_set,
                             starting: &self.feat.start_set,
+                            live: &self.feat.vm_live,
                             missing_qemu: self.feat.qemu_missing,
                         },
                     };

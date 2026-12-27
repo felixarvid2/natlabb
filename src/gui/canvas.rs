@@ -1635,6 +1635,25 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32)
 pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
     match appliance {
         Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
+        // VM-ikonen med systemets bokstav i hörnet.
+        Appliance::Mikrotik | Appliance::Opnsense | Appliance::Vyos => {
+            paint_icon(painter, rect, NodeKind::Vm, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.3, s * 0.28);
+            let letter = match appliance {
+                Appliance::Mikrotik => "M",
+                Appliance::Opnsense => "O",
+                _ => "V",
+            };
+            painter.circle_filled(c, s * 0.19, color);
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                letter,
+                FontId::proportional(s * 0.28),
+                Color32::BLACK,
+            );
+        }
         Appliance::Prometheus => {
             paint_icon(painter, rect, NodeKind::Pc, color);
             let s = rect.width().min(rect.height());

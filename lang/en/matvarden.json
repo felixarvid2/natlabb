@@ -1,4 +1,7 @@
 {
+ "Mätvärden ur Prometheus i det byggda nätet (kräver root). Utan --fraga visas larmen och de färdiga frågorna": "Metrics from Prometheus in the built network (needs root). Without --fraga the alerts and the ready-made queries are shown",
+ "En fråga i PromQL, t.ex. natlabb_interface_up": "A PromQL query, e.g. natlabb_interface_up",
+ "Tidsserie så många minuter bakåt (1-1440) i stället för värdet nu": "A time series this many minutes back (1-1440) instead of the current value",
  "Mätvärden…": "Metrics…",
  "mätvärdesprogrammen tar bara planens argument": "the metrics programs only take the plan's arguments",
  "Prometheus skript tar tjänstekatalogen och inställningarna": "the Prometheus script takes the service directory and the settings",

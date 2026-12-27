@@ -338,7 +338,7 @@ fn addresses(o: &mut String, t: &Topology) {
             }
         }
         let guest = match n.kind {
-            NodeKind::Vm => addrs(&n.vm.addrs),
+            NodeKind::Vm => addrs(&crate::vmsys::guest_addrs(t, n)),
             NodeKind::Azure => addrs(&n.azure.addrs),
             _ => String::new(),
         };

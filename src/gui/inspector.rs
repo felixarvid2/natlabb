@@ -85,6 +85,8 @@ pub struct VmUi<'a> {
     pub running: &'a HashSet<NodeId>,
     /// VM-enheter som förbereds eller väntar på bygget.
     pub starting: &'a HashSet<NodeId>,
+    /// Senaste avläsningen av system-VM:ar.
+    pub live: &'a HashMap<NodeId, crate::vmsys::agent::Info>,
     /// QEMU (eller verktyg som behövs för VM:ar) saknas.
     pub missing_qemu: bool,
 }
@@ -165,6 +167,10 @@ pub enum InspectorAction {
         ifname: String,
     },
     ResetDisk(NodeId),
+    /// Skriv grundinställningen till en system-VM igen.
+    VmWrite(NodeId),
+    /// Läs av en system-VM och pinga dess adresser.
+    VmStatus(NodeId),
     InstallQemu,
     AzureOpenWindow,
     AzureRefreshVms,
@@ -604,7 +610,7 @@ fn red(ui: &egui::Ui) -> Color32 {
     }
 }
 
-fn yellow(ui: &egui::Ui) -> Color32 {
+pub(super) fn yellow(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(235, 200, 90)
     } else {
@@ -1616,6 +1622,19 @@ fn end_title(topo: &Topology, lid: LinkId, node: NodeId, show_peer: bool) -> Str
     };
     let node_name = topo.node(node).map(|n| n.name.as_str()).unwrap_or("?");
     let peer_name = topo.node(peer.node).map(|n| n.name.as_str()).unwrap_or("?");
+    // Ett nätverkssystem visar portens namn i systemet.
+    if let Some(sys) = topo.node(node).and_then(|n| n.system()) {
+        let i = crate::vmsys::ports(topo, node)
+            .iter()
+            .position(|p| p.0 == lid)
+            .unwrap_or_default();
+        let port = sys.port_name(i);
+        return if show_peer {
+            format!("{port}  -  {peer_name}")
+        } else {
+            format!("{node_name}: {port}")
+        };
+    }
     let ifname = topo
         .placement(own, peer)
         .map(|p| p.ifname)
@@ -1651,6 +1670,13 @@ fn end_editor(
     delegate: bool,
     actions: &mut Vec<InspectorAction>,
 ) {
+    if topo.node(node).is_some_and(|n| n.system().is_some()) {
+        egui::CollapsingHeader::new(RichText::new(title).strong())
+            .id_salt(("end", lid, node))
+            .default_open(true)
+            .show(ui, |ui| super::inspector_vmsys::port(ui, topo, lid, node));
+        return;
+    }
     if bond::part_of(topo, lid, node).is_some_and(|p| p.primary() != lid) {
         member_editor(ui, topo, lid, node, title);
         return;
@@ -2280,6 +2306,11 @@ fn vm_section(
 ) {
     let id = n.id;
     heading(ui, tr("Virtuell maskin"));
+    super::inspector_vmsys::system_choice(ui, n);
+    if let Some(sys) = n.vm.system {
+        super::inspector_vmsys::section(ui, n, sys, info, actions, start_vm);
+        return;
+    }
     let running = info.vm.running.contains(&id);
     let starting = info.vm.starting.contains(&id);
 
@@ -2901,6 +2932,7 @@ mod tests {
                         downloads: &downloads,
                         running: &running,
                         starting: &starting,
+                        live: &Default::default(),
                         missing_qemu: false,
                     },
                     az: AzureUi {

@@ -623,8 +623,12 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         );
         // Gästens adresser under namnet för enheter utan eget gränssnitt.
         if opts.show_ips {
+            let vm;
             let addrs: &[String] = match n.kind {
-                NodeKind::Vm => &n.vm.addrs,
+                NodeKind::Vm => {
+                    vm = crate::vmsys::guest_addrs(t, n);
+                    &vm
+                }
                 NodeKind::Azure => &n.azure.addrs,
                 _ => &[],
             };

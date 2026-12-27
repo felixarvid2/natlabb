@@ -418,6 +418,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: kör en VM med ett nätverkssystem och äger serieporten.
+    #[command(hide = true, name = "vmsys-kor")]
+    VmsysKor {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Sänd en multicastström i det byggda nätet och räkna vad mottagarna får (kräver root).
     Multicast {
         file: PathBuf,
@@ -1880,6 +1886,7 @@ mod natlabb_cli {
             Command::FlodeExport { args } => natlabb::flode::export::main(&args),
             Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::VmsysKor { args } => natlabb::vmsys::agent::main(&args),
             Command::Matt {
                 file,
                 query,
