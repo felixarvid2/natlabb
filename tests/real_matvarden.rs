@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use natlabb::matvarden::{self, api, grafana, view};
-use natlabb::model::{NodeKind, Topology};
+use natlabb::model::{Engine, NodeKind, Topology};
 use natlabb::rstpd;
 use natlabb::speedtest::run_local;
 
@@ -317,26 +317,32 @@ fn get(port: u16, path: &str, auth: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// Motorn som mallen använder och som har (eller kan hämta) avbilden.
-fn engine(t: &Topology) -> Option<String> {
-    let n = t.nodes.iter().find(|n| n.container.grafana)?;
-    let p = n.container.engine.program();
-    if !run(&[p, "info"]).ok {
-        eprintln!("SKIPPAR grafana: {p} finns inte eller har ingen demon som svarar");
-        return None;
-    }
-    if !run(&[p, "image", "inspect", grafana::IMAGE]).ok {
-        let o = run(&["timeout", "600", p, "pull", grafana::IMAGE]);
-        if !o.ok {
-            eprintln!(
-                "SKIPPAR grafana: kan inte hämta {}: {}",
-                grafana::IMAGE,
-                o.text().trim()
-            );
-            return None;
+/// Den motor som har en demon som svarar och har (eller kan hämta) avbilden.
+/// Mallens Grafana får den.
+fn engine(t: &mut Topology) -> Option<String> {
+    let n = t.nodes.iter_mut().find(|n| n.container.grafana)?;
+    for e in [Engine::Podman, Engine::Docker] {
+        let p = e.program();
+        if !run(&[p, "info"]).ok {
+            eprintln!("grafana: {p} finns inte eller har ingen demon som svarar");
+            continue;
         }
+        if !run(&[p, "image", "inspect", grafana::IMAGE]).ok {
+            let o = run(&["timeout", "600", p, "pull", grafana::IMAGE]);
+            if !o.ok {
+                eprintln!(
+                    "grafana: {p} kan inte hämta {}: {}",
+                    grafana::IMAGE,
+                    o.text().trim()
+                );
+                continue;
+            }
+        }
+        n.container.engine = e;
+        return Some(p.to_string());
     }
-    Some(p.to_string())
+    eprintln!("SKIPPAR grafana: ingen containermotor");
+    None
 }
 
 #[test]
@@ -344,8 +350,8 @@ fn grafana_i_containern() {
     if !ready("grafana_i_containern") {
         return;
     }
-    let t = template();
-    let Some(program) = engine(&t) else {
+    let mut t = template();
+    let Some(program) = engine(&mut t) else {
         return;
     };
     let mut lab = Lab::new();
