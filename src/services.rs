@@ -391,6 +391,10 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::flode::is_collector(s) {
         return String::new();
     }
+    // Gatewayens konfiguration behöver ritningen; planen anropar den.
+    if crate::zerotrust::is_gateway(s) {
+        return String::new();
+    }
     if crate::monitor::is_agent(s) {
         return crate::monitor::agent_config(n, index);
     }
@@ -483,6 +487,10 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     }
     // Insamlaren skapar själv sin katalog.
     if crate::flode::is_collector(s) {
+        return Vec::new();
+    }
+    // Gatewayen behöver ritningen; planen anropar `crate::zerotrust`.
+    if crate::zerotrust::is_gateway(s) {
         return Vec::new();
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
@@ -578,6 +586,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::flode::is_collector(s) {
         return crate::flode::collector_start_argv(&n.name, index);
+    }
+    if crate::zerotrust::is_gateway(s) {
+        return crate::zerotrust::start_argv(n, index);
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::start_argv(n, index);
@@ -748,6 +759,16 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::flode::is_collector(s) {
         return vec![("error.log", p.error)];
     }
+    // Beslutsloggen skickas till loggservern av loggsändaren.
+    if crate::zerotrust::is_gateway(s) {
+        return vec![
+            (
+                crate::zerotrust::LOG_FILE,
+                format!("{}/{}", p.dir, crate::zerotrust::LOG_FILE),
+            ),
+            ("error.log", p.error),
+        ];
+    }
     // Den samlade loggen visas i egen ruta med filter på nod.
     if crate::syslog::is_syslog(s) {
         return vec![("error.log", p.error)];
@@ -874,6 +895,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Åtkomstgatewayens nginx skriver pid-filen i katalogen.
+    if let ["sh", "-c", script, name, dir] = argv
+        && *script == crate::zerotrust::start_script()
+        && *name == crate::zerotrust::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Flödesinsamlaren skriver pid-filen i katalogen.
     if let [_, c, dir] = argv
         && *c == crate::flode::COLLECTOR_COMMAND
@@ -936,6 +965,13 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
+    // Åtkomstgatewayen startar med ett fast skript.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::zerotrust::start_script()
+        && *name == crate::zerotrust::START_NAME
+    {
+        return Some(format!("startar åtkomstgatewayen (nginx) på {ns}"));
+    }
     // Flödesinsamlaren och exportörerna är Nätlabbs egna.
     if prog == crate::rstpd::exe() {
         return match a.get(5).copied() {

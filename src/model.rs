@@ -597,10 +597,12 @@ pub enum ServiceKind {
     Pbx,
     /// En RPKI-server (stayrtr) som routrarna frågar om BGP-rutternas ursprung.
     Rpki,
+    /// En åtkomstgateway för zero trust (nginx, se `crate::zerotrust`).
+    AccessGateway,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 18] = [
+    pub const ALL: [ServiceKind; 19] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -619,6 +621,7 @@ impl ServiceKind {
         ServiceKind::FlowCollector,
         ServiceKind::Pbx,
         ServiceKind::Rpki,
+        ServiceKind::AccessGateway,
     ];
 
     pub fn label(self) -> &'static str {
@@ -641,6 +644,7 @@ impl ServiceKind {
             ServiceKind::FlowCollector => "flödesinsamlaren",
             ServiceKind::Pbx => "telefonväxeln",
             ServiceKind::Rpki => "RPKI-servern",
+            ServiceKind::AccessGateway => "åtkomstgatewayen",
         }
     }
 
@@ -667,6 +671,7 @@ impl ServiceKind {
             ServiceKind::FlowCollector => crate::flode::NETFLOW_PORT,
             ServiceKind::Pbx => 5060,
             ServiceKind::Rpki => crate::rpki::DEFAULT_PORT,
+            ServiceKind::AccessGateway => crate::zerotrust::PORT,
         }
     }
 }
@@ -969,7 +974,10 @@ impl ServiceEngine {
     /// lastbalanserare.
     pub fn suits(self, kind: ServiceKind) -> bool {
         match self {
-            ServiceEngine::Nginx => matches!(kind, ServiceKind::Web | ServiceKind::Balancer),
+            ServiceEngine::Nginx => matches!(
+                kind,
+                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::AccessGateway
+            ),
             ServiceEngine::Apache => kind == ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
@@ -1509,6 +1517,9 @@ pub struct Service {
     /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dnssec_validate: bool,
+    /// Åtkomstgatewayens användare och program, se `crate::zerotrust`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zt: Option<Box<crate::zerotrust::ZtConfig>>,
 }
 
 impl Default for Service {
@@ -1558,6 +1569,7 @@ impl Default for Service {
             dnssec_sign: false,
             dnssec_broken: false,
             dnssec_validate: false,
+            zt: None,
         }
     }
 }

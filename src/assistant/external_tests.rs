@@ -12,7 +12,7 @@ use crate::control::{self, ControlServer, Origin, Response};
 
 /// Argument som passar alla verktyg.
 fn args() -> Value {
-    json!({"device": "db", "from": "a", "to": "b", "iface": "eth0", "reason": "prov",
+    json!({"device": "db", "from": "a", "to": "b", "iface": "eth0", "reason": "prov", "user": "a", "app": "bild",
         "edits": [{"op": "auto_address"}], "command": "ip -br addr", "action": "start",
         "format": "containerlab", "name": "bild", "a": "bild", "faults": ["switch sw"], "between": ["a,b"],
         "configs": [{"config": "hostname r1\n"}]})

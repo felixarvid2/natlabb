@@ -483,6 +483,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Zero trust: vem får öppna vad genom åtkomstgatewayen, och vad den har
+    /// beslutat i det byggda nätet (kräver root).
+    Zerotrust {
+        file: PathBuf,
+        /// Prova en användares åtkomst till ett program.
+        #[arg(long = "prova", num_args = 2, value_names = ["ANVANDARE", "PROGRAM"])]
+        probe: Vec<String>,
+        /// Datorn att prova från, när användaren har flera.
+        #[arg(long = "dator", requires = "probe")]
+        device: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
     Sdwan {
         file: PathBuf,
@@ -1813,6 +1827,12 @@ mod natlabb_cli {
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
             Command::TelefonLjud { dir, number } => natlabb::voip::phone::write_sound(&dir, &number),
+            Command::Zerotrust {
+                file,
+                probe,
+                device,
+                json,
+            } => zerotrust(&file, &probe, device.as_deref(), json),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1943,6 +1963,43 @@ mod natlabb_cli {
         } else {
             for l in &all {
                 println!("{}", show::text(l));
+            }
+        }
+        Ok(())
+    }
+    fn zerotrust(
+        file: &std::path::Path,
+        probe: &[String],
+        device: Option<&str>,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::zerotrust;
+        let t = load_checked(file)?;
+        only_here(&t, "Åtkomstgatewayen")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb zerotrust FIL");
+        }
+        let hour = Some(zerotrust::hour_now());
+        if let [user, app] = probe {
+            let p = zerotrust::probe(&t, user, device, app, hour, &natlabb::speedtest::run_local)
+                .map_err(anyhow::Error::msg)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&p)?);
+            } else {
+                say!("{}", trl(&p.line()));
+            }
+            if p.allowed != p.expected {
+                bail!("Resultatet stämmer inte med ritningen.");
+            }
+            return Ok(());
+        }
+        let log = zerotrust::read_log(&t, 500, &natlabb::speedtest::run_local);
+        let o = zerotrust::overview(&t, Some(log), hour).map_err(anyhow::Error::msg)?;
+        if json {
+            say!("{}", serde_json::to_string_pretty(&o)?);
+        } else {
+            for line in o.lines() {
+                say!("{}", trl(&line));
             }
         }
         Ok(())

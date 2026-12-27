@@ -1802,6 +1802,21 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("backends"), backends.join(", "));
             push(tr("metod"), tr(s.algorithm.label()).to_string());
         }
+        ServiceKind::AccessGateway => {
+            let c = crate::zerotrust::config_of(s);
+            let users: Vec<String> = c
+                .users
+                .iter()
+                .map(|u| format!("{} ({}, {})", u.name, u.groups.join(", "), tr(u.cert.label())))
+                .collect();
+            push(tr("användare"), users.join("; "));
+            let apps: Vec<String> = c
+                .apps
+                .iter()
+                .map(|a| format!("{} {} ({})", a.name, a.dns, a.groups.join(", ")))
+                .collect();
+            push(tr("program"), apps.join("; "));
+        }
         ServiceKind::Database => {
             push(tr("databas"), name(&s.database).unwrap_or_default());
             push(tr("tillåtna nät"), addrs(&s.allowed_networks));

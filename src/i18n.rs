@@ -143,7 +143,8 @@ catalog![
     "sr",
     "import",
     "sdwan",
-    "wifi_roam"
+    "wifi_roam",
+    "zerotrust"
 ];
 
 fn files() -> Vec<(String, String)> {

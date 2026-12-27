@@ -24,6 +24,7 @@ mod troubleshoot_win;
 mod tutorial;
 pub mod voip_win;
 mod welcome;
+mod zt_win;
 
 use crate::i18n::{tr, trl};
 use crate::model::Topology;

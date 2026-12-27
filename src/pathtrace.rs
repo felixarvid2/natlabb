@@ -48,6 +48,7 @@ mod anycast;
 mod ppp;
 mod sdwan;
 pub(crate) mod tunnel;
+mod zt;
 pub use ppp::session_addresses;
 
 /// Hur säkert ett fynd är.
@@ -600,6 +601,7 @@ fn set_device(
         bfd: None,
         mpls: None,
         flow_export: None,
+        service_zero_trust: None,
         lldp: None,
         pim: None,
         multicast: None,
@@ -4398,6 +4400,10 @@ pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> 
     // Telefonernas röst-VLAN, och datorn bakom en telefon, som de byggs.
     let view = crate::voip::analysis(t);
     let t: &Topology = &view;
+    // Ett program bakom en åtkomstgateway: klient, gateway och backend.
+    if let Some(r) = zt::trace(t, from, to, live) {
+        return r;
+    }
     // `adress:port` till en NodePort: vägen till noden, och sedan tjänsten.
     if let Some(k) = crate::k8s::flow::nodeport(t, to)
         && let Some((ip, _)) = to.trim().rsplit_once(':')

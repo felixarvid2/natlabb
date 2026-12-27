@@ -62,6 +62,8 @@ mod trafik_feat;
 mod updater;
 #[path = "../voip_feat.rs"]
 mod voip_feat;
+#[path = "../zt_feat.rs"]
+mod zt_feat;
 
 mod actions;
 mod assistant;
@@ -273,6 +275,7 @@ impl eframe::App for App {
         self.traffic_windows(&ctx);
         self.flow_windows(&ctx);
         self.voip_windows(&ctx);
+        self.zt_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

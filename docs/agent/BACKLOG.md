@@ -1419,8 +1419,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   ping) körd på kärna 6.8 och 7.0 med FRR 8.4 och på 7.0 med FRR 10.7.1. Gränser: inte provad med inställningar från
   riktiga enheter; ingen route reflector eller ruttfilter för BGP, inga fasta DHCP-adresser, en brygga per MikroTik,
   inget WireGuard, EoIP eller trådlöst.
-- [ ] (claimed: claude) Zero trust.
+- [x] Zero trust.
   En åtkomstgateway som släpper in användare efter certifikat och grupp per tjänst, i stället för efter plats i nätet.
+  Klart: tjänsten Åtkomstgateway (nginx med mTLS mot labbets CA), program och användare med grupper och villkor, spärrning utan ombyggnad, skydd av backenden (nftables), beslutslogg (även till loggservern), fönstret Zero trust, `natlabb zerotrust`, MCP, spårning, mallen `zerotrust` och `tests/real_zerotrust.rs` (körd på 6.8 och 7.0). Begränsningar: bara HTTP/HTTPS, inget andra inloggningssteg mot LDAP, inte i delade labb, ny användare eller nytt DNS-namn utfärdar om certifikaten, ingen Ansible/containerlab-export av gatewayen.
 - [ ] (claimed: claude) SIEM: samlad logganalys.
   Loggar från brandväggar, IDS, servrar och switchar tolkas till händelser i samma vy, med regler och larm.
 - [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
