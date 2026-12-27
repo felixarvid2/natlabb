@@ -75,7 +75,7 @@ The network stays when you close the program. Tear it down to remove it.
 - **Services:** web (with HTTPS), DNS (with DNSSEC), load balancer, database, mail, directory (LDAP), file server (Samba and NFS), proxy, VPN (WireGuard, OpenVPN, IPsec), IDS/IPS, NTP, syslog, SNMP monitoring.
 - **Troubleshooting:** trace the path between two devices, search the whole network for faults, packet flow animation, speed test (iperf3), fault test of the built network, routing, ARP and MAC tables.
 - **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults.
-- **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of Cisco configuration.
+- **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of configuration from Cisco, Juniper (Junos) and MikroTik (RouterOS), not tested with configuration from a real device.
 - **Beyond one computer and namespaces:** real VMs, Azure VMs, Docker and Podman containers, a lab spread over several computers.
 - **Command line in routers and switches**, similar to the one on network equipment.
 - **AI:** a built-in assistant and tutor, and an MCP server so that your own AI client can build.

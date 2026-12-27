@@ -1,0 +1,11 @@
+set system host-name ex2
+set vlans kontor vlan-id 10
+set vlans gast vlan-id 20
+set interfaces ge-0/0/1 unit 0 family ethernet-switching vlan members kontor
+set interfaces ge-0/0/10 ether-options 802.3ad ae0
+set interfaces ge-0/0/11 ether-options 802.3ad ae0
+set interfaces ae0 aggregated-ether-options lacp active
+set interfaces ae0 description "till ex1 ae0"
+set interfaces ae0 unit 0 family ethernet-switching interface-mode trunk
+set interfaces ae0 unit 0 family ethernet-switching vlan members [ kontor gast ]
+set protocols rstp

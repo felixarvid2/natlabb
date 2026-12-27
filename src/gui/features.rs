@@ -1206,7 +1206,7 @@ impl App {
                 let r = control::export_reply(&self.topo, format);
                 p.reply(r);
             }
-            Request::ImportCisco { .. } => self.cisco_request(p),
+            Request::ImportConfig { .. } => self.config_request(p),
             Request::SnapshotSave { .. }
             | Request::SnapshotList
             | Request::SnapshotDiff { .. }

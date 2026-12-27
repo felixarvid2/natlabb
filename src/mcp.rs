@@ -27,7 +27,7 @@ Workflow / Arbetsgång:
 3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).
 4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.
 5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.
-Cisco: when the user gives you show running-config texts, natlabb_import_cisco makes the drawing (the user approves; passwords are dropped); tell the user what the report says was not imported or was assumed.
+Import: when the user gives you Cisco show running-config, Junos show configuration or RouterOS /export texts, natlabb_import_config makes the drawing (the user approves; passwords are dropped); tell the user what the report says was not imported or was assumed.
 Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to change):
 1. natlabb_troubleshoot (whole network or one device) and/or natlabb_trace_path from a device to another device or IP. Then read the evidence: natlabb_routes, natlabb_neighbors, natlabb_mac_table, natlabb_diagnose.
 2. Separate what is VERIFIED (seen in the drawing or in the built network) from HYPOTHESES (plausible but unproven; say what would confirm them). Findings carry a `certainty` field; keep it.
@@ -544,7 +544,7 @@ const READ_ONLY: [&str; 19] = [
 
 /// Verktyg som kan ta bort eller stoppa något.
 const DESTRUCTIVE: [&str; 9] = [
-    "natlabb_import_cisco",
+    "natlabb_import_config",
     "natlabb_snapshot_restore",
     "natlabb_faulttest",
     "natlabb_edit",
@@ -818,9 +818,9 @@ fn tool_list() -> Vec<Value> {
             &["a"],
         ),
         tool(
-            "natlabb_import_cisco",
-            "Make a drawing from Cisco IOS or IOS-XE `show running-config` texts (optionally with `show cdp neighbors detail` / `show lldp neighbors detail` output) and replace the current drawing with it (one undo step; the user must approve; nothing is built). Passwords, hashes, communities and keys are dropped. The reply lists what was not imported and what was assumed. Only pass text the user gave you.",
-            json!({"configs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "File or device name"}, "config": {"type": "string"}}, "required": ["config"]}}}),
+            "natlabb_import_config",
+            "Make a drawing from Cisco IOS or IOS-XE `show running-config`, Juniper Junos `show configuration` (curly braces or `| display set`) or MikroTik RouterOS `/export` texts (optionally with `show cdp neighbors detail` / `show lldp neighbors detail` output; vendors may be mixed) and replace the current drawing with it (one undo step; the user must approve; nothing is built). Passwords, hashes, communities and keys are dropped. The reply lists what was not imported and what was assumed. Only pass text the user gave you.",
+            json!({"configs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "File or device name"}, "config": {"type": "string"}}, "required": ["config"]}}, "vendor": {"type": "string", "enum": ["auto", "cisco", "junos", "routeros"], "description": "Format of all files; default auto detects each file"}}),
             &["configs"],
         ),
         tool(
@@ -1082,9 +1082,15 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .filter(|v| !v.is_empty()),
         },
         "natlabb_snapshot_restore" => Request::SnapshotRestore { name: s("name")? },
-        "natlabb_import_cisco" => Request::ImportCisco {
+        // Det gamla namnet fungerar fortfarande.
+        "natlabb_import_config" | "natlabb_import_cisco" => Request::ImportConfig {
             configs: serde_json::from_value(args.get("configs").cloned().unwrap_or_default())
                 .map_err(|e| format!("configs: {e}"))?,
+            vendor: args
+                .get("vendor")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
         },
         "natlabb_azure_status" => Request::AzureStatus,
         "natlabb_azure_list_vms" => Request::AzureListVms {
@@ -1383,7 +1389,7 @@ mod tests {
                 "natlabb_snapshot_list",
                 "natlabb_list_machines",
                 "natlabb_snapshot_diff",
-                "natlabb_import_cisco",
+                "natlabb_import_config",
                 "natlabb_snapshot_restore"
             ]
         );

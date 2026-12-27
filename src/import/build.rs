@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
 
+use super::device::{self, CIf};
 use super::parse::{self, Block, Line, Parsed, canon};
 use super::{Import, Report};
 use crate::bond::{self, BondMode};
@@ -16,70 +17,16 @@ use crate::model::{LinkId, MAX_IFNAME, NodeId, NodeKind, Topology};
 use crate::vrrp::VrrpInstance;
 use crate::{layout, validate};
 
-const MAX_IFACES: usize = 256;
+pub(super) const MAX_IFACES: usize = 256;
 const MAX_STUBS: usize = 60;
 const MAX_LINKS: usize = 500;
 
-/// Ett gränssnitt i en inställning.
-#[derive(Default)]
-struct CIf {
-    canon: String,
-    /// Som det stod i filen.
-    shown: String,
-    no: usize,
-    /// Raderna som går till kommandotolken.
-    lines: Vec<Line>,
-    ips: Vec<(Ipv4Addr, u8)>,
-    dhcp: bool,
-    switchport: bool,
-    routed: bool,
-    trunk: bool,
-    access: Option<u16>,
-    /// `switchport mode access` eller `switchport access vlan` står där.
-    explicit_access: bool,
-    allowed: Option<Vec<u16>>,
-    native_line: bool,
-    shutdown: bool,
-    desc: String,
-    /// Kanalgrupp och om den är `on` (statisk).
-    group: Option<(u32, bool)>,
-    /// VLAN för ett undergränssnitt, och om det är `native`.
-    encap: Option<(u16, bool)>,
-    nat: bool,
-    standby: Vec<Line>,
-    /// Noden och namnet när porten har fått en plats i ritningen.
-    at: Option<(NodeId, String)>,
-}
-
-impl CIf {
-    fn is_physical(&self) -> bool {
-        !self.canon.contains('.')
-            && ["ethernet", "gigethernet", "gige", "serial"]
-                .iter()
-                .any(|t| self.canon.contains(t))
-    }
-
-    fn parent(&self) -> Option<&str> {
-        self.canon.split_once('.').map(|(p, _)| p)
-    }
-
-    fn number(&self, prefix: &str) -> Option<u32> {
-        self.canon.strip_prefix(prefix)?.parse().ok()
-    }
-
-    fn svi(&self) -> Option<u16> {
-        self.number("vlan")
-            .and_then(|v| u16::try_from(v).ok())
-            .filter(|v| (1..=4094).contains(v))
-    }
-
-    fn has_ip(&self) -> bool {
-        !self.ips.is_empty() || self.dhcp
-    }
-}
+mod apply;
 
 struct Dev<'a> {
     src: &'a parse::Device,
+    /// Junos och RouterOS: inställningarna som [`apply`] skriver in.
+    neutral: Option<&'a device::Device>,
     name: String,
     ifs: Vec<CIf>,
     globals: Vec<&'a Block>,
@@ -242,6 +189,16 @@ impl<'a> Builder<'a> {
 
     fn skip(&mut self, dev: usize, no: usize, text: &str, why: &str) {
         let d = &self.devs[dev];
+        if no == 0 && d.neutral.is_some() {
+            let text: String = text.chars().take(100).collect();
+            let quoted = if text.is_empty() {
+                String::new()
+            } else {
+                format!("\"{text}\": ")
+            };
+            self.report.skip(format!("{}: {quoted}{why}", d.name));
+            return;
+        }
         let file = if self.several_files && d.src.file != d.name {
             format!("{} ", d.src.file)
         } else {
@@ -272,10 +229,27 @@ impl<'a> Builder<'a> {
         id
     }
 
+    /// En enhet ur Junos eller RouterOS.
+    fn read_neutral(&mut self, n: &'a device::Device, ifs: Vec<CIf>) {
+        self.report.ignored += n.ignored;
+        self.devs.push(Dev {
+            src: &n.src,
+            neutral: Some(n),
+            name: n.src.name.clone(),
+            ifs,
+            globals: Vec::new(),
+            loopback: None,
+            switch: None,
+            router: None,
+            ovs: false,
+        });
+    }
+
     /// Delar upp en enhets rader i gränssnitt och övrigt.
     fn read(&mut self, src: &'a parse::Device) {
         let mut d = Dev {
             src,
+            neutral: None,
             name: src.name.clone(),
             ifs: Vec::new(),
             globals: Vec::new(),
@@ -410,6 +384,13 @@ impl<'a> Builder<'a> {
                     continue;
                 };
                 let lines = d.ifs[g].lines.clone();
+                let (wanted, untagged) = (d.ifs[g].wanted, d.ifs[g].native);
+                // Junos och RouterOS beskriver kanalgruppen, inte portarna.
+                let desc = if d.neutral.is_some() {
+                    d.ifs[g].desc.clone()
+                } else {
+                    String::new()
+                };
                 let (ips, trunk, access, allowed, switchport, routed, explicit, native) = {
                     let p = &d.ifs[g];
                     (
@@ -441,6 +422,11 @@ impl<'a> Builder<'a> {
                     m.routed |= routed;
                     m.explicit_access |= explicit;
                     m.native_line |= native;
+                    m.wanted |= wanted;
+                    if m.desc.is_empty() {
+                        m.desc.clone_from(&desc);
+                    }
+                    m.native = m.native.or(untagged);
                     first = false;
                 }
             }
@@ -451,7 +437,11 @@ impl<'a> Builder<'a> {
     fn nodes(&mut self) {
         for i in 0..self.devs.len() {
             let d = &self.devs[i];
-            let svis: Vec<&CIf> = d.ifs.iter().filter(|x| x.svi().is_some() && x.has_ip()).collect();
+            let svis: Vec<&CIf> = d
+                .ifs
+                .iter()
+                .filter(|x| x.svi().is_some() && x.addressed())
+                .collect();
             let kind_line = d.src.kind.as_str();
             let is_switch = if d.src.natlabb && !kind_line.is_empty() {
                 kind_line.starts_with("switch")
@@ -465,10 +455,15 @@ impl<'a> Builder<'a> {
                 && (d.global("ip routing")
                     || protocols
                     || svis.len() >= 2
+                    // Junos och RouterOS routar alltid mellan sina adresser.
+                    || d.neutral.is_some() && !svis.is_empty()
                     || svis.iter().any(|x| !x.standby.is_empty())
-                    || d.ifs.iter().any(|x| x.routed && x.has_ip()));
+                    || d.ifs.iter().any(|x| x.routed && x.addressed()));
             let l3 = is_switch && routing && !d.src.natlabb;
-            let l2 = d.ifs.iter().any(|x| x.is_physical() && !x.routed && !x.has_ip());
+            let l2 = d
+                .ifs
+                .iter()
+                .any(|x| x.is_physical() && !x.routed && !x.addressed());
             let ovs = d.src.natlabb && kind_line == "switch ovs";
             let original = d.src.name.clone();
             let wanted = clean_name(&original);
@@ -536,10 +531,12 @@ impl<'a> Builder<'a> {
                 let configured = if routed {
                     i.has_ip()
                         || i.nat
+                        || i.wanted
+                        || !i.v6.is_empty()
                         || d.children(&i.canon).next().is_some()
                         || i.lines.iter().any(|l| l.text.starts_with("ip helper-address"))
                 } else {
-                    i.trunk || i.explicit_access || i.access.is_some() || i.allowed.is_some()
+                    i.trunk || i.explicit_access || i.access.is_some() || i.allowed.is_some() || i.wanted
                 };
                 if configured || i.group.is_some() || !i.desc.is_empty() || self.mentioned((dev, at), parsed)
                 {
@@ -818,7 +815,15 @@ impl<'a> Builder<'a> {
             let named = words[at + 1..]
                 .iter()
                 .find_map(|w| canon(w))
-                .and_then(|c| self.devs[o].find(&c));
+                .and_then(|c| self.devs[o].find(&c))
+                // Junos och RouterOS egna namn, t.ex. `ge-0/0/1` eller `ether2`.
+                .or_else(|| {
+                    let d = &self.devs[o];
+                    d.neutral?;
+                    words[at + 1..]
+                        .iter()
+                        .find_map(|w| d.ifs.iter().position(|i| i.shown.eq_ignore_ascii_case(w)))
+                });
             let me = self.devs[p.0].src.name.to_ascii_lowercase();
             let q = named.map(|i| (o, i)).or_else(|| {
                 let free: Vec<Port> = self
@@ -988,7 +993,7 @@ impl<'a> Builder<'a> {
             let wants = if self.on_switch(p) {
                 !i.trunk && (i.explicit_access || !i.desc.is_empty())
             } else {
-                i.has_ip()
+                i.addressed()
             };
             if wants && !i.shutdown {
                 let name = format!("pc{}", self.stub_count + 1);
@@ -1018,7 +1023,7 @@ impl<'a> Builder<'a> {
                 let lost: Vec<(usize, String)> = d
                     .ifs
                     .iter()
-                    .filter(|i| i.svi().is_some() && i.has_ip())
+                    .filter(|i| i.svi().is_some() && i.addressed())
                     .map(|i| (i.no, format!("interface {}", i.shown)))
                     .collect();
                 for (no, text) in lost {
@@ -1033,7 +1038,7 @@ impl<'a> Builder<'a> {
             let mut vids: Vec<u16> = d
                 .ifs
                 .iter()
-                .filter(|i| !i.shutdown && i.has_ip())
+                .filter(|i| !i.shutdown && i.addressed())
                 .filter_map(CIf::svi)
                 .collect();
             vids.sort_unstable();
@@ -1549,11 +1554,18 @@ fn shorten(line: &str) -> String {
     }
 }
 
-pub(super) fn build(parsed: &Parsed, mut report: Report, several_files: bool) -> Import {
+pub(super) fn build(
+    parsed: &Parsed,
+    mut others: Vec<device::Device>,
+    mut report: Report,
+    several_files: bool,
+    name: &str,
+) -> Import {
+    let other_ifs: Vec<Vec<CIf>> = others.iter_mut().map(|d| std::mem::take(&mut d.ifs)).collect();
     report.skipped.extend(parsed.skipped.iter().cloned());
     let mut b = Builder {
         t: Topology {
-            name: "Import från Cisco".into(),
+            name: name.into(),
             ..Default::default()
         },
         devs: Vec::new(),
@@ -1566,8 +1578,18 @@ pub(super) fn build(parsed: &Parsed, mut report: Report, several_files: bool) ->
     for d in &parsed.devices {
         b.read(d);
     }
+    for (d, ifs) in others.iter().zip(other_ifs) {
+        b.read_neutral(d, ifs);
+    }
     b.spread_channels();
     b.nodes();
+    for dev in 0..b.devs.len() {
+        let Some(n) = b.devs[dev].neutral else { continue };
+        for (no, text, why) in &n.notes {
+            b.skip(dev, *no, text, why);
+        }
+        b.report.assumed.extend(n.assumed.iter().cloned());
+    }
     b.place(parsed);
     b.svi_trunks();
     b.cable_hints();
@@ -1578,6 +1600,10 @@ pub(super) fn build(parsed: &Parsed, mut report: Report, several_files: bool) ->
     b.cable_trunks();
     b.leftovers();
     for dev in 0..b.devs.len() {
+        if let Some(n) = b.devs[dev].neutral {
+            b.apply_neutral(dev, n);
+            continue;
+        }
         b.settings(dev);
         b.gateways(dev);
         b.natlabb_vrrp(dev);

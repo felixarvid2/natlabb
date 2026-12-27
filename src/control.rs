@@ -775,18 +775,24 @@ pub enum Request {
         #[serde(default)]
         b: Option<String>,
     },
-    /// Gör en ritning av Cisco-inställningar. Användaren godkänner innan den
-    /// ersätter ritningen.
-    ImportCisco { configs: Vec<CiscoConfig> },
+    /// Gör en ritning av inställningar från Cisco, Junos eller RouterOS.
+    /// Användaren godkänner innan den ersätter ritningen.
+    #[serde(alias = "import_cisco")]
+    ImportConfig {
+        configs: Vec<ConfigFile>,
+        /// `cisco`, `junos`, `routeros`; annars känns formatet igen.
+        #[serde(default)]
+        vendor: String,
+    },
     /// Sätt ritningen som den var i bilden. Användaren godkänner först.
     SnapshotRestore { name: String },
     /// Ritningen som en containerlab-fil eller Ansible-filer (`message`), utan hemligheter.
     Export { format: ExportFormat },
 }
 
-/// En fil till [`Request::ImportCisco`].
+/// En fil till [`Request::ImportConfig`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct CiscoConfig {
+pub struct ConfigFile {
     #[serde(default)]
     pub name: String,
     pub config: String,

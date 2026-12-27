@@ -1545,23 +1545,31 @@ natlabb export ansible lab.json -o ansible/      # inventory.yml, playbook.yml, 
 
 AI-verktyget `natlabb_export` ger samma filer som text, utan lösenord.
 
-## Importera Cisco-konfiguration
+## Importera konfiguration (Cisco, Junos, RouterOS)
 
-**Arkiv → Importera Cisco-konfiguration…** gör en ritning av en eller flera `show running-config` (IOS och IOS-XE). Skriv en sökväg per rad; flera enheter får stå i samma fil, och en mapp tar med sina `.txt`-, `.cfg`-, `.conf`- och `.log`-filer. Lägg gärna till `show cdp neighbors detail` eller `show lldp neighbors detail`, så blir kablarna säkrare.
+**Arkiv → Importera konfiguration…** gör en ritning av en eller flera inställningar: `show running-config` (Cisco IOS och IOS-XE), `show configuration` (Juniper Junos, med klamrar eller `| display set`) och `/export` (MikroTik RouterOS 6 och 7). Skriv en sökväg per rad eller klistra in texten. Fönstret visar vilket format varje fil känns igen som, och det går att bestämma själv. Flera Cisco-enheter får stå i samma fil, och en mapp tar med sina `.txt`-, `.cfg`-, `.conf`-, `.log`-, `.rsc`- och `.set`-filer. Lägg gärna till `show cdp neighbors detail` eller `show lldp neighbors detail`, så blir kablarna säkrare. Olika leverantörer går bra att blanda i samma import: kablarna dras mellan dem efter gemensamma nät, taggade VLAN och beskrivningar.
 
 ```sh
-natlabb import-cisco R1.cfg SW1.cfg -o lab.json   # skriver inte över; rapporten på stderr
+natlabb import R1.cfg ex1.conf gw.rsc -o lab.json    # skriver inte över; rapporten på stderr
+natlabb import --fran junos ex1.set                  # utan --fran känns formatet igen per fil
+natlabb import-cisco R1.cfg SW1.cfg                  # som förut
 ```
 
-AI-verktyget `natlabb_import_cisco` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
+AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
 
-**Det här tas med:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+**Obs:** importen är skriven efter leverantörernas offentliga syntax och provad med påhittade exempelfiler. Den är inte provad med inställningar från riktiga enheter, så läs rapporten.
 
-**Så blir enheterna:** en switch som routar (L3-switch) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Cisconamnet står i portens beskrivning.
+**Det här tas med från Cisco:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
 
-**Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
+**Från Junos:** host-name, gränssnitt och units (IPv4, IPv6, vlan-id, ethernet-switching, irb), ae med LACP, VLAN, statiska rutter, router-id, OSPF och OSPF3, IS-IS, BGP, VRRP, routing-instances (virtual-router och vrf), filter som access-listor, säkerhetszoner och policyer, käll- och mål-NAT, DHCP-pooler och DHCP-relä, NTP, syslog, LLDP, RSTP och MSTP. `groups`, `apply-groups`, `inactive:` och `deactivate` följs.
 
-**Gränser:** bara IPv4-delen av BGP, inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går (BGP:s `set` hoppas över) och inga VRF:er utöver det kommandoraden själv förstår. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+**Från RouterOS:** identity, gränssnitt, en brygga med portar och VLAN-filtrering, `/interface vlan`, bonding, GRE, adresser, DHCP-klient, DHCP-server och relä, VRF, statiska rutter, OSPF och BGP (v6 och v7), VRRP, brandväggens kedja `forward`, masquerade och dst-nat, DNS, NTP, syslog och spanning tree.
+
+**Så blir enheterna:** en switch som routar (L3-switch, eller en MikroTik med brygga och adresser) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Portens ursprungliga namn står i beskrivningen.
+
+**Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Inget tolkas om i tysthet: det som inte går att uttrycka exakt står där. En brandvägg eller ett filter tas med helt eller inte alls. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
+
+**Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
 ## Felsökningsuppdrag
 

@@ -1,6 +1,6 @@
 //! L3-switchen i Nätlabb: en switch och bredvid den routern `<namn>-l3`,
 //! kopplad med en trunk. Routerns `eth0` bär VLAN 1 och `eth0.N` är
-//! SVI:n för VLAN N. Cisco-importen (`crate::cisco_import`) och
+//! SVI:n för VLAN N. Cisco-importen (`crate::import`) och
 //! kommandoraden (`interface vlan N`) bygger den på samma sätt.
 
 use crate::model::{LinkId, MAX_IFNAME, NodeId, NodeKind, SubIface, Topology, VlanMode};
