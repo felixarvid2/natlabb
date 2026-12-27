@@ -405,7 +405,7 @@ fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
 
 /// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
-    if n.ns.phone.is_some() && n.netns().is_some() {
+    if (n.ns.phone.is_some() || n.ns.iot.is_some()) && n.netns().is_some() {
         return true;
     }
     n.creates_netns()
@@ -2136,6 +2136,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // MQTT-mäklaren behöver ritningen: användarna och reglerna.
+            if n.ns.services[i].kind == crate::model::ServiceKind::Mqtt {
+                if crate::iot::broker::installed() {
+                    c.push(cmd_v(crate::iot::broker::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), crate::iot::broker::start_argv(n, i)));
+                }
+                continue;
+            }
             // Filservern hoppas över när programmet saknas (validate varnar).
             if fileserver::is_files(&n.ns.services[i]) {
                 if fileserver::installed(n.ns.services[i].engine) {
@@ -2219,6 +2227,20 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Åtkomstpolicy", c));
+
+    // IoT-enheterna efter mäklaren, så att de ansluter direkt.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.ns.iot.is_some() && n.netns().is_some() && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        if crate::iot::device::config(t, n).is_some() {
+            c.push(cmd_v(crate::iot::device::setup_argv(t, n)));
+            c.push(in_ns_v(n.netns(), crate::iot::device::start_argv(n)));
+        }
+    }
+    steps.extend(step("IoT-enheter", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
@@ -3095,6 +3117,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
                 o2.ns.phone = n.ns.phone.clone();
+                o2.ns.iot = n.ns.iot.clone();
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
@@ -3188,6 +3211,21 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if s.kind == crate::model::ServiceKind::Pbx {
                     v.extend(voip::pbx::setup_argv(t, n, i));
                 }
+            }
+            if n.ns
+                .services
+                .iter()
+                .any(|s| s.kind == crate::model::ServiceKind::Mqtt)
+            {
+                for (i, s) in n.ns.services.iter().enumerate() {
+                    if s.kind == crate::model::ServiceKind::Mqtt {
+                        v.extend(crate::iot::broker::setup_argv(t, n, i));
+                        v.extend(crate::iot::broker::start_argv(n, i));
+                    }
+                }
+            }
+            if n.ns.iot.is_some() {
+                v.extend(crate::iot::device::setup_argv(t, n));
             }
             if n.ns.phone.is_some() {
                 v.extend(voip::phone::setup_argv(t, n));
@@ -4209,6 +4247,12 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             } else {
                 c.push(ign(cmd_v(stop)));
             }
+            if n.ns.services[i].kind == crate::model::ServiceKind::Mqtt {
+                c.push(ign(cmd_v(crate::iot::broker::stop_engine_argv(n, i))));
+            }
+        }
+        if n.ns.iot.is_some() {
+            c.push(ign(cmd_v(crate::iot::device::stop_argv(&n.name))));
         }
         if ntp::has_client(n) {
             c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
@@ -4727,7 +4771,9 @@ pub(crate) fn can_run(installed: bool) -> bool {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 17] = [
+const SECRET_SCRIPTS: [&str; 19] = [
+    crate::iot::broker::SETUP_NAME,
+    crate::iot::device::SETUP_NAME,
     crate::voip::pbx::SETUP_NAME,
     crate::voip::phone::SETUP_NAME,
     crate::vpn::OPENVPN_SETUP_NAME,
@@ -4787,6 +4833,8 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::sdwan::WG_SETUP_NAME,
             crate::voip::pbx::SETUP_NAME,
             crate::voip::phone::SETUP_NAME,
+            crate::iot::broker::SETUP_NAME,
+            crate::iot::device::SETUP_NAME,
         ]
         .contains(&a.as_str())
     }) {

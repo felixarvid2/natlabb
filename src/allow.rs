@@ -287,6 +287,11 @@ fn need_num(what: &str, s: &str) -> R {
 }
 
 /// Base64-kodat innehåll (tjänsternas konfiguration och startsida).
+/// Ett kommando till ett IoT-styrdon.
+fn iot_command_ok(s: &str) -> bool {
+    matches!(s, "on" | "off" | "lock" | "unlock" | "open" | "close")
+}
+
 fn base64_ok(s: &str) -> R {
     if s.is_empty() {
         return Err("innehållet får inte vara tomt".into());
@@ -463,6 +468,22 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Ok(())
             } else {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
+            };
+        }
+        // IoT-agenten: sensorer, styrdon, regelmotorn och kommandon. Allt i
+        // en nods namnrymd, och inställningarna läses ur stdin.
+        if let [_, c, rest @ ..] = argv
+            && c == crate::iot::agent::COMMAND
+        {
+            need_ns(ctx, "IoT-agenten")?;
+            return match rest {
+                [op] if op == "device" || op == "motor" => Ok(()),
+                [op, topic, payload]
+                    if op == "send" && crate::iot::topic_ok(topic, false) && iot_command_ok(payload) =>
+                {
+                    Ok(())
+                }
+                _ => Err("iot-agent tar device, motor eller send med ett ämne och ett kommando".into()),
             };
         }
         // IP-telefonen: agenten i telefonens namnrymd tar inga argument, och
@@ -2961,6 +2982,11 @@ enum Script {
     PhoneSetup,
     PhoneStart,
     PhoneBridge,
+    MqttSetup,
+    MqttStart,
+    IotSetup,
+    IotStart,
+    IotSend,
     Dot1xSwitchSetup,
     Dot1xDir(&'static str),
     Dot1xClientSetup,
@@ -3320,6 +3346,11 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::voip::phone::setup_script(), Script::PhoneSetup),
             (crate::voip::phone::start_script(), Script::PhoneStart),
             (crate::voip::phone::bridge_script(), Script::PhoneBridge),
+            (crate::iot::broker::setup_script(), Script::MqttSetup),
+            (crate::iot::broker::start_script(), Script::MqttStart),
+            (crate::iot::broker::send_script(), Script::IotSend),
+            (crate::iot::device::setup_script(), Script::IotSetup),
+            (crate::iot::device::start_script(), Script::IotStart),
             (crate::radius::start_script(), Script::RadiusStart),
             (crate::dot1x::switch_setup_script(), Script::Dot1xSwitchSetup),
             (
@@ -4216,6 +4247,54 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 ports.iter().try_for_each(|p| need_name("Porten", p))
             }
             _ => Err("telefonens bryggskript tar minst två portar".into()),
+        },
+        Script::MqttSetup => match rest {
+            [n, dir, conf, acl, passwd, engine]
+                if n == crate::iot::broker::SETUP_NAME && crate::services::dir_ok(dir) =>
+            {
+                [conf, acl, passwd, engine]
+                    .into_iter()
+                    .try_for_each(|f| base64_ok(f))
+            }
+            _ => Err("MQTT-skriptet tar en tjänstekatalog och fyra filer".into()),
+        },
+        Script::MqttStart => match rest {
+            [n, dir, exe, port]
+                if n == crate::iot::broker::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && *exe == crate::rstpd::exe() =>
+            {
+                need_num("Porten", port)
+            }
+            _ => Err("MQTT-startskriptet tar en tjänstekatalog, programmet och en port".into()),
+        },
+        Script::IotSetup => match rest {
+            [n, dir, config] if n == crate::iot::device::SETUP_NAME && crate::iot::device::dir_ok(dir) => {
+                base64_ok(config)
+            }
+            _ => Err("IoT-skriptet tar en enhetskatalog och en fil".into()),
+        },
+        Script::IotStart => match rest {
+            [n, dir, exe]
+                if n == crate::iot::device::START_NAME
+                    && crate::iot::device::dir_ok(dir)
+                    && *exe == crate::rstpd::exe() =>
+            {
+                Ok(())
+            }
+            _ => Err("IoT-startskriptet tar en enhetskatalog och programmet".into()),
+        },
+        Script::IotSend => match rest {
+            [n, dir, exe, topic, payload]
+                if n == crate::iot::broker::SEND_NAME
+                    && crate::services::dir_ok(dir)
+                    && *exe == crate::rstpd::exe()
+                    && crate::iot::topic_ok(topic, false)
+                    && iot_command_ok(payload) =>
+            {
+                need_ns(ctx, "IoT-kommandot")
+            }
+            _ => Err("kommandoskriptet tar en tjänstekatalog, programmet, ett ämne och ett kommando".into()),
         },
         Script::RadiusSetup => {
             let [n, dir, pairs @ ..] = rest else {

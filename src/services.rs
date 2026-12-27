@@ -71,6 +71,9 @@ exit 0
 /// Tjänstens port, eller tjänsteslagets standardport (80 eller 53) om den är 0.
 /// En VPN-gateway använder motorns port (WireGuard 51820, OpenVPN 1194).
 pub fn port(s: &Service) -> u16 {
+    if s.kind == ServiceKind::Mqtt {
+        return crate::iot::broker::port(s);
+    }
     if s.kind == ServiceKind::Vpn {
         return crate::vpn::port(s);
     }
@@ -418,6 +421,7 @@ pub fn config(n: &Node, index: usize) -> String {
         || crate::fileserver::is_files(s)
         || crate::radius::is_radius(s)
         || s.kind == ServiceKind::Pbx
+        || s.kind == ServiceKind::Mqtt
     {
         return String::new();
     }
@@ -518,6 +522,7 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
         || crate::radius::is_radius(s)
         || crate::fileserver::is_files(s)
         || s.kind == ServiceKind::Pbx
+        || s.kind == ServiceKind::Mqtt
     {
         return Vec::new();
     }
@@ -571,6 +576,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         true
     } else if e == ServiceEngine::Asterisk {
         crate::voip::pbx::installed()
+    } else if e == ServiceEngine::Mosquitto {
+        crate::iot::broker::installed()
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -636,6 +643,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::rpki::is_server(s) {
         return crate::rpki::start_argv(n, index);
+    }
+    if s.kind == ServiceKind::Mqtt {
+        return crate::iot::broker::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -754,6 +764,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     }
     if s.kind == ServiceKind::Pbx {
         return crate::voip::pbx::log_paths(&p.dir);
+    }
+    if s.kind == ServiceKind::Mqtt {
+        return crate::iot::broker::log_paths(&p.dir);
     }
     // WireGuard skriver ingen loggfil; `wg-quick` skriver i byggloggen.
     if crate::vpn::is_wireguard(s) {
@@ -892,6 +905,22 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
         && *script == crate::voip::phone::start_script()
         && *name == crate::voip::phone::START_NAME
         && crate::voip::phone::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // MQTT-mäklarens startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::iot::broker::start_script()
+        && *name == crate::iot::broker::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // IoT-enheternas startskript också.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::iot::device::start_script()
+        && *name == crate::iot::device::START_NAME
+        && crate::iot::device::dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
     }
@@ -1094,6 +1123,21 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         let kind = ServiceKind::Rpki;
         let e = ServiceEngine::Stayrtr;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // MQTT-mäklaren och IoT-enheterna startar med fasta skript.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::iot::broker::start_script()
+        && *name == crate::iot::broker::START_NAME
+    {
+        let kind = ServiceKind::Mqtt;
+        let e = ServiceEngine::Mosquitto;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::iot::device::start_script()
+        && *name == crate::iot::device::START_NAME
+    {
+        return Some(format!("startar IoT-enheten på {ns}"));
     }
     // Filservern startar med ett fast skript per motor.
     if let ["sh", "-c", script, name, ..] = &a[4..]

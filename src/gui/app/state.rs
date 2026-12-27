@@ -190,6 +190,7 @@ pub struct App {
     pub(super) matt: matvarden_feat::MetricsState,
     /// Sidan som ska öppnas i webbläsaren när nästa bild ritas.
     pub(super) open_grafana_url: Option<String>,
+    pub(super) iot: iot_feat::IotState,
     pub(super) term: kommandorad_feat::TermState,
     pub(super) mcast: mcast_win::McastState,
     pub(super) cap: capture_feat::CapState,
@@ -349,6 +350,7 @@ impl App {
             siem: Default::default(),
             matt: Default::default(),
             open_grafana_url: None,
+            iot: Default::default(),
             term: Default::default(),
             mcast: Default::default(),
             cap: capture_feat::CapState::default(),

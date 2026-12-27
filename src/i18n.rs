@@ -123,6 +123,7 @@ catalog![
     "fonster",
     "klassrum",
     "telefoni",
+    "iot",
     "larande",
     "natet",
     "tjanster",

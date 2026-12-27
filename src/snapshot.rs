@@ -644,6 +644,11 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                 let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
                 s.services.insert("IP-telefon".into(), up);
             }
+            if n.ns.iot.is_some() {
+                let pid = crate::iot::device::pid_path(&n.name);
+                let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
+                s.services.insert("IoT-enhet".into(), up);
+            }
         }
         st.nodes.insert(n.name.clone(), s);
     }

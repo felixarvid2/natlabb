@@ -668,6 +668,15 @@ fn set_device(
         phone_pbx: None,
         service_roas: None,
         suggest_roas: None,
+        iot_kind: None,
+        iot_broker: None,
+        iot_user: None,
+        iot_password: None,
+        iot_topic: None,
+        iot_interval: None,
+        mqtt_anonymous: None,
+        mqtt_acl: None,
+        mqtt_rules: None,
         dot1x_address: None,
         dot1x_server: None,
         dot1x_secret: None,
@@ -4659,6 +4668,16 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
                 vec![],
                 "Tillåt UDP 5060 och ljudportarna 10000-10099 och 16384-16483.",
+                vec![],
+            ),
+        );
+    }
+    // MQTT mellan IoT-enheterna och mäklaren.
+    for (node, message) in crate::iot::blocked(t) {
+        out.push(
+            finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
+                vec![],
+                "Tillåt TCP till mäklarens port (1883, eller 8883 med TLS).",
                 vec![],
             ),
         );
