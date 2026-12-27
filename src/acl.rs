@@ -902,7 +902,7 @@ enum Kind {
 const REJECT: &str = "reject with icmp type admin-prohibited";
 
 /// Kedjan för en lista. `translated` = källadressen paketet får av NAT.
-fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>) -> String {
+fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>, siem: bool) -> String {
     let mut s = format!("  chain {name} {{\n");
     let deny = if kind == Kind::Drop { "drop" } else { REJECT };
     for e in a.entries.iter().filter(|e| e.action != Action::Remark) {
@@ -914,6 +914,14 @@ fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>) -> Strin
         if counts {
             if e.log {
                 parts.push(format!("log prefix \"natlabb acl {} {} \"", a.name, e.seq));
+            }
+            if siem && (e.log || e.action == Action::Deny) {
+                let verdict = if e.action == Action::Deny {
+                    "neka"
+                } else {
+                    "tillat"
+                };
+                parts.push(crate::firewall::nflog_statement(verdict, "acl"));
             }
             parts.push(format!("counter name \"{}\"", counter_name(&a.name, Some(e.seq))));
         }
@@ -927,7 +935,17 @@ fn chain(name: &str, a: &Acl, kind: Kind, translated: Option<Ipv4Addr>) -> Strin
         );
         let _ = writeln!(s, "    {}", parts.join(" "));
     }
-    let _ = writeln!(s, "    counter name \"{}\" {deny}", counter_name(&a.name, None));
+    // Raden sist, som nekar resten.
+    let log = if siem && kind != Kind::Predict {
+        format!("{} ", crate::firewall::nflog_statement("neka", "acl"))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        s,
+        "    {log}counter name \"{}\" {deny}",
+        counter_name(&a.name, None)
+    );
     s.push_str("  }\n");
     s
 }
@@ -960,6 +978,7 @@ pub fn script(t: &Topology, n: &Node) -> String {
     if !applies(n) || active(n).next().is_none() {
         return String::new();
     }
+    let siem = crate::siem::logs_packets(t, n);
     let mut counters: Vec<String> = Vec::new();
     let mut chains = String::new();
     let (mut pre, mut fwd, mut post) = (String::new(), String::new(), String::new());
@@ -982,11 +1001,11 @@ pub fn script(t: &Topology, n: &Node) -> String {
         }
         let ifname = &b.iface;
         if !b.out {
-            chains.push_str(&chain(&format!("in{i}"), a, Kind::Reject, None));
+            chains.push_str(&chain(&format!("in{i}"), a, Kind::Reject, None, siem));
             let _ = writeln!(pre, "    iifname \"{ifname}\" jump in{i}");
             continue;
         }
-        chains.push_str(&chain(&format!("out{i}"), a, Kind::Drop, None));
+        chains.push_str(&chain(&format!("out{i}"), a, Kind::Drop, None, siem));
         let _ = writeln!(
             fwd,
             "    oifname \"{ifname}\" meta mark set meta mark | {FORWARDED:#x}"
@@ -1003,12 +1022,12 @@ pub fn script(t: &Topology, n: &Node) -> String {
         );
         match source_nat(t, n, ifname) {
             None => {
-                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None));
+                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None, siem));
                 let _ = writeln!(fwd, "    oifname \"{ifname}\" jump pre{i}");
             }
             Some(Some(wan)) => {
-                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None));
-                chains.push_str(&chain(&format!("nat{i}"), a, Kind::Predict, Some(wan)));
+                chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None, siem));
+                chains.push_str(&chain(&format!("nat{i}"), a, Kind::Predict, Some(wan), siem));
                 // Vilka källor NAT:en översätter.
                 let _ = writeln!(chains, "  chain sel{i} {{");
                 match nat_list(n) {

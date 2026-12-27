@@ -11,6 +11,7 @@
 - **RPKI:** en RPKI-server i labbet talar om vilket AS som får annonsera vilket nät, och BGP-routrarna markerar, nekar eller prioriterar efter det. Ny mall: `rpki`.
 - **RA Guard och DHCPv6 Guard** på switchar: portar som inte är betrodda får inte skicka routerannonser eller DHCPv6-svar. Ny mall: `raguard`.
 - **Zero trust:** en åtkomstgateway släpper in användare till varje program efter certifikat och grupp, inte efter var i nätet de sitter. Certifikat går att dra in, och varje beslut loggas. `natlabb zerotrust` och mallen `zerotrust`.
+- **SIEM:** loggar från brandväggar, IDS, servrar och switchar samlas och tolkas till händelser i samma fönster, med regler som larmar och en utredning per larm. `natlabb siem` och en mall.
 
 ## 0.12.0
 

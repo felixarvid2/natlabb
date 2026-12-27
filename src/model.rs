@@ -142,6 +142,9 @@ pub struct Topology {
     /// SD-WAN-nätet, se `crate::sdwan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdwan: Option<Box<crate::sdwan::Sdwan>>,
+    /// Utredningen av SIEM:ets larm, se `crate::siem`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siem_cases: Vec<crate::siem::Case>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -164,6 +167,7 @@ impl Default for Topology {
             traffic: Default::default(),
             clusters: Vec::new(),
             sdwan: None,
+            siem_cases: Vec::new(),
             here: None,
         }
     }
@@ -599,10 +603,12 @@ pub enum ServiceKind {
     Rpki,
     /// En åtkomstgateway för zero trust (nginx, se `crate::zerotrust`).
     AccessGateway,
+    /// Samlad logganalys med regler och larm (se `crate::siem`).
+    Siem,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 19] = [
+    pub const ALL: [ServiceKind; 20] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -622,6 +628,7 @@ impl ServiceKind {
         ServiceKind::Pbx,
         ServiceKind::Rpki,
         ServiceKind::AccessGateway,
+        ServiceKind::Siem,
     ];
 
     pub fn label(self) -> &'static str {
@@ -645,6 +652,7 @@ impl ServiceKind {
             ServiceKind::Pbx => "telefonväxeln",
             ServiceKind::Rpki => "RPKI-servern",
             ServiceKind::AccessGateway => "åtkomstgatewayen",
+            ServiceKind::Siem => "SIEM",
         }
     }
 
@@ -672,6 +680,7 @@ impl ServiceKind {
             ServiceKind::Pbx => 5060,
             ServiceKind::Rpki => crate::rpki::DEFAULT_PORT,
             ServiceKind::AccessGateway => crate::zerotrust::PORT,
+            ServiceKind::Siem => crate::syslog::PORT,
         }
     }
 }
@@ -810,10 +819,12 @@ pub enum ServiceEngine {
     Asterisk,
     /// RPKI-servern StayRTR.
     Stayrtr,
+    /// Nätlabbs egen SIEM-insamlare.
+    Siem,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 25] = [
+    pub const ALL: [ServiceEngine; 26] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -839,6 +850,7 @@ impl ServiceEngine {
         ServiceEngine::Flowcollector,
         ServiceEngine::Asterisk,
         ServiceEngine::Stayrtr,
+        ServiceEngine::Siem,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -870,6 +882,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
             ServiceEngine::Stayrtr => "stayrtr",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
         }
     }
 
@@ -901,6 +914,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "asterisk",
             ServiceEngine::Stayrtr => "stayrtr",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
         }
     }
 
@@ -931,6 +945,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector => "natlabb",
             ServiceEngine::Asterisk => "Asterisk",
             ServiceEngine::Stayrtr => "StayRTR",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
         }
     }
 
@@ -967,6 +982,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector => ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => ServiceKind::Pbx,
             ServiceEngine::Stayrtr => ServiceKind::Rpki,
+            ServiceEngine::Siem => ServiceKind::Siem,
         }
     }
 
@@ -998,6 +1014,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector => kind == ServiceKind::FlowCollector,
             ServiceEngine::Asterisk => kind == ServiceKind::Pbx,
             ServiceEngine::Stayrtr => kind == ServiceKind::Rpki,
+            ServiceEngine::Siem => kind == ServiceKind::Siem,
         }
     }
 
@@ -1520,6 +1537,9 @@ pub struct Service {
     /// Åtkomstgatewayens användare och program, se `crate::zerotrust`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zt: Option<Box<crate::zerotrust::ZtConfig>>,
+    /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siem_rules: Vec<crate::siem::Rule>,
 }
 
 impl Default for Service {
@@ -1570,6 +1590,7 @@ impl Default for Service {
             dnssec_broken: false,
             dnssec_validate: false,
             zt: None,
+            siem_rules: Vec::new(),
         }
     }
 }

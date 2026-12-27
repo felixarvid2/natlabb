@@ -52,6 +52,8 @@ mod live_feat;
 mod mcast_win;
 #[path = "../sdwan_feat.rs"]
 mod sdwan_feat;
+#[path = "../siem_feat.rs"]
+mod siem_feat;
 #[path = "../speedtest_feat.rs"]
 mod speedtest_feat;
 #[path = "../trace_feat.rs"]
@@ -223,6 +225,7 @@ impl eframe::App for App {
                 let groups: &[crate::overview::Group] =
                     self.ov.groups.as_ref().map_or(&[], |(_, g)| g.as_slice());
                 let problems = self.problems_and_alarms();
+                let marked = self.siem.win.marked(&self.topo);
                 let live = LiveView {
                     applied: self.applied.is_some(),
                     status: &self.status,
@@ -235,6 +238,7 @@ impl eframe::App for App {
                     dhcp_servers: &dhcp_servers,
                     flow: self.pf.cursor.as_ref(),
                     groups,
+                    marked: &marked,
                 };
                 self.canvas.k8s_pods = self.k8s.pods(&self.topo);
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
@@ -276,6 +280,7 @@ impl eframe::App for App {
         self.flow_windows(&ctx);
         self.voip_windows(&ctx);
         self.zt_windows(&ctx);
+        self.siem_window(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

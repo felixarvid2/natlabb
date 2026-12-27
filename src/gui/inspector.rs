@@ -188,6 +188,8 @@ pub enum InspectorAction {
     OpenKubernetes,
     /// Öppnar fönstret SD-WAN.
     OpenSdwan,
+    /// Öppnar fönstret SIEM.
+    OpenSiem,
     OpenWireshark {
         link: LinkId,
         node: Option<NodeId>,
@@ -203,6 +205,8 @@ pub enum InspectorAction {
 mod k8s_section;
 #[path = "inspector_sdwan.rs"]
 mod sdwan_section;
+#[path = "inspector_siem.rs"]
+mod siem_section;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -899,6 +903,7 @@ fn node_view(
     k8s_section::section(ui, topo, id, info, actions);
     flode_ui::section(ui, topo, id, info, actions);
     sdwan_section::section(ui, topo, id, actions);
+    siem_section::section(ui, topo, id, actions);
     if let Some(n) = topo.node_mut(id) {
         if kind == NodeKind::Container && n.container.k8s.is_none() {
             live::container_section(ui, n, id, info, actions);

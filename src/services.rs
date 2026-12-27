@@ -387,6 +387,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::server_config(n);
     }
+    if crate::siem::is_siem(s) {
+        return crate::siem::config_text(s);
+    }
     // Insamlaren har ingen konfigurationsfil.
     if crate::flode::is_collector(s) {
         return String::new();
@@ -485,8 +488,8 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::setup_argv(n, index);
     }
-    // Insamlaren skapar själv sin katalog.
-    if crate::flode::is_collector(s) {
+    // Insamlarna skapar själva sina kataloger.
+    if crate::flode::is_collector(s) || crate::siem::is_siem(s) {
         return Vec::new();
     }
     // Gatewayen behöver ritningen; planen anropar `crate::zerotrust`.
@@ -553,7 +556,7 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::fileserver::installed(e)
     } else if e == ServiceEngine::Freeradius {
         crate::radius::installed()
-    } else if e == ServiceEngine::Flowcollector {
+    } else if matches!(e, ServiceEngine::Flowcollector | ServiceEngine::Siem) {
         true
     } else if e == ServiceEngine::Asterisk {
         crate::voip::pbx::installed()
@@ -589,6 +592,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::zerotrust::is_gateway(s) {
         return crate::zerotrust::start_argv(n, index);
+    }
+    if crate::siem::is_siem(s) {
+        return crate::siem::start_argv(n, index);
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::start_argv(n, index);
@@ -769,6 +775,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             ("error.log", p.error),
         ];
     }
+    if crate::siem::is_siem(s) {
+        return vec![("error.log", p.error)];
+    }
     // Den samlade loggen visas i egen ruta med filter på nod.
     if crate::syslog::is_syslog(s) {
         return vec![("error.log", p.error)];
@@ -910,6 +919,13 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // SIEM:ets insamlare skriver pid-filen i katalogen.
+    if let [_, c, dir, _] = argv
+        && *c == crate::siem::COLLECTOR_COMMAND
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Loggserverns och loggsändarens startskript skriver pid-filen i katalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::syslog::start_script()
@@ -977,6 +993,8 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         return match a.get(5).copied() {
             Some(crate::flode::COLLECTOR_COMMAND) => Some(format!("startar flödesinsamlaren på {ns}")),
             Some(crate::flode::EXPORT_COMMAND) => Some(format!("startar flödesexporten på {ns}")),
+            Some(crate::siem::COLLECTOR_COMMAND) => Some(format!("startar SIEM:et på {ns}")),
+            Some(crate::siem::SOURCE_COMMAND) => Some(format!("startar loggkällan till SIEM på {ns}")),
             _ => None,
         };
     }

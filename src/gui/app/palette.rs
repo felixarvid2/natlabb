@@ -129,6 +129,7 @@ impl App {
             Cmd::Floden => self.flows.win.open = true,
             Cmd::Telefoni => self.voip_open(None),
             Cmd::ZeroTrust => self.zt.win.open = true,
+            Cmd::Siem => self.siem.win.open = true,
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,

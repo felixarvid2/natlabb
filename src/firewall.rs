@@ -163,7 +163,11 @@ pub fn parse_log(text: &str) -> Vec<LogEntry> {
 
 /// Skriptet som `plan` kör med `nft` i nodens namnrymd. Tomt = inget att göra.
 pub fn script(n: &Node) -> String {
-    let t = table(n);
+    script_with(n, false)
+}
+
+pub fn script_with(n: &Node, siem: bool) -> String {
+    let t = table_of(n, false, siem);
     if t.is_empty() {
         return String::new();
     }
@@ -176,7 +180,11 @@ pub fn script(n: &Node) -> String {
 /// den skulle IPv6 gå förbi reglerna. Grannupptäckten (ND) går inte genom
 /// `forward` och påverkas därför inte.
 pub fn script6(n: &Node) -> String {
-    let t = table_of(n, true);
+    script6_with(n, false)
+}
+
+pub fn script6_with(n: &Node, siem: bool) -> String {
+    let t = table_of(n, true, siem);
     if t.is_empty() {
         return String::new();
     }
@@ -185,10 +193,11 @@ pub fn script6(n: &Node) -> String {
 
 /// Tabellen med brandväggens regler. Tom = noden har varken zoner eller regler.
 pub fn table(n: &Node) -> String {
-    table_of(n, false)
+    table_of(n, false, false)
 }
 
-fn table_of(n: &Node, v6: bool) -> String {
+/// `siem`: nekade och loggade paket går också till nflog (se `crate::siem`).
+fn table_of(n: &Node, v6: bool, siem: bool) -> String {
     let family = if v6 { "ip6" } else { "ip" };
     if n.ns.firewall_zones.is_empty() && n.ns.firewall_rules.is_empty() {
         return String::new();
@@ -200,7 +209,7 @@ fn table_of(n: &Node, v6: bool) -> String {
     // Svaren på trafik som har börjat inifrån (eller på en tillåten regel).
     s.push_str("    ct state established,related accept\n");
     for (i, r) in n.ns.firewall_rules.iter().enumerate() {
-        if let Some(line) = rule_line(r, i + 1, &n.ns.firewall_zones, v6) {
+        if let Some(line) = rule_line(r, i + 1, &n.ns.firewall_zones, v6, siem) {
             s.push_str("    ");
             s.push_str(&line);
             s.push('\n');
@@ -212,12 +221,29 @@ fn table_of(n: &Node, v6: bool) -> String {
             continue;
         }
         if let Some(set) = iface_set(&z.ifaces) {
-            s.push_str(&format!("    iifname {set} {}\n", z.policy.program()));
+            let log = if siem && z.policy != FirewallAction::Allow {
+                format!("{} ", nflog_statement("neka", "fw"))
+            } else {
+                String::new()
+            };
+            s.push_str(&format!("    iifname {set} {log}{}\n", z.policy.program()));
         }
+    }
+    // Det som når slutet nekas av tabellens policy.
+    if siem {
+        s.push_str(&format!("    {}\n", nflog_statement("neka", "fw")));
     }
     s.push_str("  }\n");
     s.push_str("}\n");
     s
+}
+
+/// Loggningen till SIEM:et. Prefixet tolkas av `crate::siem::source`.
+pub(crate) fn nflog_statement(verdict: &str, rule: &str) -> String {
+    format!(
+        "log group {} snaplen 128 prefix \"siem {verdict} {rule} \"",
+        crate::siem::NFLOG_GROUP
+    )
 }
 
 /// Zonen eller gränssnittet en regel anger.
@@ -253,7 +279,7 @@ fn target<'a>(zones: &'a [FirewallZone], s: &'a str) -> Target<'a> {
 
 /// En rad för en regel, eller `None` när regeln inte kan matcha (okänd zon
 /// eller ett gränssnitt utan giltiga gränssnitt).
-fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone], v6: bool) -> Option<String> {
+fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone], v6: bool, siem: bool) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(m) = target_match("iifname", &target(zones, &r.in_zone))? {
         parts.push(m);
@@ -284,6 +310,15 @@ fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone], v6: bool) -> O
     }
     if r.log {
         parts.push(format!("log prefix \"natlabb regel {nr} \""));
+    }
+    // Till SIEM:et: allt som nekas, och det tillåtna som loggas.
+    if siem && (r.log || r.action != FirewallAction::Allow) {
+        let verdict = if r.action == FirewallAction::Allow {
+            "tillat"
+        } else {
+            "neka"
+        };
+        parts.push(nflog_statement(verdict, "fw"));
     }
     // Räknaren låter liveinfon visa hur många paket regeln har matchat.
     parts.push("counter".into());

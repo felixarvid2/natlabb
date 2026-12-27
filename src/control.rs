@@ -671,6 +671,9 @@ pub enum Edit {
         /// Ersätter listan. Gör nodens första tjänst till en övervakare om
         /// ingen motor angavs.
         service_targets: Option<Vec<String>>,
+        /// SIEM:ets regler (ersätter listan, tom = de förvalda).
+        #[serde(default)]
+        service_siem_rules: Option<Vec<crate::siem::Rule>>,
     },
     /// Statiska rutter i den vanliga tabellen i en nod med egen namnrymd.
     /// Ersätter dem; rutterna i VRF:er lämnas.
@@ -904,6 +907,15 @@ pub enum Request {
     TrafficStop,
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
+    /// Händelser och larm ur SIEM:et i det byggda nätet (`data` = `siem::view::Report`).
+    Siem {
+        #[serde(default)]
+        search: Option<String>,
+        #[serde(default)]
+        minutes: Option<u32>,
+        #[serde(default)]
+        device: Option<String>,
+    },
     /// Flöden ur insamlaren i det byggda nätet (`data` = `flode::view::Summary`).
     Flows {
         #[serde(default)]
@@ -2265,6 +2277,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_zero_trust,
             service_community,
             service_targets,
+            service_siem_rules,
         } => {
             let id = find_node(t, name)?;
             let zero_trust = service_zero_trust
@@ -3113,6 +3126,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     bail!(
                         "Communitysträngen får bara ha 1-32 bokstäver, siffror, punkt, understreck och bindestreck."
                     );
+                }
+            }
+            if let Some(list) = &service_siem_rules {
+                let kind = service_engine.map(|e| e.kind()).or(existing_kind);
+                if kind != Some(ServiceKind::Siem) {
+                    bail!("service_siem_rules gäller ett SIEM (service_engine siem).");
+                }
+                if list.len() > crate::siem::rules::RULES_MAX {
+                    bail!("Ett SIEM har högst {} regler.", crate::siem::rules::RULES_MAX);
+                }
+                for r in list {
+                    if let Some(why) = crate::siem::rules::problem(r) {
+                        bail!("Regeln \"{}\": {why}.", r.name);
+                    }
                 }
             }
             if let Some(list) = &service_targets {
@@ -4123,6 +4150,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if ntp_nets
                 || service_community.is_some()
                 || service_targets.is_some()
+                || service_siem_rules.is_some()
                 || service_engine.is_some()
                 || zero_trust.is_some()
                 || service_port.is_some()
@@ -4272,6 +4300,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         .filter(|a| !a.is_empty())
                         .collect();
                     parts.push("övervakningens mål".into());
+                }
+                if let Some(r) = service_siem_rules {
+                    s.siem_rules = r.clone();
+                    parts.push("SIEM-reglerna".into());
                 }
                 if let Some(c) = service_community {
                     s.community = c.trim().to_string();

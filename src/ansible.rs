@@ -817,6 +817,10 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if n.ns.services.iter().any(crate::siem::is_siem) {
+            n.ns.services.retain(|s| !crate::siem::is_siem(s));
+            skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));
+        }
         if n.flow_export.take().is_some() {
             skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
         }

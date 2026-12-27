@@ -99,6 +99,8 @@ pub struct LiveView<'a> {
     pub flow: Option<&'a crate::gui::packetflow_win::FlowCursor>,
     /// Nät och VLAN att rita som hullar (när `CanvasState::show_groups` är på).
     pub groups: &'a [Group],
+    /// Enheterna i det valda SIEM-larmet.
+    pub marked: &'a [NodeId],
 }
 
 /// Saker ritytan ber appen göra.
@@ -1217,6 +1219,14 @@ pub fn show(
                     Color32::BLACK,
                 );
             }
+        }
+        if live.marked.contains(&n.id) {
+            painter.rect_stroke(
+                r.expand(7.0 * z),
+                CornerRadius::same(10),
+                Stroke::new(3.0, Color32::from_rgb(190, 80, 210)),
+                StrokeKind::Middle,
+            );
         }
         if live.running_vms.contains(&n.id) {
             let c = pos2(r.min.x + 12.0 * z, r.min.y + 2.0 * z);

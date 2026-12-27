@@ -1422,8 +1422,12 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [x] Zero trust.
   En åtkomstgateway som släpper in användare efter certifikat och grupp per tjänst, i stället för efter plats i nätet.
   Klart: tjänsten Åtkomstgateway (nginx med mTLS mot labbets CA), program och användare med grupper och villkor, spärrning utan ombyggnad, skydd av backenden (nftables), beslutslogg (även till loggservern), fönstret Zero trust, `natlabb zerotrust`, MCP, spårning, mallen `zerotrust` och `tests/real_zerotrust.rs` (körd på 6.8 och 7.0). Begränsningar: bara HTTP/HTTPS, inget andra inloggningssteg mot LDAP, inte i delade labb, ny användare eller nytt DNS-namn utfärdar om certifikaten, ingen Ansible/containerlab-export av gatewayen.
-- [ ] (claimed: claude) SIEM: samlad logganalys.
+- [x] SIEM: samlad logganalys.
   Loggar från brandväggar, IDS, servrar och switchar tolkas till händelser i samma vy, med regler och larm.
+  Klart: tjänsten SIEM (egen insamlare, syslog UDP/TCP 514), nflog för brandvägg och access-listor, portskydd på
+  Linuxbrygga, regler med larm och utredning, fönster, `natlabb siem`, `natlabb_siem` och mallen `siem`.
+  `tests/real_siem.rs` körd på kärna 6.8 och 7.0. Gränser: portskydd och DHCP-loggkällan inte riktigt provade,
+  ingen OVS-portsäkerhet, inga SSH-inloggningar, syslog utan skydd, fönstret inte provat på skärm.
 - [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
 - [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
 - [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.

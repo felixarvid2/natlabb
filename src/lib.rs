@@ -98,6 +98,7 @@ pub mod rstpd;
 pub mod scenario;
 pub mod sdwan;
 pub mod services;
+pub mod siem;
 pub mod slump;
 pub mod snapshot;
 pub mod snoop;

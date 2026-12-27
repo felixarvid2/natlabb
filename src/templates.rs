@@ -295,6 +295,12 @@ pub fn all() -> Vec<Template> {
             build: flode,
         },
         Template {
+            id: "siem",
+            title: "SIEM: upptäck och utred",
+            description: "Ett litet företag med brandvägg, IDS, webbserver, RADIUS och ett SIEM som samlar loggarna. Uppgiften är att utlösa två larm och utreda dem.",
+            build: siem,
+        },
+        Template {
             id: "tradlost",
             title: "Trådlöst nät",
             description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
@@ -663,6 +669,113 @@ fn qos_telefoni() -> Topology {
             },
         ],
     });
+    t
+}
+
+/// Ett litet företag: kontorsnät och servernät bakom en brandvägg med IDS, och
+/// ett SIEM som samlar loggarna.
+fn siem() -> Topology {
+    let mut t = Topology::default();
+    let fw = t.add_appliance(Appliance::Brandvagg, [400.0, 220.0]);
+    t.node_mut(fw).unwrap().name = "brandvagg".into();
+    let office = node(&mut t, NodeKind::Switch, "sw-kontor", [200.0, 220.0]);
+    let servers = node(&mut t, NodeKind::Switch, "sw-server", [600.0, 220.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [200.0, 60.0]);
+    t.node_mut(radius).unwrap().name = "radius".into();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [60.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [240.0, 380.0]);
+    let web = node(&mut t, NodeKind::Pc, "webb", [620.0, 380.0]);
+    let siem = node(&mut t, NodeKind::Pc, "siem", [760.0, 300.0]);
+    for (a, sw, addr) in [(fw, office, "10.10.1.1/24"), (fw, servers, "10.10.2.1/24")] {
+        let l = t.add_link(a, sw);
+        let (mine, peer) = if sw == office {
+            ("eth0", "v-bv-in")
+        } else {
+            ("eth1", "v-bv-srv")
+        };
+        set(&mut t, l, a, mine, Some(addr));
+        set(&mut t, l, sw, peer, None);
+    }
+    for (n, sw, port, addr, gateway) in [
+        (radius, office, "v-radius", "10.10.1.10/24", "10.10.1.1"),
+        (pc1, office, "v-pc1", "10.10.1.21/24", "10.10.1.1"),
+        (pc2, office, "v-pc2", "10.10.1.22/24", "10.10.1.1"),
+        (web, servers, "v-webb", "10.10.2.10/24", "10.10.2.1"),
+        (siem, servers, "v-siem", "10.10.2.20/24", "10.10.2.1"),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        t.node_mut(n).unwrap().ns.gateway = gateway.into();
+        if n == pc2 {
+            end(&mut t, l, sw).dot1x = true;
+            end(&mut t, l, n).eap = Some(EapLogin {
+                identity: "anna".into(),
+                password: "fel".into(),
+            });
+        }
+    }
+    t.node_mut(office).unwrap().switch.dot1x = Some(Dot1x {
+        address: "10.10.1.250/24".into(),
+        server: "10.10.1.10".into(),
+        secret: String::new(),
+        vlan: None,
+    });
+    if let Some(n) = t.node_mut(web) {
+        n.ns.services = vec![Service::default()];
+    }
+    if let Some(n) = t.node_mut(siem) {
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Siem,
+            engine: ServiceEngine::Siem,
+            ..Service::default()
+        }];
+    }
+    {
+        let rule = |out: &str, proto, port, destination: &str, log| FirewallRule {
+            in_zone: "kontor".into(),
+            out_zone: out.into(),
+            destination: destination.into(),
+            proto,
+            port,
+            action: FirewallAction::Allow,
+            log,
+            ..FirewallRule::default()
+        };
+        let zone = |name: &str, iface: &str| FirewallZone {
+            name: name.into(),
+            ifaces: vec![iface.into()],
+            policy: FirewallAction::Deny,
+        };
+        let n = t.node_mut(fw).unwrap();
+        n.ns.firewall_zones = vec![zone("kontor", "eth0"), zone("server", "eth1")];
+        n.ns.firewall_rules = vec![
+            rule("server", FirewallProto::Tcp, 80, "10.10.2.10", true),
+            rule("server", FirewallProto::Udp, 514, "10.10.2.20", false),
+            rule("server", FirewallProto::Icmp, 0, "10.10.2.10", true),
+        ];
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Ids,
+            engine: ServiceEngine::Suricata,
+            ids_iface: "eth0".into(),
+            ids_rules: crate::ids::default_rules(),
+            ..Service::default()
+        }];
+    }
+    let changes = crate::siem::collect_all(&t, siem);
+    crate::siem::apply(&mut t, &changes);
+    t.name = "SIEM: upptäck och utred".into();
+    t.notes = "Brandväggen, IDS:en på den, RADIUS-servern, webbservern och datorerna skickar sina loggar till \
+               SIEM:et på siem (10.10.2.20). Bygg nätet och öppna SIEM.\n\n\
+               Uppgift för läraren att ge eleven (bara vanliga anslutningsprov i det egna labbet):\n\
+               1. Öppna en terminal på pc1 och prova några portar på webbservern, till exempel med \
+               for p in 21 22 23 25 110 143 443 3306 3389 8080; do curl -m 1 telnet://10.10.2.10:$p; done\n\
+               2. Hämta sedan sidan som IDS:en bevakar: curl http://10.10.2.10/admin\n\
+               Två larm ska komma: Portskanning och IDS-larm och tillåten anslutning. Öppna dem, se \
+               händelserna, svara på vem, vad och när, sätt läget och skriv en anteckning.\n\n\
+               Extra: pc2 loggar in med 802.1X och fel lösenord. Se efter misslyckade inloggningar i SIEM, rätta \
+               lösenordet i inspektorn (välj kabeln till pc2, lösenordet är natlabb) och följ vad som händer."
+        .into();
     t
 }
 
