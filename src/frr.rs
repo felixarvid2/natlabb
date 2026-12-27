@@ -999,6 +999,16 @@ srwatch() {
     ticks=0
     while sleep 2; do
         pkill -0 -F "$d/pathd.pid" pathd 2>/dev/null || exit 0
+        # zebra kan krascha när en policys första etikett försvinner medan en
+        # färgad rutt räknas om. Då startas allt om, som FRR:s watchfrr gör.
+        if ! pkill -0 -F "$d/zebra.pid" zebra 2>/dev/null; then
+            echo "Nätlabb: zebra avslutades oväntat, FRR startas om i enheten" >>"$d/error.log"
+            revive
+            applied=
+            prev=
+            ticks=0
+            continue
+        fi
         now=$(ip -f mpls route show proto ospf; ip -f mpls route show proto isis)
         # Även ett avbrott som slutar med samma etiketter räknas.
         if [ "$now" != "$prev" ]; then applied=; fi
@@ -1064,10 +1074,12 @@ rpkiwatch() {
         fi
     done
 }
-# En gammal pid-fil får inte lura vakten.
-rm -f "$d/nhrpd.pid"
-for x in "$@"; do
+# Startar en demon med dess konfiguration.
+launch() {
+    x="$1"
     conf="-f $d/$x.conf"
+    # En gammal pid-fil får inte lura vakten.
+    if [ "$x" = nhrpd ]; then rm -f "$d/nhrpd.pid"; fi
     if ! "$bin/$x" --help 2>&1 | grep -q -e --config_file; then
         # ripd och ripngd tar ingen egen fil längre.
         conf=
@@ -1086,6 +1098,23 @@ for x in "$@"; do
         (exec </dev/null >/dev/null 2>&1; rpkiwatch) &
         echo $! > "$d/rpkiwatch.pid"
     fi
+}
+# Stoppar det som är kvar när zebra har dött och startar alla demoner igen.
+revive() {
+    for y in $daemons; do
+        i=0
+        while [ "$y" != zebra ] && [ "$i" -lt 50 ] && pkill -0 -F "$d/$y.pid" "$y" 2>/dev/null; do
+            if [ "$i" = 0 ]; then pkill -F "$d/$y.pid" "$y" || true; fi
+            if [ "$i" = 49 ]; then pkill -9 -F "$d/$y.pid" "$y" || true; fi
+            i=$((i + 1))
+            sleep 0.1
+        done
+    done
+    for y in $daemons; do launch "$y" || true; done
+}
+daemons="$*"
+for x in "$@"; do
+    launch "$x"
     if [ "$x" = pathd ]; then
         [ -f "$d/srwatch.pid" ] && pkill -F "$d/srwatch.pid" sh 2>/dev/null
         # exec, så att inget skalet sparar håller anroparens rör öppna.
