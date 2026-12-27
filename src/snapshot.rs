@@ -88,6 +88,9 @@ pub struct NodeState {
     /// SD-WAN: `"klass mot motpart: underlag"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sdwan: BTreeSet<String>,
+    /// SIEM: larmen som `"regel: källa"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub siem: BTreeSet<String>,
     /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -456,6 +459,15 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             for p in &live.state.paths {
                 s.sdwan
                     .insert(format!("{} mot {}: {}", p.class, p.peer, p.colours.join(" + ")));
+            }
+        }
+        if !s.missing
+            && let Some(index) = n.ns.services.iter().position(crate::siem::is_siem)
+            && let Ok(out) = run(&["cat".to_string(), crate::siem::data_file(&n.name, index)])
+            && let Ok(state) = serde_json::from_str::<crate::siem::State>(&out)
+        {
+            for a in &state.alarms {
+                s.siem.insert(format!("{}: {}", a.rule, a.who));
             }
         }
         if !s.missing
@@ -1257,6 +1269,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.evpn.difference(&x.evpn) {
             d.add(name, format!("EVPN ny: {new}"));
+        }
+        for gone in x.siem.difference(&y.siem) {
+            d.add(name, format!("SIEM-larm borta: {gone}"));
+        }
+        for new in y.siem.difference(&x.siem) {
+            d.add(name, format!("SIEM-larm nytt: {new}"));
         }
         for gone in x.multicast.difference(&y.multicast) {
             d.add(name, format!("Multicast borta: {gone}"));

@@ -927,6 +927,29 @@ raderna med filter på nod; texten rensas från styrtecken eftersom den kommer f
 Serverloggen ligger i `/run/natlabb/svc/<nod>/s<nummer>/log/natlabb.log` och kortas vid 1 MB. Loggar
 från Bind9 (som skriver under `/var/cache/bind`) och DHCP skickas inte. Paketet heter `rsyslog`.
 
+## SIEM: upptäck och utred
+
+**+ Lägg till tjänst → SIEM** på en dator startar en liten insamlare (ett eget program i `natlabb`, som körs som nobody; inga extra paket) som tar emot syslog på UDP och TCP 514, i formaten RFC 3164 och 5424. **Samla från alla** ställer in loggservern på alla enheter som kan logga och visar först vilka inställningar som ändras. Mallen **SIEM: upptäck och utred** (`natlabb template siem`) är ett litet företag med en uppgift för eleven.
+
+Det här når SIEM:et:
+
+- Brandväggen: nekad trafik, och tillåten trafik för regler med loggning.
+- Access-listor: nekad trafik och rader med `log`.
+- IDS-larm (Suricata och Snort), inloggningar på RADIUS (802.1X), webbserverns åtkomstlogg (401 räknas som misslyckad inloggning), utdelade DHCP-adresser, rader med `Failed password` eller `Accepted password` och rader som skickas från en terminal i en nod med `logger -n <SIEM:ets adress> -d "text"` (utan `-n` går `logger` till datorns egen logg, inte till labbet).
+- Säkerhetsbrott på port på en Linuxbrygga med port security.
+
+Brandvägg och access-lista loggar med nflog (grupp 71) bara när noden skickar till ett SIEM, så andra labb byggs som förut.
+
+Fönstret **SIEM** visar ett tidsdiagram per källa, filter (tid, enhet, källa, allvar, adress, text), larmen med läge (ny, under utredning, stängd) och anteckning, och händelserna bakom det valda larmet. Enheterna i larmet markeras på ritytan, och öppna larm syns som varningar på dem. Reglerna ändras under tjänsten: tröskel, följd, ny i nätet och stort utflöde. Förvalda regler: Portskanning, Gissade lösenord, IDS-larm och tillåten anslutning, Säkerhetsbrott på port, Stort utflöde till ny mottagare och Ny enhet i nätet (avstängd). `natlabb siem labb.json [--larm] [--sok TEXT] [--minuter N] [--json]` skriver ut detsamma, och MCP-verktyget `natlabb_siem` läser det.
+
+Begränsningar:
+
+- Syslog är oskyddat: vem som helst i labbnätet kan skicka en rad i en annan enhets namn. Texterna rensas från styrtecken och kortas, och de är data att utreda.
+- Port security samlas inte från Open vSwitch eller i läget som bara släpper paketen, eftersom inget skrivs då. Inloggningar över SSH samlas inte (labbet har ingen loggning för det), och Bind9:s egna filer skickas inte.
+- Regeln Stort utflöde kräver en flödesinsamlare och har inget att jämföra med förrän den samlat längre än regelns tid.
+- Lagret rymmer 2000 händelser och 512 KiB; de äldsta kastas. Händelser och larm försvinner när nätet rivs eller reglerna ändras (SIEM:et startas om). Anteckningar och lägen sparas i ritningen.
+- SIEM:et måste ligga på den här datorn i ett labb delat över flera datorer, och det följer inte med till Ansible eller containerlab.
+
 ## Övervakning med SNMP och larm
 
 **SNMP-agent** (`+ Lägg till tjänst`) startar `snmpd` på en enhet, bara läsning med SNMP v2c.

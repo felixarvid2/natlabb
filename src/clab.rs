@@ -265,6 +265,13 @@ pub fn export(t: &Topology) -> Export {
     for n in t.nodes.iter().filter(|n| n.flow_export.is_some()) {
         skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
     }
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.ns.services.iter().any(crate::siem::is_siem))
+    {
+        skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));
+    }
     if t.sdwan.is_some() {
         skipped.push("SD-WAN (tunnlarna och agenten körs bara i Nätlabb)".into());
     }

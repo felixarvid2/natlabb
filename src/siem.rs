@@ -527,6 +527,16 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
                 }
             }
         }
+        if siems > 0 && n.machine.is_some() {
+            out.push((
+                n.id,
+                Severity::Error,
+                format!(
+                    "SIEM:et på {} måste ligga på den här datorn: det läses inte från en annan.",
+                    n.name
+                ),
+            ));
+        }
         let Some(id) = sends(t, n) else { continue };
         let Some(siem) = t.node(id) else { continue };
         let address = n.ns.syslog_server.trim();

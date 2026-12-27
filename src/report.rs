@@ -1254,6 +1254,25 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Loggserver"), tr("Protokoll")], &logs);
+    let rules: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.ns.services
+                .iter()
+                .filter(|s| crate::siem::is_siem(s))
+                .flat_map(|s| {
+                    crate::siem::rules_of(s).into_iter().filter(|r| !r.off).map(|r| {
+                        vec![
+                            n.name.clone(),
+                            crate::i18n::trl(&r.name).to_string(),
+                            tr(r.rule.label()).to_string(),
+                        ]
+                    })
+                })
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("SIEM-regel"), tr("Sort")], &rules);
     let flows: Vec<Vec<String>> = t
         .nodes
         .iter()
