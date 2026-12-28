@@ -948,10 +948,12 @@ fn node_view(
             iot_section::device_section(ui, n, id, &brokers, actions);
         }
         if !n.ns.services.is_empty()
-            || !matches!(
-                n.appliance,
-                Appliance::None | Appliance::Iptelefon | Appliance::Sensor | Appliance::Styrdon
-            )
+            // En VM med ett nätverkssystem har ingen namnrymd att köra tjänster i.
+            || n.system().is_none()
+                && !matches!(
+                    n.appliance,
+                    Appliance::None | Appliance::Iptelefon | Appliance::Sensor | Appliance::Styrdon
+                )
         {
             live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
         }
