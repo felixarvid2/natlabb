@@ -5,6 +5,7 @@
 use eframe::egui::{self, Color32, RichText};
 
 use crate::i18n::{tr, trl};
+use crate::iot::IotKind;
 use crate::iot::state::{Report, status_word};
 use crate::model::Topology;
 
@@ -99,12 +100,20 @@ impl IotWindow {
                     ui.label(&d.name);
                     ui.label(tr(d.kind.label()));
                     ui.colored_label(status_color(ui, d.online), tr(status_word(d.online)));
-                    ui.label(&d.value);
+                    ui.label(
+                        d.kind
+                            .value_label(&d.value)
+                            .map_or(d.value.clone(), |w| tr(w).to_string()),
+                    );
                     graph(ui, &d.history);
                     ui.horizontal(|ui| {
                         if !d.kind.is_sensor() {
                             for command in d.kind.commands() {
-                                if ui.button(command).clicked() {
+                                if ui
+                                    .button(tr(IotKind::command_label(command)))
+                                    .on_hover_text(command)
+                                    .clicked()
+                                {
                                     actions.push(IotAction::Send {
                                         device: d.name.clone(),
                                         command: command.into(),

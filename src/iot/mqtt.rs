@@ -215,6 +215,7 @@ pub struct Client {
     keepalive: Duration,
     sent: Instant,
     heard: Instant,
+    pinged: Instant,
 }
 
 fn tls(o: &Options, ca: &Path, tcp: TcpStream) -> anyhow::Result<Box<dyn Stream>> {
@@ -260,6 +261,7 @@ impl Client {
             keepalive: Duration::from_secs(u64::from(o.keepalive.max(1))),
             sent: Instant::now(),
             heard: Instant::now(),
+            pinged: Instant::now(),
         };
         c.send(&connect_packet(o))?;
         let end = Instant::now() + TIMEOUT;
@@ -356,8 +358,12 @@ impl Client {
         if let Some(m) = self.queue.pop_front() {
             return Ok(Some(m));
         }
-        if self.sent.elapsed() >= self.keepalive / 2 {
+        // Den som ofta skickar med QoS 0 får inga svar. Då behövs PING för att
+        // höra om mäklaren lever, inte bara för att mäklaren ska höra oss.
+        let half = self.keepalive / 2;
+        if self.pinged.elapsed() >= half && (self.sent.elapsed() >= half || self.heard.elapsed() >= half) {
             self.send(&frame(0xC0, &[]))?;
+            self.pinged = Instant::now();
         }
         ensure!(
             self.heard.elapsed() < self.keepalive * 3 / 2,

@@ -102,6 +102,34 @@ impl IotKind {
         }
     }
 
+    /// Kommandots text på knappen.
+    pub fn command_label(command: &str) -> &'static str {
+        match command {
+            "on" => "På",
+            "off" => "Av",
+            "lock" => "Lås",
+            "unlock" => "Lås upp",
+            "open" => "Öppna",
+            "close" => "Stäng",
+            _ => "Okänt",
+        }
+    }
+
+    /// Värdet som det visas i fönstret. `None`: som det är, till exempel ett mätvärde.
+    pub fn value_label(self, value: &str) -> Option<&'static str> {
+        Some(match (self, value) {
+            (IotKind::Rorelse, "0" | "0.0") => "Ingen rörelse",
+            (IotKind::Rorelse, "1" | "1.0") => "Rörelse",
+            (_, "on") => "På",
+            (_, "off") => "Av",
+            (_, "locked") => "Låst",
+            (_, "unlocked") => "Olåst",
+            (_, "open") => "Öppen",
+            (_, "closed") => "Stängd",
+            _ => return None,
+        })
+    }
+
     /// Läget efter kommandot, `None` om styrdonet inte förstår det.
     pub fn state_after(self, command: &str) -> Option<&'static str> {
         Some(match (self, command) {

@@ -220,6 +220,68 @@ fn paketen_kodas_och_avkodas() {
 }
 
 #[test]
+fn varje_kommando_och_lage_har_ett_ord() {
+    for k in IotKind::ACTUATORS {
+        for c in k.commands() {
+            assert_ne!(IotKind::command_label(c), "Okänt", "{c}");
+            assert!(k.value_label(k.state_after(c).unwrap()).is_some(), "{c}");
+        }
+    }
+    assert_eq!(IotKind::Temperatur.value_label("21.5 °C"), None);
+}
+
+/// En sensor som skickar oftare än den annars skulle ha pingat ska inte tro
+/// att mäklaren är borta: QoS 0 ger inga svar, så den måste pinga ändå.
+#[test]
+fn en_flitig_sensor_haller_anslutningen() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let broker = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let (mut buf, mut chunk, mut pings) = (Vec::new(), [0u8; 512], 0);
+        while let Ok(n @ 1..) = s.read(&mut chunk) {
+            buf.extend_from_slice(&chunk[..n]);
+            while buf.len() >= 2 && buf.len() >= 2 + buf[1] as usize {
+                let packet: Vec<u8> = buf.drain(..2 + buf[1] as usize).collect();
+                match packet[0] >> 4 {
+                    1 => s.write_all(&[0x20, 2, 0, 0]).unwrap(),
+                    12 => {
+                        pings += 1;
+                        s.write_all(&[0xD0, 0]).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        pings
+    });
+    let mut c = mqtt::Client::connect(&mqtt::Options {
+        addr: "127.0.0.1".parse().unwrap(),
+        tls_name: "127.0.0.1".parse().unwrap(),
+        port,
+        ca: None,
+        client_id: "x",
+        user: "",
+        password: "",
+        keepalive: 1,
+        will: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    let mut last = start;
+    while start.elapsed().as_millis() < 3500 {
+        if last.elapsed().as_millis() >= 200 {
+            c.publish("iot/temp/data", b"1", 0, false).unwrap();
+            last = std::time::Instant::now();
+        }
+        c.poll().unwrap();
+    }
+    c.disconnect();
+    assert!(broker.join().unwrap() >= 3);
+}
+
+#[test]
 fn losenord_hashas_som_mosquitto() {
     // PBKDF2 med SHA-512, 101 varv: samma indata ger samma rad.
     let a = broker::password_hash("mqtt", "u1", "hemligt");

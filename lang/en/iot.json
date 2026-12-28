@@ -163,5 +163,12 @@
  "skriva": "write",
  "IoT-enheter": "IoT devices",
  "IoT-enheter (MQTT)": "IoT devices (MQTT)",
- "MQTT-mäklaren ({}) i {}": "the MQTT broker ({}) in {}"
+ "MQTT-mäklaren ({}) i {}": "the MQTT broker ({}) in {}",
+ "Lås upp": "Unlock",
+ "Okänt": "Unknown",
+ "Ingen rörelse": "No motion",
+ "Låst": "Locked",
+ "Olåst": "Unlocked",
+ "Öppen": "Open",
+ "Stängd": "Closed"
 }

@@ -249,6 +249,24 @@ fn check_commands(t: &Topology) {
     let _ = std::fs::remove_file(&file);
 }
 
+/// Hur många gånger varje enhet har anslutit till mäklaren.
+fn connections() -> Vec<(&'static str, usize)> {
+    ["temp", "rorelse", "lampa", "las"]
+        .map(|n| {
+            let log = std::fs::read_to_string(format!("/run/natlabb/svc/{n}/iot/device.log")).unwrap();
+            (n, log.lines().filter(|l| l.ends_with("ansluten")).count())
+        })
+        .to_vec()
+}
+
+/// Enheterna håller sin anslutning. En klient som inte pingar mäklaren tror
+/// efter 15 sekunder att den är borta, så det räcker inte att de kom upp.
+fn check_steady(before: &[(&'static str, usize)], since: Instant) {
+    step("anslutningarna håller");
+    std::thread::sleep(Duration::from_secs(40).saturating_sub(since.elapsed()));
+    assert_eq!(connections(), before, "en enhet anslöt på nytt\n{}", logs());
+}
+
 fn check_last_will(t: &Topology) {
     step("sista viljan");
     let pids: Vec<i32> = common::run(&["ip", "netns", "pids", "temp"])
@@ -296,6 +314,7 @@ fn iot_maklare_sensorer_regler_och_isolering() {
                 .all(|d| d.online == Some(true) && !d.value.is_empty())
     });
     assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let (steady, since) = (connections(), Instant::now());
     // Värdet visas med enheten efter.
     let shown = value(&r, "temp");
     let temp: f64 = shown.split_whitespace().next().unwrap().parse().unwrap();
@@ -307,6 +326,7 @@ fn iot_maklare_sensorer_regler_och_isolering() {
     check_refusals(&t);
     check_rule(&t);
     check_commands(&t);
+    check_steady(&steady, since);
     check_last_will(&t);
 
     step("mäklaren stoppas");
