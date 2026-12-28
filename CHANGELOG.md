@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.13.0
 
 - **Flöden över tid (NetFlow och sFlow):** routrar, datorer och Linuxbryggor skickar NetFlow v9 eller IPFIX, och Open vSwitch sFlow, till en insamlare i labbet. Fönstret Flöden visar vem som pratar med vem, topplistor och takt över tid. `natlabb flode`, `show ip cache flow` och ny mall: `flode`.
 - **Import från Juniper och MikroTik:** `show configuration` från Junos och `/export` från RouterOS blir en ritning, även blandat med Cisco i samma nät. Rapporten visar vad som inte följde med. Lösenord och nycklar tas aldrig med. Arkiv-menyn, `natlabb import` eller genom en AI.
