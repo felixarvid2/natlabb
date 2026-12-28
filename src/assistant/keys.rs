@@ -95,6 +95,11 @@ impl Keys {
         self.0.remove(provider);
     }
 
+    /// Det som står i filen under `id` (NetBox token, se `crate::netbox`).
+    pub(crate) fn stored(&self, id: &str) -> Option<String> {
+        self.0.get(id).cloned()
+    }
+
     /// Nyckeln för tjänsten: filen först, sedan miljön.
     pub fn get(&self, p: &Provider) -> Option<String> {
         self.0.get(&p.id).cloned().or_else(|| {

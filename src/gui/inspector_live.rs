@@ -310,6 +310,10 @@ pub(super) fn tables_section(
     actions: &mut Vec<InspectorAction>,
 ) {
     let Some(n) = topo.node(id) else { return };
+    // Ett nätverkssystem har egna tabeller, avlästa genom konsolen.
+    if n.system().is_some() {
+        return;
+    }
     if !(n.kind.has_netns() || matches!(n.kind, NodeKind::Vm | NodeKind::Azure)) {
         return;
     }

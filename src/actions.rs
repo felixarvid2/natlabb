@@ -13,8 +13,13 @@ pub enum Cmd {
     ImporteraClab,
     ExporteraClab,
     ImporteraCisco,
+    Netbox,
     ExporteraAnsible,
     Ogonblicksbilder,
+    SpelaIn,
+    StoppaInspelning,
+    Bokmarke,
+    Inspelningar,
     Avsluta,
     Angra,
     GorOm,
@@ -75,6 +80,8 @@ pub enum Cmd {
     AutoUppdatera,
     /// Bara kortkommando, palett och knappen i verktygsraden.
     Assistent,
+    DelaRitningen,
+    AnslutDelad,
 }
 
 /// Ett kortkommando. `key` är egui:s namn på tangenten.
@@ -203,9 +210,14 @@ pub const DEFS: &[Def] = &[
     d(Cmd::ExporteraRapport, "exportera_rapport", "Exportera rapport…"),
     d(Cmd::ImporteraClab, "importera_clab", "Importera containerlab…"),
     d(Cmd::ImporteraCisco, "importera_cisco", "Importera konfiguration…"),
+    d(Cmd::Netbox, "netbox", "NetBox…").hover("Hämta adressplanen ur NetBox, eller lämna labbets dit"),
     d(Cmd::ExporteraClab, "exportera_clab", "Exportera containerlab…"),
     d(Cmd::ExporteraAnsible, "exportera_ansible", "Exportera Ansible…"),
     d(Cmd::Ogonblicksbilder, "ogonblicksbilder", "Ögonblicksbilder…"),
+    d(Cmd::SpelaIn, "spela_in", "Spela in").hover("Spela in vad som händer i det byggda nätet"),
+    d(Cmd::StoppaInspelning, "stoppa_inspelning", "Stoppa inspelningen"),
+    d(Cmd::Bokmarke, "bokmarke", "Sätt bokmärke i inspelningen…"),
+    d(Cmd::Inspelningar, "inspelningar", "Inspelningar och uppspelning…"),
     d(Cmd::Avsluta, "avsluta", "Avsluta"),
     d(Cmd::Angra, "angra", "Ångra").short(&[ctrl("Z")]),
     d(Cmd::GorOm, "gor_om", "Gör om").short(&[ctrl("Y"), ctrl_shift("Z")]),
@@ -255,6 +267,9 @@ pub const DEFS: &[Def] = &[
     d(Cmd::Azure, "azure", "Azure…").hover("Logga in i Azure och koppla in dina VM:ar i nätet"),
     d(Cmd::Containrar, "containrar", "Containrar…")
         .hover("Docker- och Podman-containrar: lägg till en befintlig eller skapa en ny"),
+    d(Cmd::DelaRitningen, "dela_ritningen", "Dela ritningen…")
+        .hover("Rita tillsammans med andra, som loggar in med ssh"),
+    d(Cmd::AnslutDelad, "anslut_delad", "Anslut till en delad ritning…"),
     d(Cmd::Datorer, "datorer", "Datorer…").hover("Dela labbet på flera datorer över ssh"),
     d(
         Cmd::AutoAdress,
@@ -336,7 +351,11 @@ pub const MENUS: &[Menu] = &[
             C(Cmd::ImporteraCisco),
             C(Cmd::ExporteraClab),
             C(Cmd::ExporteraAnsible),
+            C(Cmd::Netbox),
             C(Cmd::Ogonblicksbilder),
+            Line,
+            C(Cmd::DelaRitningen),
+            C(Cmd::AnslutDelad),
             Line,
             C(Cmd::Avsluta),
         ],
@@ -350,6 +369,11 @@ pub const MENUS: &[Menu] = &[
         items: &[
             C(Cmd::Bygg),
             C(Cmd::Riv),
+            Line,
+            C(Cmd::SpelaIn),
+            C(Cmd::StoppaInspelning),
+            C(Cmd::Bokmarke),
+            C(Cmd::Inspelningar),
             Line,
             C(Cmd::Felsok),
             C(Cmd::Paketvag),

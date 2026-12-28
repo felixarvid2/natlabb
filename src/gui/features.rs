@@ -56,6 +56,8 @@ pub(super) struct Feat {
     pub vm_jobs: HashMap<NodeId, JobId>,
     pub vm_prep: HashMap<NodeId, Receiver<anyhow::Result<Prepared>>>,
     pub vm_queue: HashSet<NodeId>,
+    /// Senaste avläsningen av system-VM:ar.
+    pub vm_live: HashMap<NodeId, crate::vmsys::agent::Info>,
     pub vm_reply: HashMap<NodeId, Pending>,
     pub confirm_reset: Option<NodeId>,
     /// Tjänsten vars sparade data användaren har bett att få ta bort.
@@ -102,6 +104,9 @@ fn resp(ok: bool, message: impl Into<String>) -> Response {
     }
 }
 
+const GUEST_AI_OFF: &str =
+    "Du är gäst i någon annans ritning. AI-styrningen är avstängd tills du lämnar den.";
+
 impl App {
     pub(super) fn init_features(&mut self) {
         self.refresh_missing();
@@ -140,7 +145,8 @@ impl App {
             );
             return;
         };
-        let Some(n) = self.topo.node(id) else { return };
+        let Some(t) = self.samtid_trusted(id) else { return };
+        let Some(n) = t.node(id) else { return };
         let Some(s) = n.ns.services.get(index) else {
             return;
         };
@@ -192,7 +198,8 @@ impl App {
             );
             return;
         };
-        let Some(cmds) = portsecurity::reset_argv(&self.topo, id, &ifname) else {
+        let Some(t) = self.samtid_trusted(id) else { return };
+        let Some(cmds) = portsecurity::reset_argv(&t, id, &ifname) else {
             return;
         };
         let what = trf(format!("Återställningen av {ifname}"));
@@ -218,6 +225,10 @@ impl App {
 
     /// Kör `argv` en gång i bakgrunden (flytten till en annan accesspunkt).
     pub(super) fn run_once(&mut self, what: String, argv: Vec<String>) {
+        // Kommandot är byggt ur ritningen, inte ur det byggda nätet.
+        if self.samtid_unbuilt() {
+            return;
+        }
         let Some(exec) = self.live_exec() else {
             self.message(
                 tr("Inte ansluten"),
@@ -436,7 +447,9 @@ impl App {
         if self.feat.vm_prep.contains_key(&id) || self.feat.vm_queue.contains(&id) {
             return;
         }
-        if node.vm.image.is_empty() && node.vm.disk.trim().is_empty() && !node.vm.netboot {
+        let system = node.system();
+        if system.is_none() && node.vm.image.is_empty() && node.vm.disk.trim().is_empty() && !node.vm.netboot
+        {
             return self.vm_finish(
                 id,
                 false,
@@ -451,7 +464,19 @@ impl App {
                 tr("QEMU saknas. Tryck på Installera QEMU i panelen till höger.").into(),
             );
         }
-        if let Some(img) = vm::find_image(&node.vm.image)
+        if system == Some(crate::model::NetSystem::Vyos) && node.vm.disk.trim().is_empty() {
+            return self.vm_finish(
+                id,
+                false,
+                tr("VyOS hämtas inte av Nätlabb. Ange en egen diskfil (qcow2 eller iso) i panelen till höger.")
+                    .into(),
+            );
+        }
+        let image = match system {
+            Some(s) => s.image().filter(|_| node.vm.disk.trim().is_empty()),
+            None => vm::find_image(&node.vm.image),
+        };
+        if let Some(img) = image
             && !vm::is_downloaded(img)
         {
             let iid = img.id;
@@ -490,8 +515,67 @@ impl App {
         self.vm_prepare(id);
     }
 
+    /// Skriver grundinställningen till en system-VM som kör.
+    pub(super) fn vm_write(&mut self, id: NodeId) {
+        let Some(t) = self.samtid_trusted(id) else { return };
+        match crate::vmsys::write_line(&t, id) {
+            Ok(line) => self.vm_send(id, &line),
+            Err(e) => self.message(tr("Grundinställningen kan inte skrivas"), format!("{e:#}")),
+        }
+    }
+
+    /// Ber övervakaren läsa av en system-VM.
+    pub(super) fn vm_status(&mut self, id: NodeId) {
+        let line = crate::vmsys::status_line(&self.topo, id);
+        self.vm_send(id, &line);
+    }
+
+    fn vm_send(&mut self, id: NodeId, line: &str) {
+        if let (Some(job), Some(exec)) = (self.feat.vm_jobs.get(&id), &self.exec) {
+            exec.write_stdin(*job, line);
+        }
+    }
+
+    /// En rad från övervakaren som inte är konsoltext.
+    pub(super) fn vm_control_line(&mut self, job: JobId, line: &str) {
+        use crate::vmsys::agent;
+        let Some(id) = self
+            .feat
+            .vm_jobs
+            .iter()
+            .find(|(_, j)| **j == job)
+            .map(|(n, _)| *n)
+        else {
+            return;
+        };
+        let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
+        if what == agent::INFO {
+            if let Ok(info) = serde_json::from_str(rest) {
+                self.feat.vm_live.insert(id, info);
+            }
+        } else if what == agent::DONE
+            && let Some(n) = self.topo.node(id)
+            && let Some(sys) = n.system()
+        {
+            // Nästa start skriver inte om disken.
+            let marker = crate::vmsys::marker(&n.name, sys);
+            let _ = std::fs::write(marker, "");
+        }
+    }
+
     fn vm_prepare(&mut self, id: NodeId) {
-        let t = self.topo.clone();
+        // Varje labb får ett eget slumpat lösenord första gången.
+        if !crate::vmsys::ensure_password(&mut self.topo, id) {
+            return self.vm_finish(id, false, tr("Kunde inte slumpa ett lösenord.").into());
+        }
+        if let Some(a) = &mut self.applied
+            && let (Some(n), Some(mine)) = (a.node_mut(id), self.topo.node(id))
+        {
+            n.vm.password = mine.vm.password.clone();
+        }
+        let Some(t) = self.samtid_trusted(id) else {
+            return self.vm_finish(id, false, tr("Bygg nätet först.").into());
+        };
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(vm::prepare(&t, id));
@@ -566,6 +650,9 @@ impl App {
         };
         let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
         let job = exec.spawn(p.argv.clone());
+        for line in &p.input {
+            exec.write_stdin(job, &format!("{line}\n"));
+        }
         self.feat.vm_jobs.insert(id, job);
         if p.console {
             if let Some(cid) = self.bottom.open_console(&self.topo, id) {
@@ -646,7 +733,12 @@ impl App {
                 if !o.kind.is_switch() {
                     continue;
                 }
-                let kind = n.kind;
+                // Ett nätverkssystem är en router och får inga adresser av sig självt.
+                let kind = if n.system().is_some() {
+                    NodeKind::Router
+                } else {
+                    n.kind
+                };
                 let nm = n.name.clone();
                 let has = match kind {
                     NodeKind::Pc | NodeKind::Container => {
@@ -729,8 +821,10 @@ impl App {
             .copied()
             .collect();
         self.feat.qemu_missing = self.qemu_missing();
-        self.service_tick(ctx);
-        self.vm_tick(ctx);
+        if !self.samtid_guest() {
+            self.service_tick(ctx);
+            self.vm_tick(ctx);
+        }
         self.control_tick(ctx);
         if self.feat.tutorial.is_some() {
             let input = TutorialInput {
@@ -875,8 +969,13 @@ impl App {
         let Some((id, index)) = self.feat.confirm_clear else {
             return;
         };
+        // Mappen pekas ut av enhetens namn: bara det byggda nätets gäller.
+        let Some(t) = self.samtid_trusted(id) else {
+            self.feat.confirm_clear = None;
+            return;
+        };
         let data_lab = self.journal_key();
-        let found = self.topo.node(id).and_then(|n| {
+        let found = t.node(id).and_then(|n| {
             let s = n.ns.services.get(index)?;
             let dir = crate::svcdata::dir(s, &data_lab, &n.name)?;
             let what = if crate::mail::is_mail(s) {
@@ -1040,7 +1139,12 @@ impl App {
     // -----------------------------------------------------------------------
     // AI-styrning
 
-    fn control_tick(&mut self, ctx: &egui::Context) {
+    /// Väntar en AI-förfrågan på ett bygge?
+    pub(super) fn ai_waiting(&self) -> bool {
+        !self.feat.waits.is_empty()
+    }
+
+    pub(super) fn control_tick(&mut self, ctx: &egui::Context) {
         if self.feat.control.is_some() {
             // Lyssna efter förfrågningar även när inget annat händer.
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1161,6 +1265,10 @@ impl App {
     }
 
     pub(super) fn handle_request(&mut self, mut p: Pending) {
+        if self.samtid_guest() {
+            p.reply(resp(false, tr(GUEST_AI_OFF)));
+            return;
+        }
         if !self.prefs.ai_enabled {
             p.reply(resp(
                 false,
@@ -1185,6 +1293,10 @@ impl App {
     /// Utför en förfrågan som redan är tillåten: från en extern AI-klient, eller
     /// från den inbyggda assistenten sedan panelen godkänt den.
     pub(super) fn serve_request(&mut self, p: Pending) {
+        // Den inbyggda assistenten går hit utan att ha passerat `handle_request`.
+        if self.samtid_guest() {
+            return p.reply(resp(false, tr(GUEST_AI_OFF)));
+        }
         let read = match &p.request {
             Request::GetNetwork => Some(tr("ritningen").to_string()),
             Request::Check => Some(tr("kontroll av ritningen").to_string()),
@@ -1203,6 +1315,18 @@ impl App {
         };
         if let Some(r) = read {
             self.ai_log_read(&r);
+        }
+        // I uppspelningen får inget ändras eller köras mot nätet.
+        if self.rec.playing()
+            && !matches!(
+                p.request,
+                Request::GetNetwork | Request::RecordingList | Request::RecordingShow { .. }
+            )
+        {
+            return p.reply(resp(
+                false,
+                tr("Nätlabb visar en inspelning. Lämna uppspelningen först."),
+            ));
         }
         match p.request.clone() {
             Request::GetNetwork => {
@@ -1239,6 +1363,7 @@ impl App {
             | Request::ZeroTrustProbe { .. } => self.ai_read(p),
             Request::Siem { .. } => self.ai_read(p),
             Request::Metrics { .. } => self.ai_read(p),
+            Request::Netbox { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);
@@ -1259,6 +1384,10 @@ impl App {
                 p.reply(r);
             }
             Request::ImportConfig { .. } => self.config_request(p),
+            Request::RecordingList
+            | Request::RecordingShow { .. }
+            | Request::RecordingStart
+            | Request::RecordingStop => self.recording_request(p),
             Request::SnapshotSave { .. }
             | Request::SnapshotList
             | Request::SnapshotDiff { .. }
@@ -1496,6 +1625,10 @@ impl App {
     // Hjälptext på ritytan
 
     pub(super) fn canvas_hint(&self) -> String {
+        // En gäst kan varken bygga, ansluta eller öppna något.
+        if self.samtid_guest() && self.canvas.tool == Tool::Select {
+            return tr("Värden bygger. Föreslå bygge när du är klar.").into();
+        }
         if self.canvas.tool == Tool::Select
             && let Some((t, when)) = &self.feat.last_event
             && when.elapsed() < Duration::from_secs(8)
@@ -1550,7 +1683,11 @@ impl App {
                                 "{nm} kör. Skriv i konsolen längst ner, eller tryck på Stoppa i panelen till höger."
                             ));
                         }
-                        if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() && !v.vm.netboot {
+                        if v.system().is_none()
+                            && v.vm.image.is_empty()
+                            && v.vm.disk.trim().is_empty()
+                            && !v.vm.netboot
+                        {
                             return tr("Välj avbild i panelen till höger och tryck på Starta VM.").into();
                         }
                         return tr("Tryck på Starta VM i panelen till höger.").into();
@@ -1637,6 +1774,7 @@ impl App {
             .collect();
         for id in ids {
             self.feat.vm_jobs.remove(&id);
+            self.feat.vm_live.remove(&id);
             let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
             self.event(trf(format!("{name} har stoppat.")));
         }

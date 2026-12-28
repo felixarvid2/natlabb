@@ -128,7 +128,9 @@ catalog![
     "natet",
     "tjanster",
     "rpki",
+    "netbox",
     "raguard",
+    "vmsys",
     "styrning",
     "hjalp",
     "gui",
@@ -149,7 +151,9 @@ catalog![
     "wifi_roam",
     "zerotrust",
     "siem",
-    "matvarden"
+    "matvarden",
+    "samtid",
+    "spela"
 ];
 
 fn files() -> Vec<(String, String)> {

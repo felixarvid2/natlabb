@@ -117,7 +117,9 @@ impl App {
         let Some(exec) = self.live_exec() else {
             return Err("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.".into());
         };
-        applied.traffic = self.topo.traffic.clone();
+        if self.samtid_changed().is_empty() {
+            applied.traffic = self.topo.traffic.clone();
+        }
         let traffic = applied.traffic.clone();
         let (tx, rx) = channel();
         self.traffic.rx = Some(rx);
@@ -147,6 +149,9 @@ impl App {
         let intensity = intensity.unwrap_or(traffic.intensity);
         // Utan strömmar och utan val: kontor.
         let chosen = profile.or_else(|| traffic.streams.is_empty().then_some(Profile::Kontor));
+        if chosen.is_some() && self.samtid_unbuilt() {
+            return p.reply(reply(false, tr("Bygg nätet först.")));
+        }
         if let Some(profile) = chosen.filter(|p| *p != Profile::Eget) {
             match generate(&self.topo, profile, intensity) {
                 Ok(streams) => {

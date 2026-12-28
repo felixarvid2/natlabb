@@ -43,6 +43,12 @@ impl App {
     }
 
     pub(super) fn replace_topo(&mut self, t: Topology) {
+        // En annan ritning är inte den som delades.
+        if self.samtid_active() {
+            self.samtid_stop();
+            self.toast(tr("Ritningen byttes ut, så delningen avslutades."));
+        }
+        self.samtid.changed.clear();
         self.topo = t;
         self.pf.reset();
         self.last_edit = None;
@@ -62,6 +68,13 @@ impl App {
         if !matches!(what, After::Quit) && self.acad.win.exam_active() {
             self.toast(tr("Avsluta eller avbryt provet först."));
             return;
+        }
+        if self.samtid_guest() {
+            if what != After::Quit {
+                return self.samtid_deny();
+            }
+            // Det egna tillbaka, så att frågan om att spara gäller det.
+            self.samtid_stop();
         }
         if self.dirty {
             self.ask_save = Some(what)
@@ -328,6 +341,9 @@ impl App {
     // Ångra
 
     pub(super) fn undo(&mut self) {
+        if self.samtid_active() {
+            return self.samtid_undo(false);
+        }
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.topo, prev));
             self.after_history();
@@ -335,6 +351,9 @@ impl App {
     }
 
     pub(super) fn redo(&mut self) {
+        if self.samtid_active() {
+            return self.samtid_undo(true);
+        }
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.topo, next));
             self.after_history();

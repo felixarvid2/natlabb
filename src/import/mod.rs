@@ -10,10 +10,10 @@
 //! inte följde med och vad som är antaget.
 
 mod build;
-mod device;
+pub(crate) mod device;
 mod junos;
 mod junos_map;
-mod parse;
+pub(crate) mod parse;
 mod routeros;
 #[cfg(test)]
 mod tests;
@@ -237,6 +237,21 @@ pub fn import_as(files: &[(String, String)], vendor: Option<Vendor>) -> Result<I
         report.formats = formats;
     }
     Ok(build::build(&parsed, others, report, files.len() > 1, title))
+}
+
+/// Gör en ritning av enheter som redan är tolkade till den gemensamma
+/// beskrivningen (NetBox, se `crate::netbox`), med kända grannar.
+pub(crate) fn from_devices(
+    devices: Vec<device::Device>,
+    neighbors: Vec<parse::Neighbor>,
+    report: Report,
+    title: &str,
+) -> Import {
+    let parsed = parse::Parsed {
+        neighbors,
+        ..Default::default()
+    };
+    build::build(&parsed, devices, report, false, title)
 }
 
 fn read(path: &Path) -> Result<String> {

@@ -79,6 +79,7 @@ The network stays when you close the program. Tear it down to remove it.
 - **Troubleshooting:** trace the path between two devices, search the whole network for faults, packet flow animation, speed test (iperf3), fault test of the built network, routing, ARP and MAC tables.
 - **Learning:** Nätlabb Academy with exercises and exams, your own missions, random faults, and a classroom mode where the teacher makes assignments and grades a folder of hand-ins (files only, nothing is sent).
 - **Documentation and exchange:** lab report as HTML, image export, snapshots and comparison, containerlab and Ansible export, import of configuration from Cisco, Juniper (Junos) and MikroTik (RouterOS), not tested with configuration from a real device.
+- **NetBox:** draw a network from your own NetBox (3.7 or 4.x) or update addresses in a drawing, and write the lab's prefixes, VLANs and addresses (optionally devices) to it after a dry run. Only objects tagged `natlabb` are ever changed and nothing is deleted.
 - **Beyond one computer and namespaces:** real VMs, Azure VMs, Docker and Podman containers, a lab spread over several computers.
 - **Command line in routers and switches**, similar to the one on network equipment.
 - **AI:** a built-in assistant and tutor, and an MCP server so that your own AI client can build.

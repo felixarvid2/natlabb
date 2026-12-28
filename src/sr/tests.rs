@@ -344,3 +344,50 @@ fn ipv6_loopbacken_kraver_isis_och_en_riktig_adress() {
         .loopback6 = "fe80::1".into();
     assert!(messages(&t, Severity::Error).contains("IPv6-loopbacken ska vara"));
 }
+
+/// Vakten tar bort policyerna och lägger in dem igen när vägarna ändras. Den som
+/// läser av under tiden ska vänta, inte visa att noden saknar policyer.
+#[test]
+fn avlasningen_vantar_medan_vakten_lagger_om() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("natlabb-sr-las-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let busy = dir.join("srwatch.busy");
+    // En vtysh som svarar som pathd: inget medan vakten lägger om.
+    let fake = dir.join("vtysh");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ncase \"$4\" in *sr-te*) [ -e \"$2/srwatch.busy\" ] || echo 'Endpoint: 10.255.0.5  Color: 1  Name: bakvagen  BSID: 5000  Status: Inactive';; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let read = || {
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new("sh")
+            .args(["-c", show_script(), "namn"])
+            .arg(&dir)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    std::fs::write(&busy, "").unwrap();
+    let after = {
+        let busy = busy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            std::fs::remove_file(busy).unwrap();
+        })
+    };
+    let during = read();
+    after.join().unwrap();
+    // En fil som blivit kvar får inte hänga avläsningen.
+    std::fs::write(&busy, "").unwrap();
+    let start = std::time::Instant::now();
+    let stale = read();
+    let took = start.elapsed();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(during.contains("Name: bakvagen"), "{during}");
+    assert!(stale.contains("--- policy ---"), "{stale}");
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}

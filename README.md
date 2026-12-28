@@ -45,6 +45,40 @@ Du kan rita som vanlig användare. För att bygga nätet i Linux behöver hjälp
 
 Välj **torrkörning** och klicka på **Anslut** om du vill simulera ett bygge. Du kan följa kommandona i fliken **Logg**. Simuleringen sparas bara i minnet och påverkar varken det byggda nätet eller dess bygglogg.
 
+## Rita tillsammans
+
+Flera personer kan rita i samma ritning samtidigt, var och en från sin dator. Alla ser varandras ändringar, markeringar och muspekare med namn och färg.
+
+1. Värden väljer **Arkiv, Dela ritningen…** och skriver sitt namn.
+2. Gästen väljer **Arkiv, Anslut till en delad ritning…**, skriver värddatorn (`användare@dator`, eller ett `Host` ur `~/.ssh/config`) och sitt namn. Båda finns också i kommandopaletten (Ctrl+K).
+3. Värden får frågan och väljer **Får rita**, **Bara titta** eller **Neka**. Rollen går att byta och gästen att koppla bort när som helst i rutan **Delad ritning**, där det också syns vad var och en har markerat (**Gå till**).
+
+Ingen nätverksport öppnas. Värden lyssnar bara på ett Unix-uttag i sin körkatalog (katalogen 0700, uttaget 0600, motpartens användare kontrolleras), och gästen kommer in genom sin egen `ssh`, som på värddatorn kör `natlabb samtid-bro`. Nyckeln måste gå att använda utan att något frågas och värdnyckeln vara godkänd; Nätlabb sparar inga lösenord. `natlabb samtid lista` på värddatorn visar vilka som är med.
+
+**Gästen har då ett konto på värddatorn**, samma användare som värden (andra konton stöds inte). Med ett vanligt skal kan gästen göra allt som värdens användare kan, vad Nätlabb än säger om roller. Lås därför gästens nyckel till bara delningen, i värdens `~/.ssh/authorized_keys`:
+
+```
+command="natlabb samtid-bro",restrict ssh-ed25519 AAAA... gunnar
+```
+
+Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spara filen. En gäst kan trycka **Föreslå bygge**. Medan ritningen delas är **Bygg direkt** avstängt, och förhandsgranskningen visas alltid när gäster har ändrat något. Allt som gästen ändrar kontrolleras mot en lista över tillåtna fält. Det här nekas (hela ändringen backas med ett meddelande):
+
+- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
+- egna nft-regler, SQL, mappar för sparade filer, egna IDS-regler, nätverksstart (PXE), VXLAN på switchar och "värden är datorn själv",
+- ritningens namn och anteckningar, datorer i delade labb och kluster,
+- listor som blir orimligt långa (över 1 000 poster, 16 tjänster på en enhet eller 64 konton i en tjänst),
+- namn på värddatorns egna nätverksgränssnitt, sökvägar, radbrytningar, citattecken, semikolon och klammerparenteser i inställningar.
+
+**Det som når värdens riktiga nät är låst.** Nätlabb räknar ut vilka enheter och kablar som sitter i samma lager 2-nät som ett befintligt nätverkskort, en Azure-maskin, värden själv, en befintlig container, en virtuell maskin med egna QEMU-argument, en switchtunnel eller en VXLAN-tunnel till en adress utanför ritningen. Switchar, bryggade gränssnitt, VXLAN och EVPN med samma VNI, och allt trådlöst följs, och VLAN räknas inte som en gräns. Gästen får bara flytta det som sitter där, varken ändra eller ta bort det eller koppla något nytt dit. En router i det nätet är låst, men näten på dess andra ben går att ändra. Det som ett DHCP-relä där skickar vidare till är också låst. Varje switch ligger på värddatorn, som tar emot router advertisements, så de får en gäst inte ändra på ett nät med en switch.
+
+Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen, liksom datorerna i delade labb (ssh-mål och adresser) och Azure-uppgifterna. Gästen kan inte kopiera QEMU-kommandon eller libvirt-XML. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Har värden en hemlighet inskriven i fri text stryks den där också, även efter att den bytts eller tagits bort. Det gästen själv skriver visas som skrivet, så att det inte går att gissa hemligheter genom att se vad som blir dolt. Blir det fler än 2 000 olika hemligheter under en delning avslutas den. Det gäster ändrat minns Nätlabb tills nätet är byggt som ritningen, även efter att delningen slutat. Så länge visas förhandsgranskningen alltid, AI:n frågar före varje ändring och bygge, och knappar som kör kommandon (omstart av en tjänst, Starta VM, återställning av en port med flera) använder det byggda nätet. Värdens egen AI ändrar annars ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
+
+Två som ändrar olika fält får båda sina ändringar. Ändrar de samma fält vinner den sista, och den andra får ett meddelande. Tas en enhet bort medan någon annan ändrar den vinner borttagningen. **Ångra** backar bara de egna ändringarna och lämnar det som någon annan ändrat sedan dess. Tappas anslutningen försöker gästen igen och får hela ritningen; det som ritats under avbrottet skickas om där ingen annan ändrat samma sak. Gästens egen ritning läggs undan och kommer tillbaka när gästen lämnar.
+
+Gästen kan bara lägga tillbaka det den själv tagit bort; värden minns upp till 200 borttagna saker per person. En som väntar på att släppas in får vänta i två minuter. Ssh-anslutningen görs utan vidarebefordrad agent och utan tunnlar.
+
+Begränsningar: högst 8 gäster och samma protokollversion (uppdatera Nätlabb hos båda). Gästen ser inte det byggda nätets läge eller trafik. En lista (t.ex. en enhets tjänster eller rutter) räknas som ett värde, så två som ändrar i samma lista samtidigt får den sistas lista. En hemlighet som värden själv skrivit i fri text döljs bara om den är minst 8 tecken. Listan över gästernas obyggda ändringar sparas inte i labbfilen: stängs programmet, eller öppnas filen igen, är den glömd, så bygg eller läs igenom ritningen först. Exporterade skript innehåller gästernas obyggda ändringar. Värddatorns egna nätprogram (NetworkManager, systemd-networkd) kan begära adress på en ny switch. Ett meddelande i en ritning med 500 enheter och 1 000 kablar tar omkring 0,1 sekund för värdens fönster. En egen virtuell maskin, som du själv kopplar till en TAP, räknas inte som en väg ut: har den fler nätverkskort, koppla den först när gästerna slutat. Inte provat mellan två datorer med skärm.
+
 ## Språk
 
 Nätlabb finns på svenska och engelska. I fönstret väljer du under **Visa → Språk / Language**: **Som systemet**, **Svenska** eller **English**. **Som systemet** ger engelska om datorn är inställd på ett annat språk än svenska. Första gången programmet startas gäller systemets språk; den som redan har använt Nätlabb behåller svenskan.
@@ -473,6 +507,34 @@ Kryssa i **Nätverksstart (PXE)** på en DHCP-pool och **Starta från nätet** p
 - **Argument:** kärnans kommandorad. Tom betyder `console=ttyS0`.
 
 Ändrar du filen på datorn kopieras den igen först när DHCP-servern byggs om. Nätstarten förutsätter iPXE; ett vanligt nätverkskorts PXE-ROM kan inte köra startskriptet. AI-fälten heter `pxe` i `set_dhcp` och `vm_netboot`.
+
+## Nätverkssystem i virtuella maskiner (MikroTik, OPNsense, VyOS)
+
+En VM kan köra ett riktigt nätverkssystem. Välj **MikroTik**, **OPNsense** eller **VyOS** i paletten, eller under **System** i panelen för en VM. Varje kabel blir en port i kablarnas ordning (`ether1`, `ether2` ... i RouterOS), högst åtta. Adresserna ställs in per port under **Gränssnitt**, standardrutten i fältet **Gateway**. Mallen **mikrotik** ("Labb: MikroTik mellan två nät") visar en RouterOS mellan två nät.
+
+**Avbilder.** Nätlabb hämtar en avbild bara när du trycker på **Ladda ner**, från tillverkarens egen adress över https, med fast version och kontrollerad SHA-256, och sprider den aldrig själv.
+
+| System | Avbild | Villkor |
+|---|---|---|
+| MikroTik | RouterOS CHR 7.16 från download.mikrotik.com (41 MB, 128 MB uppackad) | Utan licens är varje port begränsad till 1 Mbit/s. |
+| OPNsense | 26.7 nano från pkg.opnsense.org (491 MB, 3 GB uppackad) | Fri programvara (BSD 2-klausul). Minst 2 GB minne. |
+| VyOS | ingen; peka ut en egen qcow2- eller iso-fil | VyOS egna villkor. |
+
+**Grundinställningen** (värdnamn, adresser, standardrutt och administratörens lösenord) skrivs genom serieporten första gången maskinen startar. **Skriv grundinställningen** skriver den igen medan maskinen kör. Lösenordet slumpas per labb (16 tecken), står i panelen och maskeras som andra hemligheter; det hamnar aldrig på kommandoraden eller i loggen. Inget annat ur ritningen skickas, och adresser och namn kontrolleras strikt först. Maskinen har bara de kablar du ritat: ingen användarnätverk eller annan väg ut.
+
+**Läs av** pingar portarnas adresser från en granne i samma nät och läser för MikroTik även version, gränssnitt, adresser och rutter.
+
+Utan KVM går det mycket långsamt: CHR startar på under en minut, OPNsense tar en kvart.
+
+Gränser:
+
+- VyOS är **inte provat** (deras färdiga avbilder kunde inte hämtas vid utvecklingen).
+- OPNsense: bara LAN (första kabeln) och WAN (andra), bara IPv4. Gatewayen måste ligga på WAN-nätet. DHCP-servern på LAN stängs av. Brandväggsreglerna är OPNsenses förval (allt inifrån LAN släpps, inget utifrån på WAN).
+- Alla portar måste ligga i samma namnrymd, alltså koppla dem till switchar och inte direkt till datorer eller routrar.
+- Det går inte att hämta inställningen från enheten tillbaka till ritningen.
+- **Läs av** och **Skriv grundinställningen** loggar ut den som är inloggad i konsolen.
+- Avläsningen visas i panelen; den följer inte med i ögonblicksbilden eller rapporten.
+- Ändras lösenordet efter första starten måste disken återställas.
 
 ## Webbserver (tjänster)
 
@@ -1623,6 +1685,27 @@ Resultat kan sparas med ett namn bredvid labbfilen (`lab.feltest.json`), jämfö
 
 Tiderna har en upplösning på ungefär 0,05 s och räknas från att Nätlabb börjar införa felet. Ett ping prövar både vägen dit och tillbaka, så "riktningen" är vem som skickar.
 
+## Inspelning och uppspelning
+
+Spela in vad som händer i ett byggt labb och spola sedan fram och tillbaka. Tryck på **Spela in** (verktygsfältet, menyn **Nät** eller Ctrl+K), gör vad du vill (dra ur en kabel, ändra routing, kör trafik) och tryck på **Stoppa**. Med **Bokmärke** sätter du en egen text på tidslinjen medan inspelningen pågår.
+
+**Inspelningar och uppspelning** (menyn **Nät**) visar labbets inspelningar. I uppspelningen drar du i tidslinjen, spelar i 1x, 4x eller 16x och hoppar mellan händelser: länk ner och upp, granne tappad och tillbaka, rutt ändrad, enhet nere, bygge, larm och bokmärken. Ritytan visar kablarnas färg och trafik som de var, och panelen till höger visar den markerade enhetens gränssnitt, grannar, rutter och trafik. Inget kan ändras eller byggas i uppspelningen; **Lämna uppspelningen** går tillbaka till den riktiga ritningen, som den var.
+
+Inspelaren använder samma avläsning som ritytan (länkar och räknare varje sekund) och en full avläsning som vid ögonblicksbilder ungefär var tredje sekund, glesare i stora labb. Kortare avbrott än så kan därför synas på länken men inte på grannar och rutter.
+
+```
+sudo natlabb spela-in labb.json --sekunder 120
+natlabb inspelning lista labb.json
+natlabb inspelning visa labb.json.inspelning/2026-12-27_101500.natrec --tid 42 --json
+natlabb report labb.json --inspelning 2026-12-27_101500
+```
+
+AI-assistenten har `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`.
+
+Filerna ligger i `<labbfilen>.inspelning/` (katalogen 0700, filerna 0600, labbfilens ägare vid sudo). Lösenord och nycklar tas bort innan något skrivs, med samma lista som för AI-assistenten. En inspelning stannar efter 2 timmar eller 50 MB. En avkortad fil går att spela upp fram till felet.
+
+Gränser: MAC-tabeller, Open vSwitch-flöden och räknare i brandväggen spelas inte in. Ritningens namn på enheterna kopplar ihop läget, så byter man namn på en enhet mitt i en inspelning syns den som borta tills nätet är byggt igen. Delade labb spelas in med en full avläsning, men utan de andra datorernas trafik. Riktigt test i `tests/real_inspelning.rs`.
+
 ## Wireshark
 
 Högerklicka på en kabel och välj **Öppna i Wireshark vid …** eller **Fånga till PCAP-fil vid …**. Det finns också knappar för varje gränssnitt i inspektorn.
@@ -1829,6 +1912,29 @@ AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig 
 
 **Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
+## NetBox: hämta och lämna adressplanen
+
+Har du ett eget NetBox (3.7 eller 4.x) kan **Arkiv, NetBox…** (eller kommandopaletten) rita ditt nät efter det och lämna labbets adressplan dit. Allt går genom NetBox REST-API, som din vanliga användare.
+
+**Adress och token.** Du anger båda. Token sparas bara i `~/.local/share/natlabb/keys.json` (läsbar bara för dig), under den adress den hör till, och skickas aldrig någon annanstans: omdirigeringar och länkar till nästa sida på en annan värd följs inte. Den står aldrig i labbfilen, loggar, rapporten eller AI-svar. Certifikatet kontrolleras mot datorns certifikatlager (eller `SSL_CERT_FILE`). `http://` går bara om du kryssar i det, för då går token i klartext.
+
+**Hämta.** Välj en site eller ett prefix. **Ny ritning** ritar enheterna med gränssnitt, adresser, VLAN och kablar (du granskar och bygger själv; rapporten säger vad som antagits). Enheter med rollen server, host, pc, klient och liknande blir datorer, de med switch i rollen switchar, övriga routrar. **Jämför adresserna** visar vilka adresser som skiljer sig på enheter och gränssnitt med samma namn i ritningen; inget ändras förrän du valt och bekräftat.
+
+**Skicka till NetBox.** **Torrkörning** först: listan säger vad som skapas, ändras, redan är lika och krockar. Nätlabb skapar prefix, VLAN och IP-adresser (och enheter och gränssnitt om du valt site, roll och enhetstyp) och märker dem med taggen `natlabb`. Bara det som har taggen ändras; annat som skiljer sig står under **Krockar** och rörs inte. Inget tas bort. Får din token inte skapa taggen skrivs ingenting: skapa den i NetBox först. **Skriv till NetBox** gör det listan säger, och gör ingenting om NetBox har ändrats sedan torrkörningen.
+
+```sh
+natlabb netbox testa --url https://netbox.exempel.se --token-stdin --spara < token.txt
+natlabb netbox hamta --site labbet --ut nytt.json            # torrkörning; --utfor skriver
+natlabb netbox hamta --prefix 10.20.0.0/16 --fil labb.json   # visar ändringarna; --utfor gör dem
+natlabb netbox lamna labb.json --site labbet                 # torrkörning; --utfor skriver
+natlabb netbox lamna labb.json --site labbet --roll nat --typ virtuell --utfor
+natlabb netbox glom                                          # glöm den sparade token
+```
+
+Token går aldrig som argument. AI-verktyget `natlabb_netbox` kan bara läsa och torrköra, med den adress och token du sparat.
+
+**Gränser.** Bara den vanliga routingtabellen (inte VRF). Virtuella maskiner, loopbackar, IPv6 länklokalt, LAG, VLAN-grupper och kablar mot annat än gränssnitt tas inte med. Lämningen skapar inga kablar, VRRP-adresser eller primära IP-adresser, och DHCP-gränssnitt har ingen adress att lämna. Nya fysiska gränssnitt får typen `1000base-t`.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -2008,7 +2114,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 47 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 52 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2454,7 +2560,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
 - Kabelegenskaperna kräver kärnmodulen `sch_netem`.
 - Länkaggregeringen kräver kärnmodulen `bonding`.
-- Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
+- Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket. Nätverkssystemen behöver också `unzip` (MikroTik) och `bzip2` (OPNsense) för att packa upp avbilden.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.
 

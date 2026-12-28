@@ -285,3 +285,35 @@ fn sammanstallningen_raknar_dubbletter_en_gang() {
     bad.buckets[0].1[0].1 = 7;
     assert_eq!(Snapshot::parse(&serde_json::to_string(&bad).unwrap()), None);
 }
+
+#[test]
+fn en_switch_mater_bara_sina_egna_portar() {
+    let (mut t, r, c) = lab();
+    let (bridge, ovs) = switches(&mut t, c);
+    let own = link_interfaces(&t, bridge);
+    for id in [bridge, ovs] {
+        let f = t.node_mut(id).unwrap().flow_export.as_mut().unwrap();
+        f.interfaces = vec!["eno1".into(), "wlp2s0".into()];
+    }
+    // Exportören för en switch kör på datorn, där eno1 kan vara dess riktiga nätkort.
+    for id in [bridge, ovs] {
+        let s = setup(&t, t.node(id).unwrap());
+        assert!(!format!("{s:?}").contains("eno1"), "{s:?}");
+    }
+    assert!(setup(&t, t.node(bridge).unwrap()).is_none());
+    let f = t.node_mut(bridge).unwrap().flow_export.as_mut().unwrap();
+    f.interfaces.push(own[0].clone());
+    let s = setup(&t, t.node(bridge).unwrap()).unwrap();
+    assert_eq!(s.start.last(), Some(&own[0]));
+    assert!(!s.start.iter().any(|a| a == "eno1"));
+    // En router kör i sin egen namnrymd och får välja till exempel ett VLAN.
+    let f = t.node_mut(r).unwrap().flow_export.as_mut().unwrap();
+    f.interfaces = vec!["eth0.10".into()];
+    assert!(
+        setup(&t, t.node(r).unwrap())
+            .unwrap()
+            .start
+            .iter()
+            .any(|a| a == "eth0.10")
+    );
+}

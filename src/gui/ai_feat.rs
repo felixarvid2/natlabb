@@ -58,7 +58,7 @@ impl App {
                 }
             }
         }
-        if self.prefs.ai_auto_apply {
+        if self.prefs.ai_auto_apply && self.samtid_ai_unasked() {
             self.ai_apply(Some(p), edits, lines, &reason, true);
             return;
         }
@@ -112,7 +112,8 @@ impl App {
             Err(e) => return p.reply(resp(false, format!("{e:#}"))),
         };
         // Assistenten har redan frågat i panelen.
-        if !matches!(p.origin, control::Origin::External(_)) || self.prefs.ai_auto_apply {
+        let unasked = self.prefs.ai_auto_apply && self.samtid_ai_unasked();
+        if !matches!(p.origin, control::Origin::External(_)) || unasked {
             let r = self.import_apply(import);
             return p.reply(r);
         }
@@ -295,6 +296,7 @@ impl App {
             Request::ZeroTrustProbe { user, app, .. } => trf(format!("åtkomsten för {user} till {app}")),
             Request::Siem { .. } => tr("SIEM:ets händelser").into(),
             Request::Metrics { .. } => tr("mätvärdena").into(),
+            Request::Netbox { .. } => tr("NetBox").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -440,6 +442,13 @@ fn ai_read_blocking(
             device,
         } => siem(topo, applied, exec, search, *minutes, device),
         Request::Metrics { query, minutes } => metrics(applied, exec, query.as_deref(), *minutes),
+        Request::Netbox { action, site, prefix } => crate::netbox::ai_reply(
+            &crate::netbox::Store::default(),
+            topo,
+            action,
+            site.as_deref(),
+            prefix.as_deref(),
+        ),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {

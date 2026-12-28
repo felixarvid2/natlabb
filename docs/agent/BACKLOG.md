@@ -1445,7 +1445,25 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: Ingress med värdnamn, regler för vem som når en app med **Prova**, volymer, och kluster med tre eller fem
   servrar (etcd), mallarna `kubernetes-appar` och `kubernetes-ha`. Riktiga testet `tests/real_kubernetes_mer.rs`
   (en server och tre servrar där en stannar) är godkänt i CI. Gränser: volymens filer försvinner när noden byggs om.
-- [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
-- [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
-- [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
-- [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
+- [x] Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
+  Klart: en VM kan köra MikroTik RouterOS CHR 7.16, OPNsense 26.7 eller VyOS (egen fil) med en port per kabel. Avbilderna hämtas
+  med kontrollerad SHA-256, grundinställningen skrivs genom serieporten av `natlabb vmsys-kor`, mallen `mikrotik`. Det riktiga
+  testet `real_vm_system` (CHR) går på 6.8 och 7.0. OPNsense provad för hand i QEMU (utan nät), inte av något test. VyOS inte provad.
+  Kvar: hämta inställningen från enheten; OPNsense bara LAN och WAN med IPv4; liveinfon syns inte i ögonblicksbilden.
+- [x] NetBox: hämta och lämna adressplanen.
+      Klart: fönstret Arkiv, NetBox, `natlabb netbox testa|hamta|lamna|glom` och MCP-verktyget `natlabb_netbox` (bara läsning
+      och torrkörning). Prövat mot riktiga NetBox 3.7.8, 4.2.9 och 4.7.8 (tests/real_netbox.rs, i containern på 127.0.0.1,
+      inte i CI). Fönstret är bara prövat i enhetstest, inte sett på skärm. Gränser: ingen VRF, inga virtuella maskiner,
+      inga kablar eller VRRP-adresser lämnas; se README.
+- [x] Flera personer i samma ritning samtidigt.
+  Klart: Dela ritningen / Anslut till en delad ritning (ssh, `natlabb samtid-bro`, `samtid lista`), värden släpper in
+  och väljer roll, deltagarpanel, markeringar och muspekare, ångra bara för egna ändringar, återanslutning.
+  Gränser: högst 8 gäster, samma användarkonto på värddatorn, gästen ser inte byggets liveinfo, listor räknas som ett
+  värde, provat med två fönster på samma skärmdator men inte mellan två datorer.
+  Riktiga testet (`tests/real_samtid.rs`, bro och riktig sshd) körda i VM på kärna 6.8 och 7.0.
+- [x] Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
+  Klart: `src/inspelning/`, knapp och kommandopalett, uppspelningsläge med tidslinje, bokmärken,
+  `natlabb spela-in` och `natlabb inspelning lista|visa`, MCP-verktyg och händelser i rapporten
+  (`--inspelning`). Högst 2 timmar och 50 MB. MAC-tabeller, OVS-flöden och brandväggsräknare spelas
+  inte in; grannar och rutter läses var tredje sekund eller glesare. Riktigt test
+  `tests/real_inspelning.rs` är kört i VM.

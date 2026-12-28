@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 69] = [
+static TOOLS: [Tool; 71] = [
     tool(
         "ip",
         "iproute2",
@@ -119,6 +119,18 @@ static TOOLS: [Tool; 69] = [
         "qemu-img",
         "qemu-utils",
         "skapar varje VM:s egen disk ovanpå den nedladdade avbilden",
+        false,
+    ),
+    tool(
+        "unzip",
+        "unzip",
+        "packar upp den nedladdade MikroTik-avbilden",
+        false,
+    ),
+    tool(
+        "bzip2",
+        "bzip2",
+        "packar upp den nedladdade OPNsense-avbilden",
         false,
     ),
     tool(

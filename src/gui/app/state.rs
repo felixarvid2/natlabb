@@ -3,7 +3,7 @@
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
 use super::*;
-use super::{interop, palette, snapshots};
+use super::{inspelning_feat, interop, palette, samtid_feat, snapshots};
 use crate::gui::machines_win;
 use std::collections::BTreeMap;
 
@@ -187,6 +187,7 @@ pub struct App {
     pub(super) voip: voip_feat::VoipState,
     pub(super) zt: zt_feat::ZtState,
     pub(super) siem: siem_feat::SiemState,
+    pub(super) netbox: netbox_feat::NetboxState,
     pub(super) matt: matvarden_feat::MetricsState,
     /// Sidan som ska öppnas i webbläsaren när nästa bild ritas.
     pub(super) open_grafana_url: Option<String>,
@@ -218,10 +219,14 @@ pub struct App {
     pub(super) palette: palette::PaletteState,
     /// Import och export (se `interop.rs`).
     pub(super) interop: interop::InteropState,
+    /// Inspelning och uppspelning (se `inspelning_feat.rs`).
+    pub(super) rec: inspelning_feat::RecState,
     /// Ögonblicksbilderna (se `snapshots.rs`).
     pub(super) snap: snapshots::SnapState,
     /// Fönstret "Datorer".
     pub(super) machines: machines_win::MachinesWindow,
+    /// Flera i samma ritning (se `samtid_feat.rs`).
+    pub(super) samtid: samtid_feat::SamtidState,
     /// Feltest med ett klick (se `faulttest.rs`).
     pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
 }
@@ -348,6 +353,7 @@ impl App {
             voip: Default::default(),
             zt: Default::default(),
             siem: Default::default(),
+            netbox: Default::default(),
             matt: Default::default(),
             open_grafana_url: None,
             iot: Default::default(),
@@ -370,7 +376,9 @@ impl App {
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
             snap: snapshots::SnapState::default(),
+            rec: Default::default(),
             machines: Default::default(),
+            samtid: Default::default(),
             interop: interop::InteropState::default(),
             palette: Default::default(),
             ft: Default::default(),

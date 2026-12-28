@@ -67,7 +67,12 @@ impl App {
     }
 
     pub(super) fn cmd_enabled(&self, cmd: Cmd) -> bool {
+        if !self.samtid_allows(cmd) {
+            return false;
+        }
         match cmd {
+            Cmd::Angra if self.samtid_active() => self.samtid_can_undo(false),
+            Cmd::GorOm if self.samtid_active() => self.samtid_can_undo(true),
             Cmd::Angra => !self.undo.is_empty(),
             Cmd::GorOm => !self.redo.is_empty(),
             Cmd::Ordna => !self.topo.nodes.is_empty(),
@@ -77,6 +82,9 @@ impl App {
             Cmd::KorSkript => self.script_job.is_none(),
             Cmd::LasIn => self.discover_rx.is_none(),
             Cmd::VlanGrupper => self.canvas.show_groups,
+            Cmd::SpelaIn => !self.rec.recording() && self.applied.is_some() && self.running.is_none(),
+            Cmd::StoppaInspelning | Cmd::Bokmarke => self.rec.recording(),
+            Cmd::Inspelningar => !self.rec.recording(),
             _ => true,
         }
     }
@@ -114,7 +122,12 @@ impl App {
             Cmd::ImporteraCisco => self.open_interop(interop::Kind::Config),
             Cmd::ExporteraClab => self.open_interop(interop::Kind::Clab),
             Cmd::ExporteraAnsible => self.open_interop(interop::Kind::Ansible),
+            Cmd::Netbox => self.open_netbox(),
             Cmd::Ogonblicksbilder => self.open_snapshots(),
+            Cmd::SpelaIn => self.rec_start_clicked(),
+            Cmd::StoppaInspelning => self.rec_stop_clicked(),
+            Cmd::Bokmarke => self.rec_mark_dialog(),
+            Cmd::Inspelningar => self.open_recordings(),
             Cmd::Avsluta => self.request(After::Quit),
             Cmd::Angra => self.undo(),
             Cmd::GorOm => self.redo(),
@@ -148,6 +161,8 @@ impl App {
             Cmd::Azure => self.az.win.open = true,
             Cmd::Containrar => self.ct_open_window(),
             Cmd::Datorer => self.machines.open = true,
+            Cmd::DelaRitningen => self.samtid_share_dialog(),
+            Cmd::AnslutDelad => self.samtid_join_dialog(),
             Cmd::AutoAdress => self.prefs.auto_address = !self.prefs.auto_address,
             Cmd::Kontrollera => {
                 self.problems = validate::validate(&self.topo);
@@ -191,7 +206,7 @@ impl App {
     }
 
     /// Markerar en enhet och flyttar ritytan så att den syns i mitten.
-    fn jump_to(&mut self, id: NodeId) {
+    pub(super) fn jump_to(&mut self, id: NodeId) {
         let Some(pos) = self.topo.node(id).map(|n| n.pos) else {
             return;
         };

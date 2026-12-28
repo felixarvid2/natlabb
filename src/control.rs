@@ -426,6 +426,9 @@ pub enum Edit {
         /// `"zon in:zon ut:protokoll:port:åtgärd[:logga]"` (t.ex.
         /// `"inside:outside:tcp:443:tillåt:logga"`). Ersätter listan.
         firewall_rules: Option<Vec<String>>,
+        /// Bara för VM: nätverkssystemet (`mikrotik`, `opnsense`, `vyos` eller
+        /// `none` för en vanlig VM).
+        vm_system: Option<String>,
         /// Bara för VM: avbild ur katalogen, gästens adresser och gateway.
         vm_image: Option<String>,
         vm_addrs: Option<Vec<String>>,
@@ -1107,6 +1110,17 @@ pub enum Request {
     SnapshotList,
     /// Datorerna i labbet och vilka enheter som ligger på dem (`data`).
     ListMachines,
+    /// Läsning och torrkörning mot det NetBox användaren har sparat (`message`).
+    /// Adress och token kan inte anges, och inget skrivs.
+    Netbox {
+        /// `fetch`: vad NetBox har och vad som skulle ändras i ritningen.
+        /// `export_preview`: vad en lämning skulle göra.
+        action: String,
+        #[serde(default)]
+        site: Option<String>,
+        #[serde(default)]
+        prefix: Option<String>,
+    },
     /// Skillnaden mellan bilden `a` och bilden `b`, eller läget nu utan `b`.
     SnapshotDiff {
         a: String,
@@ -1124,6 +1138,18 @@ pub enum Request {
     },
     /// Sätt ritningen som den var i bilden. Användaren godkänner först.
     SnapshotRestore { name: String },
+    /// Lista inspelningarna bredvid labbfilen.
+    RecordingList,
+    /// Händelserna i en inspelning, och läget `time` sekunder in.
+    RecordingShow {
+        name: String,
+        #[serde(default)]
+        time: Option<f64>,
+    },
+    /// Börja spela in det byggda nätet.
+    RecordingStart,
+    /// Stoppa inspelningen.
+    RecordingStop,
     /// Ritningen som en containerlab-fil eller Ansible-filer (`message`), utan hemligheter.
     Export { format: ExportFormat },
 }
@@ -1144,6 +1170,46 @@ pub enum ExportFormat {
 }
 
 /// Svaret på [`Request::ListMachines`]. ssh-målen lämnas inte ut.
+pub fn recording_list(lab: &std::path::Path) -> Response {
+    match crate::inspelning::list(lab) {
+        Ok((all, _)) => Response {
+            ok: true,
+            message: crate::i18n::trf(format!("{} inspelningar.", all.len())),
+            data: all
+                .iter()
+                .map(|e| {
+                    serde_json::json!({"name": e.name, "seconds": e.seconds, "bytes": e.bytes,
+                        "start": crate::journal::fmt_time(e.start)})
+                })
+                .collect(),
+        },
+        Err(e) => Response {
+            ok: false,
+            message: format!("{e:#}"),
+            data: serde_json::Value::Null,
+        },
+    }
+}
+
+/// Händelserna i inspelningen `name`, och läget vid `time` sekunder.
+pub fn recording_show(lab: &std::path::Path, name: &str, time: Option<f64>) -> Response {
+    let read = || -> anyhow::Result<Response> {
+        let rec = crate::inspelning::Recording::load(&crate::inspelning::path_of(lab, name)?)?;
+        let time = time.map(|s| (s.max(0.0) * 1000.0) as u64);
+        let view = crate::inspelning::uppspelare::view(&rec, time);
+        Ok(Response {
+            ok: true,
+            message: crate::i18n::trl(&view.text()).into_owned(),
+            data: serde_json::to_value(&view)?,
+        })
+    };
+    read().unwrap_or_else(|e| Response {
+        ok: false,
+        message: format!("{e:#}"),
+        data: serde_json::Value::Null,
+    })
+}
+
 pub fn machines_reply(t: &Topology) -> Response {
     let on = |m: Option<u32>| -> Vec<&str> {
         t.nodes
@@ -1356,7 +1422,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 );
             }
             for (id, name, kind) in [(ia, a, ka), (ib, b, kb)] {
-                if kind.is_single_iface() && t.links_of(id).next().is_some() {
+                if kind.is_single_iface()
+                    && t.node(id).is_some_and(|n| n.system().is_none())
+                    && t.links_of(id).next().is_some()
+                {
                     bail!(
                         "\"{name}\" ({}) har bara ett gränssnitt och är redan kopplad.",
                         kind.label()
@@ -2286,6 +2355,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             forward_ports,
             firewall_zones,
             firewall_rules,
+            vm_system,
             vm_image,
             vm_addrs,
             vm_gateway,
@@ -3519,11 +3589,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     );
                 }
             }
-            if (vm_image.is_some() || vm_addrs.is_some() || vm_gateway.is_some() || vm_netboot.is_some())
+            if (vm_system.is_some()
+                || vm_image.is_some()
+                || vm_addrs.is_some()
+                || vm_gateway.is_some()
+                || vm_netboot.is_some())
                 && kind != NodeKind::Vm
             {
                 bail!(
-                    "vm_image, vm_addrs, vm_gateway och vm_netboot gäller bara en VM, inte {}.",
+                    "vm_system, vm_image, vm_addrs, vm_gateway och vm_netboot gäller bara en VM, inte {}.",
                     kind.label()
                 );
             }
@@ -3668,8 +3742,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 let ids: Vec<&str> = crate::vm::catalog().iter().map(|i| i.id).collect();
                 bail!("Okänd avbild \"{img}\". Finns: {}.", ids.join(", "));
             }
+            let system = match vm_system.as_deref().map(str::trim) {
+                None => None,
+                Some("" | "none") => Some(None),
+                Some(s) => Some(Some(crate::model::NetSystem::parse(s).ok_or_else(|| {
+                    anyhow!("Okänt system \"{s}\". Finns: mikrotik, opnsense, vyos, none.")
+                })?)),
+            };
             let n = t.node_mut(id).unwrap();
             let mut parts = Vec::new();
+            if let Some(s) = system {
+                crate::vmsys::set_system(n, s);
+                parts.push(format!("system {}", s.map_or("vanlig VM", |s| s.label())));
+            }
             if let Some(g) = gateway {
                 n.ns.gateway = g.trim().to_string();
                 parts.push(format!("gateway \"{}\"", g.trim()));
@@ -5335,7 +5420,8 @@ pub(crate) fn find_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Resul
         if mine.iface.name == iface {
             let mine_is_a = l.a.node == node;
             // Andra änden äger inställningarna när den här är en VM/ett kort.
-            let target_is_a = if n.kind.is_single_iface() {
+            // Ett nätverkssystems portar har sina egna adresser.
+            let target_is_a = if n.kind.is_single_iface() && n.system().is_none() {
                 !mine_is_a
             } else {
                 mine_is_a
@@ -6677,6 +6763,44 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("Okänd avbild"), "{e}");
+    }
+
+    #[test]
+    fn natverkssystem_far_flera_portar() {
+        let mut t = Topology::default();
+        for (kind, name) in [("Vm", "ros"), ("Switch", "sw1"), ("Switch", "sw2")] {
+            apply(&mut t, json!({"op": "add_device", "kind": kind, "name": name})).unwrap();
+        }
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ros", "vm_system": "mikrotik"}),
+        )
+        .unwrap();
+        for sw in ["sw1", "sw2"] {
+            apply(&mut t, json!({"op": "connect", "a": "ros", "b": sw})).unwrap();
+        }
+        let id = node(&t, "ros").id;
+        assert_eq!(t.links_of(id).count(), 2);
+        let port = crate::vmsys::ports(&t, id)[1].1.iface.name.clone();
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "ros", "iface": port, "addrs": ["10.2.0.1/24"]}),
+        )
+        .unwrap();
+        assert_eq!(crate::vmsys::spec_ports(&t, id)[1], ["10.2.0.1/24"]);
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_device", "name": "ros", "vm_system": "cisco"})
+            )
+            .is_err()
+        );
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ros", "vm_system": "none"}),
+        )
+        .unwrap();
+        assert!(node(&t, "ros").vm.system.is_none());
     }
 
     #[test]

@@ -11,6 +11,12 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SamtidCmd {
+    /// Deltagarna i den delade ritningen och deras roller.
+    Lista,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Visa skalskriptet som bygger topologin.
     Script {
@@ -67,6 +73,16 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Delad ritning: koppla stdin och stdout till den ritning som delas här.
+    /// Körs av gästen genom ssh, och går att låsa en nyckel till med
+    /// `command="natlabb samtid-bro",restrict` i authorized_keys.
+    #[command(name = "samtid-bro")]
+    SamtidBro,
+    /// Delad ritning: `natlabb samtid lista` visar vilka som är med.
+    Samtid {
+        #[command(subcommand)]
+        cmd: SamtidCmd,
+    },
     /// Datorerna i ett labb på flera datorer.
     Machines {
         #[command(subcommand)]
@@ -88,6 +104,22 @@ enum Command {
         /// Skriv rapporten hit. Utan: bredvid FIL med ändelsen .html.
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
+        /// Ta med händelserna i inspelningen med det här namnet.
+        #[arg(long = "inspelning", value_name = "NAMN")]
+        recording: Option<String>,
+    },
+    /// Lista och visa inspelningar av det byggda nätet.
+    Inspelning {
+        #[command(subcommand)]
+        cmd: RecordingCmd,
+    },
+    /// Spela in ett byggt nät i några sekunder. Kräver root.
+    #[command(name = "spela-in")]
+    Record {
+        file: PathBuf,
+        /// Hur länge.
+        #[arg(long = "sekunder", value_name = "N")]
+        seconds: u64,
     },
     /// Läser ett byggt Kubernetes-kluster, t.ex. `natlabb kubectl FIL k3s -- get pods -A`.
     /// Bara läsande kommandon; ändra klustret i serverns konsol. Kräver root.
@@ -152,6 +184,11 @@ enum Command {
         /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
+    },
+    /// NetBox: hämta adressplanen till ritningen och lämna labbets dit.
+    Netbox {
+        #[command(subcommand)]
+        cmd: natlabb::netbox::cli::NetboxCmd,
     },
     /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
     Uppdrag {
@@ -430,6 +467,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: kör en VM med ett nätverkssystem och äger serieporten.
+    #[command(hide = true, name = "vmsys-kor")]
+    VmsysKor {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Sänd en multicastström i det byggda nätet och räkna vad mottagarna får (kräver root).
     Multicast {
         file: PathBuf,
@@ -696,6 +739,24 @@ enum UppdragCmd {
     },
 }
 
+/// Kommandon för inspelningar. De ligger i `<labbfilen>.inspelning/`.
+#[derive(Subcommand)]
+enum RecordingCmd {
+    /// Lista inspelningarna bredvid labbfilen.
+    #[command(name = "lista")]
+    List { file: PathBuf },
+    /// Visa händelserna i en inspelning (filen som `lista` anger).
+    #[command(name = "visa")]
+    Show {
+        file: PathBuf,
+        /// Visa också skillnaden vid den här tiden, i sekunder från början.
+        #[arg(long = "tid", value_name = "SEK")]
+        time: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// Kommandon för ögonblicksbilder. Bilderna ligger i `<FIL>.ogonblick/`.
 #[derive(Subcommand)]
 enum SnapshotCmd {
@@ -908,12 +969,12 @@ macro_rules! say_err {
 mod natlabb_cli {
     use super::{
         AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd,
-        SnapshotCmd, UppdragCmd,
+        RecordingCmd, SamtidCmd, SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::i18n::{english, tr, trf, trl};
-    use natlabb::model::Topology;
+    use natlabb::model::{NodeKind, Topology};
     use natlabb::plan::{self, Plan, PlanOptions};
     use natlabb::preview;
     use natlabb::validate::{self, Problem, Severity};
@@ -1471,7 +1532,6 @@ mod natlabb_cli {
     }
 
     fn azure_node(t: &Topology, device: &str) -> anyhow::Result<natlabb::model::NodeId> {
-        use natlabb::model::NodeKind;
         let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
             let names: Vec<&str> = t
                 .nodes
@@ -1805,9 +1865,20 @@ mod natlabb_cli {
             }
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
             Command::Machines { cmd } => machines_cmd(cmd),
+            Command::SamtidBro => natlabb::samtid::bridge(),
+            Command::Samtid {
+                cmd: SamtidCmd::Lista,
+            } => {
+                for p in natlabb::samtid::list()? {
+                    println!("{}\t{}", p.name, natlabb::i18n::tr(p.role.label()));
+                }
+                Ok(())
+            }
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
-            Command::Report { file, out } => report(&file, out),
+            Command::Report { file, out, recording } => report(&file, out, recording),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
+            Command::Inspelning { cmd } => recording_cmd(cmd),
+            Command::Record { file, seconds } => record(&file, seconds),
             Command::Uppdrag { cmd } => uppdrag_cmd(cmd),
             Command::Klassrum { cmd } => klassrum_cmd(cmd),
             Command::Ovning {
@@ -1830,6 +1901,7 @@ mod natlabb_cli {
                 out,
             } => import_config(&files, &from, out),
             Command::ImportCisco { files, out } => import_config(&files, "cisco", out),
+            Command::Netbox { cmd } => natlabb::netbox::cli::run(cmd),
             Command::Faulttest {
                 file,
                 fel,
@@ -1948,6 +2020,7 @@ mod natlabb_cli {
             Command::FlodeExport { args } => natlabb::flode::export::main(&args),
             Command::FlodeRela { args } => natlabb::flode::collector::relay_main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::VmsysKor { args } => natlabb::vmsys::agent::main(&args),
             Command::Matt {
                 file,
                 query,
@@ -2457,10 +2530,14 @@ mod natlabb_cli {
         Ok(())
     }
 
-    fn report(file: &std::path::Path, out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+    fn report(
+        file: &std::path::Path,
+        out: Option<std::path::PathBuf>,
+        recording: Option<String>,
+    ) -> anyhow::Result<()> {
         let t = Topology::load(file)?;
         let out = out.unwrap_or_else(|| file.with_extension("html"));
-        natlabb::report::write(&t, &out, Some(file))?;
+        natlabb::report::write_with_recording(&t, &out, Some(file), recording.as_deref())?;
         say!("Skrev {}.", out.display());
         Ok(())
     }
@@ -2991,6 +3068,119 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn recording_cmd(cmd: RecordingCmd) -> anyhow::Result<()> {
+        use natlabb::inspelning::{self, Recording, uppspelare};
+        match cmd {
+            RecordingCmd::List { file } => {
+                let (all, bad) = inspelning::list(&file)?;
+                for b in bad {
+                    say_err!("Gick inte att läsa {b}");
+                }
+                if all.is_empty() {
+                    say!("Inga inspelningar.");
+                } else {
+                    let rows: Vec<Vec<String>> = all
+                        .iter()
+                        .map(|e| {
+                            vec![
+                                natlabb::journal::fmt_time(e.start),
+                                inspelning::clock(e.seconds * 1000),
+                                e.path.display().to_string(),
+                            ]
+                        })
+                        .collect();
+                    print!(
+                        "{}",
+                        text_table(&[tr("TID (UTC)"), tr("LÄNGD"), tr("FIL")], &rows)
+                    );
+                }
+            }
+            RecordingCmd::Show { file, time, json } => {
+                let rec = Recording::load(&file)?;
+                let time = time.map(|s| (s.max(0.0) * 1000.0) as u64);
+                let view = uppspelare::view(&rec, time);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&view)?);
+                } else {
+                    print!("{}", trl(&view.text()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Spelar in det byggda nätet i `seconds` sekunder.
+    fn record(file: &std::path::Path, seconds: u64) -> anyhow::Result<()> {
+        use natlabb::inspelning::{self, MAX_MS, Recorder};
+        if !is_root() {
+            bail!("Kör med sudo för att spela in: sudo natlabb spela-in FIL --sekunder N");
+        }
+        let t = Topology::load(file)?;
+        let seconds = seconds.min(MAX_MS / 1000);
+        let names: Vec<String> = t
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_switch() || n.netns().is_some() || n.kind == NodeKind::Host)
+            .map(|n| n.name.clone())
+            .collect();
+        let read = {
+            let (t, names) = (t.clone(), names.clone());
+            move || {
+                let (live, net) = natlabb::snapshot::collect_both(&t, &run_in(&t));
+                (net.is_some(), inspelning::state_from(net.as_ref(), &live, &names))
+            }
+        };
+        let (built, first) = read();
+        if !built {
+            bail!("Nätet är inte byggt. Bygg det först.");
+        }
+        let mut rec = Recorder::create(file, &t, natlabb::journal::now())?;
+        say!("Spelar in i {}. Avbryt med Ctrl+C.", rec.path().display());
+        let run = run_in(&t);
+        let mut spaces: Vec<Option<&str>> = vec![None];
+        spaces.extend(t.nodes.iter().filter_map(|n| n.netns()).map(Some));
+        let start = std::time::Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Slutar när mottagaren är borta.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if tx.send(read().1).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut first = Some(first);
+        let mut last: Option<std::time::Instant> = None;
+        for tick in 1..=seconds + 1 {
+            let mut status = natlabb::status::StatusMap::new();
+            for ns in &spaces {
+                if let Ok(out) = run(&natlabb::status::query_argv(*ns)) {
+                    natlabb::status::parse_into(&mut status, *ns, &out);
+                }
+            }
+            let secs = last.map_or(0.0, |l| l.elapsed().as_secs_f32());
+            last = Some(std::time::Instant::now());
+            rec.status(&t, &status, secs);
+            if let Some(state) = first.take().into_iter().chain(rx.try_iter()).last() {
+                rec.full_reading(state);
+            }
+            let now = start.elapsed().as_millis() as u64;
+            rec.commit(now)?;
+            if rec.stopped().is_some() || tick > seconds {
+                break;
+            }
+            let next = std::time::Duration::from_secs(tick);
+            std::thread::sleep(next.saturating_sub(start.elapsed()));
+        }
+        rec.stop(start.elapsed().as_millis() as u64, "Stoppad")?;
+        if let Some(reason) = rec.stopped().filter(|r| *r != "Stoppad") {
+            say!("{reason}");
+        }
+        say!("Sparade inspelningen {}.", rec.name());
+        Ok(())
+    }
+
     fn left_out(skipped: &[String]) {
         if !skipped.is_empty() {
             say_err!("Följde inte med:");
@@ -3277,7 +3467,7 @@ mod tests {
             ["report", "lab.json", "-o", "r.html"],
         ] {
             match parse(&args).unwrap().cmd {
-                Some(Command::Report { file, out }) => {
+                Some(Command::Report { file, out, .. }) => {
                     assert_eq!(file, PathBuf::from("lab.json"));
                     assert_eq!(out, Some(PathBuf::from("r.html")));
                 }

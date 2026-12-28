@@ -210,10 +210,13 @@ impl App {
         }
         let risky = r.preview.max_risk().is_some_and(|l| l >= RiskLevel::Warning);
         let show = match r.purpose {
-            TxPurpose::Direct => risky,
+            // Även efter att delningen slutat: gästers ändringar byggs aldrig osedda.
+            TxPurpose::Direct => risky || !self.samtid_changed().is_empty(),
             TxPurpose::Build => {
                 risky
                     || r.preview.needs_confirmation
+                    // Gästers ändringar byggs aldrig utan att värden sett dem.
+                    || !self.samtid_changed().is_empty()
                     || (!approved && (r.current.is_some() || !self.prefs.skip_plain_preview))
             }
         };

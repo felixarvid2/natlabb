@@ -581,13 +581,25 @@ pub fn show_script() -> &'static str {
 show() {
     VTYSH_PAGER=cat vtysh --vty_socket "$1" -c "$2"
 }
+# Vakten tar bort policyerna och lägger in dem igen när vägarna ändras (se
+# `srwatch` i FRR-skriptet). Vänta tills den är klar, men aldrig för länge.
+n=0
+settled() {
+    while [ -e "$1/srwatch.busy" ] && [ "$n" -lt 25 ]; do n=$((n + 1)); sleep 0.2; done
+}
+settled "$1"
 echo "--- lfib ---"
 show "$1" "show mpls table json"
 echo "--- vpn ---"
 show "$1" "show bgp ipv4 vpn json"
 show "$1" "show bgp ipv6 vpn json"
 echo "--- policy ---"
-show "$1" "show sr-te policy detail"
+policy=$(show "$1" "show sr-te policy detail")
+if [ -e "$1/srwatch.busy" ]; then
+    settled "$1"
+    policy=$(show "$1" "show sr-te policy detail")
+fi
+echo "$policy"
 true
 "#
 }

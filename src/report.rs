@@ -72,6 +72,16 @@ pub fn html(t: &Topology, created: &str) -> String {
 
 /// Skriver rapporten till `out`. Labbfilen `lab` skrivs aldrig över.
 pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()> {
+    write_with_recording(t, out, lab, None)
+}
+
+/// Som [`write`], med händelserna ur inspelningen `recording` sist.
+pub fn write_with_recording(
+    t: &Topology,
+    out: &Path,
+    lab: Option<&Path>,
+    recording: Option<&str>,
+) -> anyhow::Result<()> {
     let same = |a: &Path, b: &Path| {
         a == b
             || matches!(
@@ -95,7 +105,44 @@ pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()>
             text.insert_str(at, &part);
         }
     }
+    if let Some(name) = recording {
+        let lab = lab.context("Spara ritningen först, inspelningarna ligger bredvid den.")?;
+        let rec = crate::inspelning::Recording::load(&crate::inspelning::path_of(lab, name)?)?;
+        if let Some(at) = text.rfind("</body>") {
+            let part = recorded_events(&rec, t);
+            text.insert_str(at, &part);
+        }
+    }
     std::fs::write(out, text).with_context(|| format!("kunde inte skriva {}", out.display()))
+}
+
+/// Avsnittet med händelserna i en inspelning. Filen kan ha ändrats för hand,
+/// så hemligheterna i ritningen stryks en gång till.
+fn recorded_events(rec: &crate::inspelning::Recording, t: &Topology) -> String {
+    let secrets = crate::assistant::mask::secrets(t);
+    let mut o = format!("<h2>{}</h2>\n", tr("Händelser i inspelningen"));
+    let _ = writeln!(
+        o,
+        "<p>{}, {}</p>",
+        esc(&crate::journal::fmt_time(rec.header.start)),
+        esc(&crate::inspelning::clock(rec.duration))
+    );
+    o.push_str("<table>\n");
+    for e in &rec.events {
+        let mut text = trl(&e.text).into_owned();
+        for s in &secrets {
+            text = text.replace(s.as_str(), crate::assistant::mask::HIDDEN);
+        }
+        let _ = writeln!(
+            o,
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&crate::inspelning::clock(e.t)),
+            esc(tr(e.kind.label())),
+            esc(&text)
+        );
+    }
+    o.push_str("</table>\n");
+    o
 }
 
 /// Avsnittet om feltest, om någon sparad körning ska med.
@@ -339,7 +386,7 @@ fn addresses(o: &mut String, t: &Topology) {
             }
         }
         let guest = match n.kind {
-            NodeKind::Vm => addrs(&n.vm.addrs),
+            NodeKind::Vm => addrs(&crate::vmsys::guest_addrs(t, n)),
             NodeKind::Azure => addrs(&n.azure.addrs),
             _ => String::new(),
         };

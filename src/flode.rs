@@ -210,6 +210,11 @@ pub fn interfaces(t: &Topology, n: &Node, f: &FlowExport) -> Vec<String> {
         .collect();
     let mut v = if chosen.is_empty() {
         link_interfaces(t, n.id)
+    } else if n.kind.is_switch() {
+        // Exportören för en switch kör på datorn själv. Där finns också datorns egna nätkort, så
+        // bara switchens portar får mätas.
+        let have = link_interfaces(t, n.id);
+        chosen.into_iter().filter(|i| have.contains(i)).collect()
     } else {
         chosen
     };
