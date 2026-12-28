@@ -17,6 +17,7 @@
 - **IoT-nät med MQTT:** en mäklare (Mosquitto) med TLS, användare och ACL, sensorer som skickar mätvärden, styrdon (lampa, fläkt, lås, ventil), regler, fönstret IoT och `natlabb iot`.
 - **Mer Kubernetes:** Ingress med värdnamn, åtkomstregler mellan appar (NetworkPolicy) med en knapp som provar dem, volymer som finns kvar när en app startas om, och kluster med tre eller fem servrar.
 - **NetBox:** rita ett nät efter ditt NetBox (3.7 och 4.x) eller uppdatera adresserna i en ritning, och lämna labbets prefix, VLAN och adresser dit efter en torrkörning (Arkiv, NetBox; `natlabb netbox`).
+- **Flera i samma ritning:** dela ritningen, släpp in andra som ansluter med ssh, och se varandras ändringar, markeringar och muspekare. Gäster ser inga lösenord och kan inte bygga.
 
 ## 0.12.0
 

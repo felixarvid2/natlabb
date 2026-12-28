@@ -710,8 +710,24 @@ pub fn ssh_args(target: &str) -> Vec<String> {
 /// ändå användarens egna nycklar och `~/.ssh/config`.
 pub fn ssh_command(target: &str) -> Result<Command, String> {
     valid_target(target)?;
-    let mut c = Command::new(ssh_program());
+    let mut c = as_user(Command::new(ssh_program()));
     c.args(ssh_args(target));
+    Ok(c)
+}
+
+/// `ssh` till `target` för ett annat kommando än hjälpprocessen (utan `sudo`), med samma
+/// kontroll av målet och samma val för nycklar och värdnyckel.
+pub fn ssh_to(target: &str, remote: &[&str]) -> Result<Command, String> {
+    valid_target(target)?;
+    let mut c = as_user(Command::new(ssh_program()));
+    let mut args = ssh_args(target);
+    args.truncate(args.len() - 4);
+    c.args(args).args(remote);
+    Ok(c)
+}
+
+/// Under `sudo` körs `ssh` som den vanliga användaren, med dennes nycklar.
+fn as_user(mut c: Command) -> Command {
     // SAFETY: geteuid har inga förutsättningar.
     if unsafe { libc::geteuid() } == 0
         && let Some((uid, gid, user, home)) = sudo_user()
@@ -723,7 +739,7 @@ pub fn ssh_command(target: &str) -> Result<Command, String> {
             .env("USER", &user)
             .env("LOGNAME", &user);
     }
-    Ok(c)
+    c
 }
 
 /// Användaren bakom `sudo`: (uid, gid, namn, hemkatalog).

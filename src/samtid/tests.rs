@@ -1,0 +1,776 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
+
+use super::guest::Doc;
+use super::host::{Host, Note};
+use super::ops::{self, Coll, Obj, Op};
+use super::rights;
+use super::{ClientMsg, PROTO, Role, ServerMsg};
+use crate::model::{Appliance, NodeKind, Route, Topology};
+
+fn temp() -> std::path::PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "natlabb-samtid-{}-{}/s.sock",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ))
+}
+
+struct Server {
+    host: Host,
+    t: Topology,
+    conns: u64,
+}
+
+impl Server {
+    fn new(t: Topology) -> Server {
+        let mut host = Host::start_at(&temp(), "Värd", &t).unwrap();
+        host.host_ifaces = ["lo", "eth0", "enp3s0"].map(String::from).into();
+        Server { host, t, conns: 0 }
+    }
+
+    fn tick(&mut self) -> Vec<Note> {
+        self.host.tick(&mut self.t)
+    }
+}
+
+/// En gäst utan uttag: meddelandena ligger i köer tills provet för dem vidare.
+struct Client {
+    conn: u64,
+    rx: Receiver<String>,
+    inbox: VecDeque<ServerMsg>,
+    outbox: VecDeque<ClientMsg>,
+    doc: Doc,
+    t: Topology,
+    rev: u64,
+    id: u32,
+    token: String,
+    notices: Vec<String>,
+}
+
+impl Client {
+    fn join(s: &mut Server, name: &str, role: Role) -> Client {
+        s.conns += 1;
+        let token = format!("{:032}", s.conns);
+        let conn = s.conns;
+        let rx = s.host.fake_join(conn, PROTO, name, &token);
+        s.tick();
+        let id = s.host.waiting().last().expect("väntar").0;
+        s.host.approve(id, role, &mut s.t);
+        let mut c = Client {
+            conn,
+            rx,
+            inbox: VecDeque::new(),
+            outbox: VecDeque::new(),
+            doc: Doc::default(),
+            t: Topology::default(),
+            rev: 0,
+            id,
+            token,
+            notices: Vec::new(),
+        };
+        c.drain();
+        while c.handle() {}
+        c
+    }
+
+    fn drain(&mut self) {
+        while let Ok(s) = self.rx.try_recv() {
+            self.inbox.push_back(serde_json::from_str(&s).unwrap());
+        }
+    }
+
+    /// Det ändrade i `t` blir ett meddelande på väg.
+    fn flush(&mut self) {
+        for (seq, ops) in self.doc.local(&self.t) {
+            self.outbox.push_back(ClientMsg::Ops {
+                seq,
+                base: self.rev,
+                ops,
+            });
+        }
+    }
+
+    fn handle(&mut self) -> bool {
+        self.flush();
+        let Some(m) = self.inbox.pop_front() else {
+            return false;
+        };
+        match m {
+            ServerMsg::Welcome {
+                rev,
+                doc,
+                ids,
+                last_seq,
+                ..
+            } => {
+                self.rev = rev;
+                if self.t.next_id == 1 {
+                    self.t.next_id = ids.0;
+                }
+                let (resend, _) = self.doc.welcome(doc, last_seq, &mut self.t);
+                for (seq, ops) in resend {
+                    self.outbox.push_back(ClientMsg::Ops { seq, base: rev, ops });
+                }
+            }
+            ServerMsg::Change { rev, ops, ack, .. } => {
+                self.rev = rev;
+                self.doc.change(&ops, ack, &mut self.t);
+            }
+            ServerMsg::Notice { text } => self.notices.push(text),
+            ServerMsg::Error { message } => self.notices.push(message),
+            _ => {}
+        }
+        true
+    }
+
+    fn send(&mut self, s: &mut Server) -> bool {
+        let Some(m) = self.outbox.pop_front() else {
+            return false;
+        };
+        s.host.fake_msg(self.conn, m);
+        s.tick();
+        true
+    }
+
+    /// Skickar och tar emot tills inget är på väg.
+    fn settle(&mut self, s: &mut Server) {
+        loop {
+            self.flush();
+            let sent = self.send(s);
+            s.tick();
+            self.drain();
+            if !self.handle() && !sent && self.outbox.is_empty() {
+                break;
+            }
+        }
+    }
+}
+
+fn settle(s: &mut Server, c: &mut [Client]) {
+    for _ in 0..3 {
+        for c in c.iter_mut() {
+            c.settle(s);
+        }
+    }
+}
+
+type Edit = Box<dyn FnOnce(&mut Topology)>;
+
+fn lab() -> Topology {
+    let mut t = Topology {
+        name: "labb".into(),
+        ..Default::default()
+    };
+    let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+    let sw = t.add_node(NodeKind::Switch, [100.0, 0.0]);
+    let pc = t.add_node(NodeKind::Pc, [200.0, 0.0]);
+    t.add_link(r, sw);
+    t.add_link(sw, pc);
+    t
+}
+
+/// Ritningen som gästerna ser den, utan räknaren.
+fn seen(t: &Topology) -> serde_json::Value {
+    let mut v = ops::doc(t);
+    v.as_object_mut().unwrap().remove("next_id");
+    v
+}
+
+fn assert_same(s: &Server, c: &[Client]) {
+    let mut host = rights::view(&s.t);
+    host.as_object_mut().unwrap().remove("next_id");
+    for c in c {
+        assert_eq!(seen(&c.t), host, "gäst {}", c.id);
+        assert_eq!(c.doc.pending(), 0);
+    }
+}
+
+fn node<'a>(t: &'a mut Topology, name: &str) -> &'a mut crate::model::Node {
+    t.nodes.iter_mut().find(|n| n.name == name).unwrap()
+}
+
+#[test]
+fn skillnad_och_tillampning() {
+    let a = lab();
+    let mut b = a.clone();
+    node(&mut b, "r1").ns.gateway = "10.0.0.1".into();
+    node(&mut b, "pc1").pos = [5.0, 6.0];
+    b.remove_node(2);
+    let n = b.add_node(NodeKind::Pc, [1.0, 1.0]);
+    b.add_link(1, n);
+    b.name = "nytt".into();
+    let mut d = ops::doc(&a);
+    for c in ops::diff(&ops::doc(&a), &ops::doc(&b)) {
+        assert!(
+            ops::apply(&mut d, &c.op) || matches!(c.op, Op::Remove { .. }),
+            "{:?}",
+            c.op
+        );
+    }
+    let mut got = ops::topology(&d).unwrap();
+    got.next_id = b.next_id;
+    assert_eq!(ops::doc(&got), ops::doc(&b));
+}
+
+#[test]
+fn olika_falt_slas_ihop_och_samma_falt_sista_vinner() {
+    let mut s = Server::new(lab());
+    let mut a = Client::join(&mut s, "Anna", Role::Edit);
+    let mut b = Client::join(&mut s, "Bo", Role::Edit);
+    node(&mut a.t, "r1").ns.gateway = "10.0.0.1".into();
+    node(&mut b.t, "r1").ns.nameservers = vec!["10.0.0.2".into()];
+    a.flush();
+    b.flush();
+    let mut c = [a, b];
+    settle(&mut s, &mut c);
+    assert_eq!(node(&mut s.t, "r1").ns.gateway, "10.0.0.1");
+    assert_eq!(node(&mut s.t, "r1").ns.nameservers, ["10.0.0.2"]);
+    assert_same(&s, &c);
+    node(&mut c[0].t, "r1").ns.gateway = "10.0.0.7".into();
+    node(&mut c[1].t, "r1").ns.gateway = "10.0.0.8".into();
+    c[0].flush();
+    c[1].flush();
+    settle(&mut s, &mut c);
+    assert_eq!(node(&mut s.t, "r1").ns.gateway, "10.0.0.8");
+    assert!(
+        c[0].notices.iter().any(|n| n.contains("Bo ändrade samma sak")),
+        "{:?}",
+        c[0].notices
+    );
+    assert!(c[1].notices.is_empty(), "{:?}", c[1].notices);
+    assert_same(&s, &c);
+}
+
+#[test]
+fn borttagning_vinner_och_namn_och_id_krockar_inte() {
+    let mut s = Server::new(lab());
+    let a = Client::join(&mut s, "Anna", Role::Edit);
+    let b = Client::join(&mut s, "Bo", Role::Edit);
+    let mut c = [a, b];
+    let pc = c[0].t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+    c[0].t.remove_node(pc);
+    node(&mut c[1].t, "pc1").ns.gateway = "10.0.0.1".into();
+    c[0].flush();
+    c[1].flush();
+    settle(&mut s, &mut c);
+    assert!(s.t.node(pc).is_none());
+    assert!(
+        c[1].notices.iter().any(|n| n.contains("pc1 togs bort av Anna")),
+        "{:?}",
+        c[1].notices
+    );
+    assert_same(&s, &c);
+    // Båda lägger till en dator och en kabel till samma switch samtidigt.
+    for c in &mut c {
+        let sw = c.t.nodes.iter().find(|n| n.name == "br1").unwrap().id;
+        let n = c.t.add_node(NodeKind::Pc, [0.0, 50.0]);
+        c.t.add_link(n, sw);
+        c.flush();
+    }
+    settle(&mut s, &mut c);
+    let names: std::collections::HashSet<_> = s.t.nodes.iter().map(|n| n.name.clone()).collect();
+    assert_eq!(names.len(), s.t.nodes.len(), "{names:?}");
+    assert_eq!(s.t.nodes.len(), 4);
+    assert_eq!(s.t.links.len(), 3);
+    let sw_ports: std::collections::HashSet<_> =
+        s.t.links
+            .iter()
+            .flat_map(|l| [&l.a, &l.b])
+            .filter(|e| e.node == 2)
+            .map(|e| e.iface.name.clone())
+            .collect();
+    assert_eq!(sw_ports.len(), 3, "{sw_ports:?}");
+    assert_same(&s, &c);
+    // Värdens nya enheter krockar inte heller.
+    let n = s.t.add_node(NodeKind::Pc, [9.0, 9.0]);
+    assert!(c.iter().all(|c| c.t.node(n).is_none()));
+    s.tick();
+    settle(&mut s, &mut c);
+    assert_same(&s, &c);
+}
+
+#[test]
+fn slumpade_operationer_slutar_lika() {
+    for seed in [1u64, 7, 4711, 90210] {
+        let mut x = seed;
+        let mut rnd = move |n: usize| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) as usize % n.max(1)
+        };
+        let mut s = Server::new(lab());
+        let mut c: Vec<Client> = ["Anna", "Bo", "Cia"]
+            .iter()
+            .map(|n| Client::join(&mut s, n, Role::Edit))
+            .collect();
+        for _ in 0..600 {
+            let who = rnd(c.len());
+            match rnd(6) {
+                0 => mutate(&mut c[who].t, &mut rnd),
+                1 => {
+                    mutate(&mut s.t, &mut rnd);
+                    s.tick();
+                }
+                2 => {
+                    c[who].flush();
+                    c[who].send(&mut s);
+                }
+                _ => {
+                    c[who].drain();
+                    c[who].handle();
+                }
+            }
+        }
+        settle(&mut s, &mut c);
+        assert_same(&s, &c);
+        assert!(
+            s.t.links
+                .iter()
+                .all(|l| s.t.node(l.a.node).is_some() && s.t.node(l.b.node).is_some())
+        );
+    }
+}
+
+fn mutate(t: &mut Topology, rnd: &mut impl FnMut(usize) -> usize) {
+    let pick = |t: &Topology, i: usize| t.nodes.get(i % t.nodes.len().max(1)).map(|n| n.id);
+    let id = pick(t, rnd(100));
+    match rnd(8) {
+        0 => {
+            let kind = [NodeKind::Pc, NodeKind::Router, NodeKind::Switch][rnd(3)];
+            t.add_node(kind, [rnd(500) as f32, rnd(500) as f32]);
+        }
+        1 if t.nodes.len() > 2 => {
+            if let Some(id) = id {
+                t.remove_node(id);
+            }
+        }
+        2 => {
+            if let (Some(a), Some(b)) = (id, pick(t, rnd(100)))
+                && a != b
+            {
+                t.add_link(a, b);
+            }
+        }
+        3 if !t.links.is_empty() => {
+            let l = t.links[rnd(t.links.len())].id;
+            t.remove_link(l);
+        }
+        4 => {
+            if let Some(n) = id.and_then(|i| t.node_mut(i)) {
+                n.pos = [rnd(500) as f32, rnd(500) as f32];
+            }
+        }
+        5 => {
+            if let Some(n) = id.and_then(|i| t.node_mut(i)) {
+                n.ns.gateway = format!("10.0.0.{}", rnd(250));
+            }
+        }
+        6 => {
+            if let Some(n) = id.and_then(|i| t.node_mut(i)) {
+                n.ns.routes.push(Route {
+                    dest: format!("10.{}.0.0/24", rnd(250)),
+                    ..Default::default()
+                });
+            }
+        }
+        _ => {
+            if !t.links.is_empty() {
+                let i = rnd(t.links.len());
+                t.links[i].a.iface.mtu = Some(1000 + rnd(500) as u32);
+            }
+        }
+    }
+}
+
+/// Gästens ändring nekas: värden och gästens ritning är oförändrade.
+fn refused(s: &mut Server, c: &mut Client, change: impl FnOnce(&mut Topology)) -> String {
+    let before = s.t.nodes.clone();
+    let links = s.t.links.clone();
+    c.notices.clear();
+    change(&mut c.t);
+    c.settle(s);
+    assert_eq!(s.t.nodes, before);
+    assert_eq!(s.t.links, links);
+    assert_same(s, std::slice::from_ref(c));
+    c.notices.join(" ")
+}
+
+#[test]
+fn gasten_far_inte_ta_bort_det_som_nar_varddatorn() {
+    let mut t = lab();
+    let sw = t.nodes.iter().find(|n| n.name == "br1").unwrap().id;
+    let mut locked: Vec<u32> = [NodeKind::External, NodeKind::Azure, NodeKind::Container]
+        .into_iter()
+        .map(|kind| t.add_node(kind, [0.0, 90.0]))
+        .collect();
+    let root = t.add_node(NodeKind::Pc, [0.0, 180.0]);
+    t.node_mut(root).unwrap().ns.in_root = true;
+    locked.push(root);
+    let cables: Vec<u32> = locked.iter().map(|&n| t.add_link(n, sw)).collect();
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    // `refused` ser också att gästen får tillbaka det borttagna.
+    for (&n, &cable) in locked.iter().zip(&cables) {
+        let said = refused(&mut s, &mut c, |t| t.remove_node(n));
+        assert!(said.contains("får inte ändra"), "{said}");
+        let said = refused(&mut s, &mut c, |t| t.links.retain(|l| l.id != cable));
+        assert!(said.contains("kablar till"), "{said}");
+        assert!(c.t.node(n).is_some() && c.t.links.iter().any(|l| l.id == cable));
+    }
+    // Switchen har kablar dit, så den går inte heller att ta bort.
+    assert!(!refused(&mut s, &mut c, |t| t.remove_node(sw)).is_empty());
+    // Ny kabel dit går inte heller.
+    let pc = c.t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+    let container = locked[2];
+    let said = refused(&mut s, &mut c, |t| {
+        t.add_link(pc, container);
+    });
+    assert!(said.contains("kablar till"), "{said}");
+    // Vanliga enheter och deras kablar går att ta bort.
+    c.t.remove_node(pc);
+    c.settle(&mut s);
+    assert!(s.t.node(pc).is_none());
+    assert_same(&s, std::slice::from_ref(&c));
+}
+
+#[test]
+fn gasten_far_inte_det_som_nar_varddatorn() {
+    let mut t = lab();
+    let ext = t.add_node(NodeKind::External, [0.0, 90.0]);
+    node(&mut t, "ext1").name = "enp3s0".into();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let privileged = |t: &mut Topology| {
+        t.add_appliance(Appliance::Kubernetes, [1.0, 1.0]);
+    };
+    assert!(refused(&mut s, &mut c, privileged).contains("containrar"));
+    for kind in [NodeKind::Container, NodeKind::External, NodeKind::Azure] {
+        assert!(
+            !refused(&mut s, &mut c, |t| {
+                t.add_node(kind, [1.0, 1.0]);
+            })
+            .is_empty()
+        );
+    }
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "sql",
+            Box::new(move |t| {
+                t.node_mut(db).unwrap().ns.services[0].sql = "COPY x TO PROGRAM 'id'".into();
+            }),
+        ),
+        (
+            "data_id",
+            Box::new(move |t| {
+                t.node_mut(db).unwrap().ns.services[0].data_id = "annan".into();
+            }),
+        ),
+        (
+            "ns.nft",
+            Box::new(|t| node(t, "r1").ns.nft = "include \"x\"".into()),
+        ),
+        ("in_root", Box::new(|t| node(t, "r1").ns.in_root = true)),
+        (
+            "vm",
+            Box::new(|t| {
+                let id = t.add_node(NodeKind::Vm, [1.0, 1.0]);
+                t.node_mut(id).unwrap().vm.extra_args = "-drive file=x".into();
+            }),
+        ),
+        (
+            "vm",
+            Box::new(|t| {
+                let id = t.add_node(NodeKind::Vm, [1.0, 1.0]);
+                t.node_mut(id).unwrap().vm.disk = "/dev/sda".into();
+            }),
+        ),
+        (
+            "switch.vxlans",
+            Box::new(|t| {
+                node(t, "br1").switch.vxlans.push(Default::default());
+            }),
+        ),
+        (
+            "befintliga kort",
+            Box::new(move |t| {
+                t.add_link(ext, 2);
+            }),
+        ),
+        (
+            "når värddatorn",
+            Box::new(move |t| {
+                t.node_mut(ext).unwrap().name = "wlan0".into();
+            }),
+        ),
+        (
+            "egna gränssnitt",
+            Box::new(|t| node(t, "br1").name = "eth0".into()),
+        ),
+        (
+            "egna gränssnitt",
+            Box::new(|t| t.links[0].b.iface.name = "enp3s0".into()),
+        ),
+        ("Ogiltigt namn", Box::new(|t| node(t, "pc1").name = "../x".into())),
+        (
+            "radbrytningar",
+            Box::new(|t| node(t, "r1").ns.gateway = "1.1.1.1\nhostname x".into()),
+        ),
+        (
+            "sökvägar",
+            Box::new(|t| node(t, "r1").ns.domain_name = "/etc/shadow".into()),
+        ),
+        (
+            "PXE",
+            Box::new(|t| {
+                node(t, "r1").ns.dhcp_servers.push(crate::model::DhcpServer {
+                    pxe: Some(crate::model::PxeBoot {
+                        kernel: "vmlinuz".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }),
+        ),
+        ("\"name\"", Box::new(|t| t.name = "annat".into())),
+        (
+            "\"machines\"",
+            Box::new(|t| {
+                t.machines.push(crate::machines::Machine {
+                    id: 1,
+                    name: "x".into(),
+                    ssh: "x@y".into(),
+                    address: "10.0.0.1".into(),
+                });
+            }),
+        ),
+        (
+            "\"clusters\"",
+            Box::new(|t| {
+                crate::k8s::cluster_mut(t, "k");
+            }),
+        ),
+    ];
+    for (why, change) in cases {
+        let said = refused(&mut s, &mut c, change);
+        assert!(said.contains(why), "{why}: {said}");
+    }
+    // Att flytta en enhet som når datorn går bra, och att ta bort en egen och ångra.
+    c.t.node_mut(ext).unwrap().pos = [7.0, 7.0];
+    c.settle(&mut s);
+    assert_eq!(s.t.node(ext).unwrap().pos, [7.0, 7.0]);
+    let pc = node(&mut c.t, "pc1").clone();
+    c.t.remove_node(pc.id);
+    c.settle(&mut s);
+    assert!(s.t.node(pc.id).is_none());
+    c.t.nodes.push(pc.clone());
+    c.notices.clear();
+    c.settle(&mut s);
+    assert!(s.t.node(pc.id).is_some(), "{:?}", c.notices);
+    assert_same(&s, std::slice::from_ref(&c));
+}
+
+#[test]
+fn hemligheter_stannar_hos_varden() {
+    let (mut t, planted) = crate::assistant::mask::tests::lab_with_secrets();
+    node(&mut t, "br1").name = "br1".into();
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let shown = serde_json::to_string(&c.t).unwrap() + &serde_json::to_string(c.doc.server()).unwrap();
+    for p in &planted {
+        assert!(!shown.contains(p), "{p} syns");
+    }
+    // Ändring intill en hemlighet behåller värdens värde.
+    let real = s.t.clone();
+    let db =
+        c.t.nodes
+            .iter()
+            .position(|n| n.appliance == Appliance::Databasserver)
+            .unwrap();
+    c.t.nodes[db].ns.services[0].port = 5433;
+    c.settle(&mut s);
+    let id = c.t.nodes[db].id;
+    let svc = &s.t.node(id).unwrap().ns.services[0];
+    assert_eq!(svc.port, 5433, "{:?}", c.notices);
+    assert_eq!(svc.db_password, real.node(id).unwrap().ns.services[0].db_password);
+    assert_eq!(svc.sql, real.node(id).unwrap().ns.services[0].sql);
+    // En dold hemlighet går inte att flytta till ett synligt fält.
+    let said = refused(&mut s, &mut c, |t| {
+        t.nodes[db].ns.domain_name = "[dold]".into();
+    });
+    assert!(said.contains("[dold]"), "{said}");
+    let said = refused(&mut s, &mut c, |t| {
+        t.nodes[db].ns.services[0].database = "[dold]".into();
+    });
+    assert!(said.contains("[dold]"), "{said}");
+    // Ett nytt lösenord går att sätta, och döljs genast.
+    c.t.nodes[db].ns.services[0].db_password = "nyttlosen".into();
+    c.settle(&mut s);
+    assert_eq!(s.t.node(id).unwrap().ns.services[0].db_password, "nyttlosen");
+    assert_eq!(c.t.nodes[db].ns.services[0].db_password, "[dold]");
+}
+
+#[test]
+fn bara_titta_och_fel_version_och_block() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Titt", Role::View);
+    let before = s.t.nodes.clone();
+    node(&mut c.t, "pc1").pos = [1.0, 2.0];
+    c.settle(&mut s);
+    assert_eq!(s.t.nodes, before);
+    assert!(
+        c.notices.iter().any(|n| n.contains("bara titta")),
+        "{:?}",
+        c.notices
+    );
+    assert_same(&s, std::slice::from_ref(&c));
+    // Fel version.
+    let rx = s.host.fake_join(99, PROTO + 1, "Gammal", &"x".repeat(32));
+    s.tick();
+    assert!(rx.try_recv().unwrap().contains("protokollversion"));
+    assert!(s.host.waiting().is_empty());
+    // Ett id utanför det utlånade blocket.
+    s.host.set_role(c.id, Role::Edit);
+    c.drain();
+    while c.handle() {}
+    c.t.next_id = 1_000_000;
+    let said = refused(&mut s, &mut c, |t| {
+        t.add_node(NodeKind::Pc, [0.0, 0.0]);
+    });
+    assert!(said.contains("hör inte till dig"), "{said}");
+}
+
+#[test]
+fn hogst_atta_och_frankoppling() {
+    let mut s = Server::new(lab());
+    let mut all: Vec<Client> = (0..super::MAX_GUESTS)
+        .map(|i| Client::join(&mut s, &format!("G{i}"), Role::View))
+        .collect();
+    assert_eq!(s.host.people().len(), super::MAX_GUESTS + 1);
+    let _rx = s.host.fake_join(100, PROTO, "Nio", &"n".repeat(32));
+    s.tick();
+    let id = s.host.waiting()[0].0;
+    s.host.approve(id, Role::Edit, &mut s.t);
+    assert_eq!(s.host.people().len(), super::MAX_GUESTS + 1);
+    s.host.kick(all[0].id, "Hej då.");
+    all[0].drain();
+    assert!(matches!(all[0].inbox.back(), Some(ServerMsg::Kicked { .. })));
+    // Samma nyckel efter bortkoppling måste godkännas igen.
+    let _rx = s.host.fake_join(101, PROTO, "G0", &all[0].token);
+    s.tick();
+    assert!(s.host.waiting().iter().any(|w| w.1.starts_with("G0")));
+}
+
+#[test]
+fn aterkoppling_skickar_inte_om_det_som_tagits_emot() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Anna", Role::Edit);
+    // Ändringen når värden men kvitteringen aldrig gästen.
+    c.t.add_node(NodeKind::Pc, [1.0, 1.0]);
+    c.flush();
+    c.send(&mut s);
+    // En till hinner aldrig iväg, och värden ändrar ett av fälten under tiden.
+    node(&mut c.t, "r1").ns.gateway = "10.0.0.1".into();
+    node(&mut c.t, "r1").ns.domain_name = "lab".into();
+    c.flush();
+    c.outbox.clear();
+    c.inbox.clear();
+    while c.rx.try_recv().is_ok() {}
+    s.host.fake_gone(c.conn);
+    node(&mut s.t, "r1").ns.gateway = "10.0.0.99".into();
+    s.tick();
+    s.conns += 1;
+    c.conn = s.conns;
+    c.rx = s.host.fake_join(c.conn, PROTO, "Anna", &c.token);
+    s.tick();
+    assert!(s.host.waiting().is_empty(), "samma nyckel släpps in direkt");
+    c.settle(&mut s);
+    assert_eq!(s.t.nodes.len(), 4, "datorn lades bara till en gång");
+    assert_eq!(node(&mut s.t, "r1").ns.gateway, "10.0.0.99");
+    assert_eq!(node(&mut s.t, "r1").ns.domain_name, "lab");
+    assert_same(&s, std::slice::from_ref(&c));
+}
+
+#[test]
+fn angra_tar_bara_egna_andringar() {
+    let t = lab();
+    let mut mine = t.clone();
+    node(&mut mine, "r1").ns.gateway = "10.0.0.1".into();
+    node(&mut mine, "pc1").ns.gateway = "10.0.0.2".into();
+    let n = mine.add_node(NodeKind::Pc, [0.0, 0.0]);
+    let group = ops::diff(&ops::doc(&t), &ops::doc(&mine));
+    // Någon annan ändrar sedan en av sakerna.
+    let mut now = mine.clone();
+    node(&mut now, "pc1").ns.gateway = "10.0.0.3".into();
+    let mut doc = ops::doc(&now);
+    let (redo, skipped) = ops::revert(&mut doc, &group);
+    assert_eq!(skipped, 1);
+    let mut back = ops::topology(&doc).unwrap();
+    assert!(back.node(n).is_none());
+    assert_eq!(node(&mut back, "r1").ns.gateway, "");
+    assert_eq!(node(&mut back, "pc1").ns.gateway, "10.0.0.3");
+    // Gör om.
+    let (_, skipped) = ops::revert(&mut doc, &redo);
+    assert_eq!(skipped, 0);
+    assert!(ops::topology(&doc).unwrap().node(n).is_some());
+    let _ = (Obj::Lab, Coll::Nodes);
+}
+
+#[test]
+fn trasiga_och_jattestora_meddelanden_i_uttaget() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let path = temp();
+    let mut t = lab();
+    let mut host = Host::start_at(&path, "Värd", &t).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    let hello = format!(
+        "{{\"t\":\"hello\",\"proto\":{PROTO},\"name\":\"{}\",\"token\":\"{}\"}}\n",
+        "a\\u0007".repeat(100),
+        "t".repeat(32)
+    );
+    let join = |host: &mut Host, t: &mut Topology, token: &str| {
+        let mut s = UnixStream::connect(&path).unwrap();
+        s.write_all(hello.replace(&"t".repeat(32), token).as_bytes())
+            .unwrap();
+        let r = BufReader::new(s.try_clone().unwrap());
+        for _ in 0..500 {
+            host.tick(t);
+            if !host.waiting().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (s, r)
+    };
+    let (mut s, mut r) = join(&mut host, &mut t, &"u".repeat(32));
+    let (_, name, _) = host.waiting()[0].clone();
+    assert_eq!(name.chars().count(), super::MAX_NAME);
+    assert!(!name.chars().any(char::is_control));
+    // Skräp tål servern, men inte en jätterad.
+    s.write_all(b"{trasig\n[1,2]\n\"x\"\n").unwrap();
+    let big = vec![b'x'; super::MAX_FROM_GUEST + 10];
+    let _ = s.write_all(&big);
+    let _ = s.write_all(b"\n");
+    let mut said = String::new();
+    let mut line = String::new();
+    while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+        said.push_str(&line);
+        line.clear();
+    }
+    assert!(said.contains("för stort"), "{said}");
+    // Listan lämnas inte ut genom bron.
+    let mut s = UnixStream::connect(&path).unwrap();
+    s.write_all(b"{\"bridge\":{\"ssh\":\"x\"}}\n{\"t\":\"list\"}\n")
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    assert!(line.contains("Ogiltig"), "{line}");
+}

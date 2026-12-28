@@ -67,7 +67,12 @@ impl App {
     }
 
     pub(super) fn cmd_enabled(&self, cmd: Cmd) -> bool {
+        if !self.samtid_allows(cmd) {
+            return false;
+        }
         match cmd {
+            Cmd::Angra if self.samtid_active() => self.samtid_can_undo(false),
+            Cmd::GorOm if self.samtid_active() => self.samtid_can_undo(true),
             Cmd::Angra => !self.undo.is_empty(),
             Cmd::GorOm => !self.redo.is_empty(),
             Cmd::Ordna => !self.topo.nodes.is_empty(),
@@ -149,6 +154,8 @@ impl App {
             Cmd::Azure => self.az.win.open = true,
             Cmd::Containrar => self.ct_open_window(),
             Cmd::Datorer => self.machines.open = true,
+            Cmd::DelaRitningen => self.samtid_share_dialog(),
+            Cmd::AnslutDelad => self.samtid_join_dialog(),
             Cmd::AutoAdress => self.prefs.auto_address = !self.prefs.auto_address,
             Cmd::Kontrollera => {
                 self.problems = validate::validate(&self.topo);
@@ -192,7 +199,7 @@ impl App {
     }
 
     /// Markerar en enhet och flyttar ritytan så att den syns i mitten.
-    fn jump_to(&mut self, id: NodeId) {
+    pub(super) fn jump_to(&mut self, id: NodeId) {
         let Some(pos) = self.topo.node(id).map(|n| n.pos) else {
             return;
         };

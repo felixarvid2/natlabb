@@ -45,6 +45,35 @@ Du kan rita som vanlig användare. För att bygga nätet i Linux behöver hjälp
 
 Välj **torrkörning** och klicka på **Anslut** om du vill simulera ett bygge. Du kan följa kommandona i fliken **Logg**. Simuleringen sparas bara i minnet och påverkar varken det byggda nätet eller dess bygglogg.
 
+## Rita tillsammans
+
+Flera personer kan rita i samma ritning samtidigt, var och en från sin dator. Alla ser varandras ändringar, markeringar och muspekare med namn och färg.
+
+1. Värden väljer **Arkiv, Dela ritningen…** och skriver sitt namn.
+2. Gästen väljer **Arkiv, Anslut till en delad ritning…**, skriver värddatorn (`användare@dator`, eller ett `Host` ur `~/.ssh/config`) och sitt namn. Båda finns också i kommandopaletten (Ctrl+K).
+3. Värden får frågan och väljer **Får rita**, **Bara titta** eller **Neka**. Rollen går att byta och gästen att koppla bort när som helst i rutan **Delad ritning**, där det också syns vad var och en har markerat (**Gå till**).
+
+Ingen nätverksport öppnas. Värden lyssnar bara på ett Unix-uttag i sin körkatalog (katalogen 0700, uttaget 0600, motpartens användare kontrolleras), och gästen kommer in genom sin egen `ssh`, som på värddatorn kör `natlabb samtid-bro`. Nyckeln måste gå att använda utan att något frågas och värdnyckeln vara godkänd; Nätlabb sparar inga lösenord. `natlabb samtid lista` på värddatorn visar vilka som är med.
+
+**Gästen har då ett konto på värddatorn**, samma användare som värden (andra konton stöds inte). Med ett vanligt skal kan gästen göra allt som värdens användare kan, vad Nätlabb än säger om roller. Lås därför gästens nyckel till bara delningen, i värdens `~/.ssh/authorized_keys`:
+
+```
+command="natlabb samtid-bro",restrict ssh-ed25519 AAAA... gunnar
+```
+
+Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spara filen. En gäst kan trycka **Föreslå bygge**. Medan ritningen delas är **Bygg direkt** avstängt, och förhandsgranskningen visas alltid när gäster har ändrat något. Allt som gästen ändrar kontrolleras mot en lista över tillåtna fält. Det här nekas (hela ändringen backas med ett meddelande):
+
+- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
+- egna nft-regler, SQL, mappar för sparade filer, egna IDS-regler, nätverksstart (PXE), VXLAN på switchar och "värden är datorn själv",
+- ritningens namn och anteckningar, datorer i delade labb och kluster,
+- namn på värddatorns egna nätverksgränssnitt, sökvägar och radbrytningar i inställningar.
+
+Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Värdens egen AI ändrar ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
+
+Två som ändrar olika fält får båda sina ändringar. Ändrar de samma fält vinner den sista, och den andra får ett meddelande. Tas en enhet bort medan någon annan ändrar den vinner borttagningen. **Ångra** backar bara de egna ändringarna och lämnar det som någon annan ändrat sedan dess. Tappas anslutningen försöker gästen igen och får hela ritningen; det som ritats under avbrottet skickas om där ingen annan ändrat samma sak. Gästens egen ritning läggs undan och kommer tillbaka när gästen lämnar.
+
+Begränsningar: högst 8 gäster och samma protokollversion (uppdatera Nätlabb hos båda). Gästen ser inte det byggda nätets läge eller trafik. En lista (t.ex. en enhets tjänster eller rutter) räknas som ett värde, så två som ändrar i samma lista samtidigt får den sistas lista. En hemlighet som värden själv skrivit i fri text döljs bara om den är minst 8 tecken. Inte provat mellan två datorer med skärm.
+
 ## Språk
 
 Nätlabb finns på svenska och engelska. I fönstret väljer du under **Visa → Språk / Language**: **Som systemet**, **Svenska** eller **English**. **Som systemet** ger engelska om datorn är inställd på ett annat språk än svenska. Första gången programmet startas gäller systemets språk; den som redan har använt Nätlabb behåller svenskan.

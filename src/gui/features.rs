@@ -102,6 +102,9 @@ fn resp(ok: bool, message: impl Into<String>) -> Response {
     }
 }
 
+const GUEST_AI_OFF: &str =
+    "Du är gäst i någon annans ritning. AI-styrningen är avstängd tills du lämnar den.";
+
 impl App {
     pub(super) fn init_features(&mut self) {
         self.refresh_missing();
@@ -729,8 +732,10 @@ impl App {
             .copied()
             .collect();
         self.feat.qemu_missing = self.qemu_missing();
-        self.service_tick(ctx);
-        self.vm_tick(ctx);
+        if !self.samtid_guest() {
+            self.service_tick(ctx);
+            self.vm_tick(ctx);
+        }
         self.control_tick(ctx);
         if self.feat.tutorial.is_some() {
             let input = TutorialInput {
@@ -1161,6 +1166,10 @@ impl App {
     }
 
     pub(super) fn handle_request(&mut self, mut p: Pending) {
+        if self.samtid_guest() {
+            p.reply(resp(false, tr(GUEST_AI_OFF)));
+            return;
+        }
         if !self.prefs.ai_enabled {
             p.reply(resp(
                 false,
@@ -1185,6 +1194,10 @@ impl App {
     /// Utför en förfrågan som redan är tillåten: från en extern AI-klient, eller
     /// från den inbyggda assistenten sedan panelen godkänt den.
     pub(super) fn serve_request(&mut self, p: Pending) {
+        // Den inbyggda assistenten går hit utan att ha passerat `handle_request`.
+        if self.samtid_guest() {
+            return p.reply(resp(false, tr(GUEST_AI_OFF)));
+        }
         let read = match &p.request {
             Request::GetNetwork => Some(tr("ritningen").to_string()),
             Request::Check => Some(tr("kontroll av ritningen").to_string()),

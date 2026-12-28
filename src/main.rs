@@ -11,6 +11,12 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SamtidCmd {
+    /// Deltagarna i den delade ritningen och deras roller.
+    Lista,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Visa skalskriptet som bygger topologin.
     Script {
@@ -66,6 +72,16 @@ enum Command {
         /// Visa bara vad som skulle rivas och vad som lämnas kvar.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Delad ritning: koppla stdin och stdout till den ritning som delas här.
+    /// Körs av gästen genom ssh, och går att låsa en nyckel till med
+    /// `command="natlabb samtid-bro",restrict` i authorized_keys.
+    #[command(name = "samtid-bro")]
+    SamtidBro,
+    /// Delad ritning: `natlabb samtid lista` visar vilka som är med.
+    Samtid {
+        #[command(subcommand)]
+        cmd: SamtidCmd,
     },
     /// Datorerna i ett labb på flera datorer.
     Machines {
@@ -912,7 +928,7 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd,
+        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd, SamtidCmd,
         SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
@@ -1809,6 +1825,15 @@ mod natlabb_cli {
             }
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
             Command::Machines { cmd } => machines_cmd(cmd),
+            Command::SamtidBro => natlabb::samtid::bridge(),
+            Command::Samtid {
+                cmd: SamtidCmd::Lista,
+            } => {
+                for p in natlabb::samtid::list()? {
+                    println!("{}\t{}", p.name, natlabb::i18n::tr(p.role.label()));
+                }
+                Ok(())
+            }
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),

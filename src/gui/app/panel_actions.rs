@@ -6,6 +6,10 @@ use super::*;
 impl App {
     pub(super) fn canvas_actions(&mut self, actions: Vec<CanvasAction>) {
         for a in actions {
+            if self.samtid_guest() && !matches!(a, CanvasAction::Changed) {
+                self.samtid_deny();
+                continue;
+            }
             match a {
                 CanvasAction::Changed => {}
                 CanvasAction::OpenConsole(n) => {
@@ -45,6 +49,22 @@ impl App {
 
     pub(super) fn inspector_actions(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
         for a in actions {
+            if self.samtid_guest()
+                && !matches!(
+                    a,
+                    InspectorAction::SelectLink(_)
+                        | InspectorAction::RemoveLink(_)
+                        | InspectorAction::RemoveNode(_)
+                        | InspectorAction::Copy { .. }
+                        | InspectorAction::Notice(_)
+                )
+            {
+                // Avläsningar begärs varje bild: tyst.
+                if !matches!(a, InspectorAction::Read { .. }) {
+                    self.samtid_deny();
+                }
+                continue;
+            }
             match a {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
                 InspectorAction::OpenZeroTrust => self.zt.win.open = true,
@@ -107,6 +127,10 @@ impl App {
 
     pub(super) fn bottom_actions(&mut self, actions: Vec<BottomAction>) {
         for a in actions {
+            if self.samtid_guest() && !matches!(a, BottomAction::Select(_)) {
+                self.samtid_deny();
+                continue;
+            }
             match a {
                 BottomAction::RunConsole { console, input } => self.run_console(console, input),
                 BottomAction::CancelConsole(id) => {
