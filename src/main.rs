@@ -923,7 +923,7 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd,
+        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd, SamtidCmd,
         SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};

@@ -112,5 +112,8 @@
  "nätverksstarten (PXE)": "network boot (PXE)",
  "tjänstens \"{k}\"": "the service's \"{k}\"",
  "Gäster får inte skriva sökvägar, radbrytningar eller mycket lång text i \"{key}\".": "Guests may not write paths, line breaks or very long text in \"{key}\".",
- "Ogiltigt fältnamn.": "Invalid field name."
+ "Ogiltigt fältnamn.": "Invalid field name.",
+ "Delad ritning: koppla stdin och stdout till den ritning som delas här. Körs av gästen genom ssh, och går att låsa en nyckel till med `command=\"natlabb samtid-bro\",restrict` i authorized_keys": "Shared drawing: connect stdin and stdout to the drawing shared here. Run by the guest through ssh, and a key can be locked to it with `command=\"natlabb samtid-bro\",restrict` in authorized_keys",
+ "Delad ritning: `natlabb samtid lista` visar vilka som är med": "Shared drawing: `natlabb samtid lista` shows who is in it",
+ "Deltagarna i den delade ritningen och deras roller": "The participants in the shared drawing and their roles"
 }

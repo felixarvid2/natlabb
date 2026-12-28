@@ -157,9 +157,13 @@ fn settle(s: &mut Server, c: &mut [Client]) {
     }
 }
 
+type Edit = Box<dyn FnOnce(&mut Topology)>;
+
 fn lab() -> Topology {
-    let mut t = Topology::default();
-    t.name = "labb".into();
+    let mut t = Topology {
+        name: "labb".into(),
+        ..Default::default()
+    };
     let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
     let sw = t.add_node(NodeKind::Switch, [100.0, 0.0]);
     let pc = t.add_node(NodeKind::Pc, [200.0, 0.0]);
@@ -415,7 +419,7 @@ fn gasten_far_inte_det_som_nar_varddatorn() {
             .is_empty()
         );
     }
-    let cases: Vec<(&str, Box<dyn FnOnce(&mut Topology)>)> = vec![
+    let cases: Vec<(&str, Edit)> = vec![
         (
             "sql",
             Box::new(move |t| {
