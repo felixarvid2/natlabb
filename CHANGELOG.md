@@ -18,6 +18,8 @@
 - **Mer Kubernetes:** Ingress med värdnamn, åtkomstregler mellan appar (NetworkPolicy) med en knapp som provar dem, volymer som finns kvar när en app startas om, och kluster med tre eller fem servrar.
 - **NetBox:** rita ett nät efter ditt NetBox (3.7 och 4.x) eller uppdatera adresserna i en ritning, och lämna labbets prefix, VLAN och adresser dit efter en torrkörning (Arkiv, NetBox; `natlabb netbox`).
 - **Flera i samma ritning:** dela ritningen, släpp in andra som ansluter med ssh, och se varandras ändringar, markeringar och muspekare. Gäster ser inga lösenord och kan inte bygga.
+- **Säkerhet för labbfiler från andra:** SQL-texten och lösenordet i en databasserver kan inte längre köra program på datorn, `natlabb script` vägrar labb med fel och håller texten i skriptet avskild, och gränssnittsnamn får bara innehålla bokstäver, siffror och `_ . @ -`. `psql`-kommandon som `\copy` i SQL-fältet fungerar inte längre.
+- Tjänster som startas om väntar tills den gamla processen har gått, så att porten är ledig.
 
 ## 0.12.0
 

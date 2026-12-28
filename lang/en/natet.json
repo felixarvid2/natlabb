@@ -947,5 +947,6 @@
 "Återställer porten {} i {dev}": "Resetting port {} in {dev}",
 "Återställer ögonblicksbilden {}": "Restoring the snapshot {}",
 "åtgärden \"{}\" är inte tillåten i ett Nätlabbs-flöde": "the action \"{}\" is not allowed in a Nätlabb flow",
-"övervakningens startskript tar en tjänstekatalog och IPv4-adresser": "the monitoring start script takes a service directory and IPv4 addresses"
+"övervakningens startskript tar en tjänstekatalog och IPv4-adresser": "the monitoring start script takes a service directory and IPv4 addresses",
+"namnet får bara innehålla a-z, A-Z, 0-9 och _ . @ - och inte börja med -": "the name may only contain a-z, A-Z, 0-9 and _ . @ - and must not start with -"
 }

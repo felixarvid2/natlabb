@@ -846,5 +846,6 @@
 "är utfärdat för fel identitet ({} i stället för {})": "was issued for the wrong identity ({} instead of {})",
 "öppet": "open",
 "övervakningen": "the monitoring",
-"övrigt": "other"
+"övrigt": "other",
+"SQL-texten har rader som börjar med \\. psql:s egna kommandon körs inte, bara SQL.": "The SQL text has lines starting with \\. psql's own commands are not run, only SQL."
 }

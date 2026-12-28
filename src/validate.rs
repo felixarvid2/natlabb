@@ -433,6 +433,13 @@ fn ifname_problem(name: &str) -> Option<String> {
         Some("namnet `lo` är reserverat".into())
     } else if name.chars().any(|c| c == '/' || c == ':' || c.is_whitespace()) {
         Some("namnet får inte innehålla '/', ':' eller mellanslag".into())
+    } else if name.starts_with('-')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
+    {
+        // Samma regel som `allow`, så att felet syns före bygget och även i `natlabb script`.
+        Some("namnet får bara innehålla a-z, A-Z, 0-9 och _ . @ - och inte börja med -".into())
     } else {
         None
     }
@@ -3325,6 +3332,18 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn granssnittsnamn_ar_bara_namn() {
+        for ok in ["eth0", "v-r1", "eth0.10", "a_b", "x@y"] {
+            assert_eq!(ifname_problem(ok), None, "{ok}");
+        }
+        for bad in [
+            "-x", "a;b", "a$b", "a`b", "a\"b", "a|b", "a&b", "a{b", "å0", "a b", "a/b", "a\nb",
+        ] {
+            assert!(ifname_problem(bad).is_some(), "{bad}");
+        }
+    }
 
     #[test]
     fn grupp_mot_tva_switchar() {
