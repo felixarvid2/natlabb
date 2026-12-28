@@ -93,7 +93,7 @@ impl Run<'_> {
             ))
             .into_owned());
         }
-        if validate::has_errors(&validate::validate(&new)) {
+        if super::scope::new_errors(&self.topo, &new) {
             return Err(trl("% Ändringen ger fel i ritningen och gjordes inte.").into_owned());
         }
         if let Some(old) = &self.built {

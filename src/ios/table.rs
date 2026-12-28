@@ -172,6 +172,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show ssh", "SSH-sessionerna", ssh::show_ssh),
     cmd(EXEC, Any, "show ip ssh", "Är SSH på?", ssh::show_ip_ssh),
     cmd(EXEC, Any, "show lldp", "Är LLDP på?", switching::lldp_status),
+    cmd(EXEC, Any, "show ipv6 interface", "Se show ipv6 interface brief", ssh::show_ipv6_interface),
+    cmd(EXEC, Any, "show cdp", "CDP finns inte i Nätlabb", ssh::show_cdp),
     cmd(EXEC, Any, "show cdp neighbors", "Grannar (LLDP, annars ritningens kablar)", switching::cdp),
     cmd(EXEC, Any, "show interfaces description", "Portarnas läge och texter", switching::descriptions),
     cmd(EXEC, Switch, "show interfaces switchport", "Portarnas VLAN-läge i ritningen", switching::switchport),

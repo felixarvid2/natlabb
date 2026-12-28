@@ -1682,26 +1682,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
         for r in &n.ns.routes {
-            let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
-            if dest.is_empty() || (n.ns.disable_ipv6 && (is_v6(dest) || is_v6(via))) {
-                continue;
+            if let Some(a) = static_route(n, r, verb) {
+                c2.push(in_ns(ns, &a));
             }
-            let mut a = vec!["ip", "route", verb, dest];
-            if !via.is_empty() {
-                a.extend(["via", via]);
-            }
-            if !dev.is_empty() {
-                a.extend(["dev", dev]);
-            }
-            if vrf::defined(n, &r.vrf) {
-                a.extend(["vrf", &r.vrf]);
-            } else if !r.vrf.is_empty() {
-                // VRF:en finns inte: rutten ska inte hamna i fel tabell.
-                continue;
-            }
-            // `proto static` så att routtabellen kan visa dem som statiska.
-            a.extend(["proto", "static"]);
-            c2.push(in_ns(ns, &a));
         }
         // Utan ny namnrymd kan gatewayen ligga tillfälligt onåbar: tolerera.
         c.extend(c2.into_iter().map(|x| if fresh { x } else { ign(x) }));
@@ -3081,6 +3064,56 @@ impl Sel {
     }
 }
 
+/// `ip route VERB ...` för en statisk rutt, om den ska läggas in.
+fn static_route<'a>(n: &Node, r: &'a crate::model::Route, verb: &'a str) -> Option<Vec<&'a str>> {
+    let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
+    if dest.is_empty() || (n.ns.disable_ipv6 && (is_v6(dest) || is_v6(via))) {
+        return None;
+    }
+    let mut a = vec!["ip", "route", verb, dest];
+    if !via.is_empty() {
+        a.extend(["via", via]);
+    }
+    if !dev.is_empty() {
+        a.extend(["dev", dev]);
+    }
+    if vrf::defined(n, &r.vrf) {
+        a.extend(["vrf", &r.vrf]);
+    } else if !r.vrf.is_empty() {
+        // VRF:en finns inte: rutten ska inte hamna i fel tabell.
+        return None;
+    }
+    // `proto static` så att routtabellen kan visa dem som statiska.
+    a.extend(["proto", "static"]);
+    Some(a)
+}
+
+/// Ändrade statiska rutter på routrar som inte byggs om: de borttagna tas
+/// bort, de nya läggs in.
+fn route_changes(old: &Topology, new: &Topology, ids: &[NodeId]) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for id in ids {
+        let (Some(o), Some(n)) = (old.node(*id), new.node(*id)) else {
+            continue;
+        };
+        if !new.is_here(n.id) {
+            continue;
+        }
+        let ns = Some(n.name.as_str());
+        for r in o.ns.routes.iter().filter(|r| !n.ns.routes.contains(r)) {
+            if let Some(a) = static_route(o, r, "del") {
+                c.push(ign(in_ns(ns, &a)));
+            }
+        }
+        for r in n.ns.routes.iter().filter(|r| !o.ns.routes.contains(r)) {
+            if let Some(a) = static_route(n, r, "replace") {
+                c.push(in_ns(ns, &a));
+            }
+        }
+    }
+    c
+}
+
 /// Kommandona som tar datorn från `old` (det som är byggt) till `new`, och rör bara det som ändrats.
 ///
 /// Objekt identifieras med id och byggs om i sin helhet när något utom
@@ -3094,6 +3127,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
     let mut roas_changed: Vec<NodeId> = Vec::new();
+    let mut rerouted: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
@@ -3212,6 +3246,16 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 let secure_changed = opts.ovs_userspace
                     && n.kind == NodeKind::OvsSwitch
                     && dot1x::ports(old, o).is_empty() != dot1x::ports(new, n).is_empty();
+                // Statiska rutter på en router läggs om utan att den byggs
+                // om, så att en SSH-session mot den överlever.
+                if n.kind == NodeKind::Router
+                    && !wan::enabled(o)
+                    && !wan::enabled(n)
+                    && o.ns.routes != n.ns.routes
+                {
+                    o2.ns.routes = n.ns.routes.clone();
+                    rerouted.push(o.id);
+                }
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n
                     || secure_changed
@@ -3913,6 +3957,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     };
     let (queues, old_queues) = qos_changes(old, new, opts, &dl);
     // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
+    let restored = dn.clone();
     let mut restore = build_sel(
         old,
         opts,
@@ -3954,14 +3999,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             c.ignore_error = true;
         }
     }
+    rerouted.retain(|id| !restored.contains(id));
+    let routes = step("Statiska rutter", route_changes(old, new, &rerouted));
+    let mut old_routes = route_changes(new, old, &rerouted);
+    for c in &mut old_routes {
+        c.ignore_error = true;
+    }
     let mut steps = down.steps;
     steps.extend(step("Kubernetes: glöm noder", forget));
     steps.extend(up.steps);
+    steps.extend(routes);
     steps.extend(up_roas);
     steps.extend(step("ARP-tabeller", stale_neighbours));
     // Före rivningen: saknas något har ingenting ändrats.
     wifi_preflight(&mut steps);
     restore.extend(restore_roas);
+    restore.extend(step("Statiska rutter", old_routes));
     restore.extend(step(QOS_STEP, old_queues));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());

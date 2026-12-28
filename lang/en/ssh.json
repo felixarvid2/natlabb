@@ -104,5 +104,10 @@
  "% Nätlabb svarade inte i tid.": "% Nätlabb did not answer in time.",
  "{dir} finns redan och är inte en egen katalog med 0700. Ta bort den.": "{dir} already exists and is not an own directory with 0700. Remove it.",
  "{path} används redan av ett annat Nätlabb.": "{path} is already used by another Nätlabb.",
- "Ingen ledig port på 127.0.0.1.": "No free port on 127.0.0.1."
+ "Ingen ledig port på 127.0.0.1.": "No free port on 127.0.0.1.",
+ "Statiska rutter": "Static routes",
+ "CDP finns inte i Nätlabb; se show lldp neighbors.": "Nätlabb has no CDP; see show lldp neighbors.",
+ "CDP finns inte i Nätlabb": "Nätlabb has no CDP",
+ "Använd show ipv6 interface brief.": "Use show ipv6 interface brief.",
+ "Se show ipv6 interface brief": "See show ipv6 interface brief"
 }

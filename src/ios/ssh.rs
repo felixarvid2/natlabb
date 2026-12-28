@@ -200,3 +200,19 @@ pub(super) fn version_text(name: &str, kind: &str, uptime: u64, ports: usize) ->
         uptime / 60 % 60
     ))
 }
+
+pub(super) fn show_cdp(_: &mut Env, _: &[String]) -> R {
+    // `ios_facts` letar efter den engelska raden.
+    text(format!(
+        "% CDP is not enabled\n({})",
+        tr("CDP finns inte i Nätlabb; se show lldp neighbors.")
+    ))
+}
+
+pub(super) fn show_ipv6_interface(e: &mut Env, _: &[String]) -> R {
+    // `ios_facts` tolkar varje rad som ett gränssnitt: hellre inget än ett fel.
+    if e.s.vty.is_some() {
+        return text("");
+    }
+    text(tr("Använd show ipv6 interface brief."))
+}

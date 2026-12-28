@@ -54,6 +54,18 @@ pub fn check(old: &Topology, new: &Topology, device: NodeId) -> Result<(), Strin
     Ok(())
 }
 
+/// Ger ändringen ett fel som ritningen inte redan hade?
+pub fn new_errors(old: &Topology, new: &Topology) -> bool {
+    let errors = |t: &Topology| -> BTreeSet<String> {
+        crate::validate::validate(t)
+            .into_iter()
+            .filter(|p| p.severity == crate::validate::Severity::Error)
+            .map(|p| p.message)
+            .collect()
+    };
+    !errors(new).is_subset(&errors(old))
+}
+
 /// Varför ändringen måste godkännas i fönstret, om den måste det.
 pub fn needs_approval(
     old: &Topology,

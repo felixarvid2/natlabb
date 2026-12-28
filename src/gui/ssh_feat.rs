@@ -203,7 +203,7 @@ impl App {
         let (new, out) = crate::ios::apply(&self.topo, edits, note)?;
         crate::ssh::scope::check(&self.topo, &new, by.device)
             .map_err(|e| trl(&format!("% {e}")).into_owned())?;
-        if new != self.topo && validate::has_errors(&validate::validate(&new)) {
+        if new != self.topo && crate::ssh::scope::new_errors(&self.topo, &new) {
             return Err(tr("% Ändringen ger fel i ritningen och gjordes inte.").into());
         }
         Ok((new, out.trim_end().to_string()))
@@ -335,6 +335,23 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 
+    /// Användarens svar på den äldsta väntande ändringen.
+    fn ssh_decide(&mut self, yes: bool) {
+        let Some((by, edits, note)) = self.ssh.pending.pop_front() else {
+            return;
+        };
+        if !yes {
+            return;
+        }
+        match self.ssh_change(&by, &edits, &note) {
+            Ok((new, _)) if new != self.topo => {
+                self.ssh_commit(&by, new);
+            }
+            Ok(_) => {}
+            Err(e) => self.message(tr("Ändringen gjordes inte"), e),
+        }
+    }
+
     fn ssh_dialog(&mut self, ctx: &egui::Context) {
         let Some((by, _, _)) = self.ssh.pending.front() else {
             return;
@@ -365,18 +382,149 @@ impl App {
                     }
                 });
             });
-        let Some(yes) = choice else { return };
-        let Some((by, edits, note)) = self.ssh.pending.pop_front() else {
-            return;
+        if let Some(yes) = choice {
+            self.ssh_decide(yes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeKind, Ssh, SshUser};
+
+    fn app() -> (App, egui::Context, NodeId, NodeId) {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, None);
+        app.backend = Backend::DryRun;
+        app.connect = None;
+        app.applied = None;
+        app.pending_since = None;
+        app.mode = Mode::Manual;
+        let mut t = Topology::default();
+        let r1 = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.add_link(r1, pc);
+        t.node_mut(r1).unwrap().ssh = Ssh {
+            enabled: true,
+            users: vec![SshUser {
+                name: "admin".into(),
+                password: "hemligt".into(),
+                privilege: 15,
+            }],
+            enable_secret: String::new(),
         };
-        if yes {
-            match self.ssh_change(&by, &edits, &note) {
-                Ok((new, _)) if new != self.topo => {
-                    self.ssh_commit(&by, new);
-                }
-                Ok(_) => {}
-                Err(e) => self.message(tr("Ändringen gjordes inte"), e),
+        app.topo = t;
+        app.undo.clear();
+        (app, ctx, r1, pc)
+    }
+
+    /// Kör raderna på en SSH-sessions kommandorad och skickar ändringarna till
+    /// appen. Ger svaren.
+    fn lines(
+        app: &mut App,
+        ctx: &egui::Context,
+        device: NodeId,
+        lines: &[&str],
+    ) -> Vec<Result<String, String>> {
+        let by = By {
+            session: 1,
+            block: 1,
+            device,
+            user: "admin".into(),
+            peer: "10.0.0.2".into(),
+            line: String::new(),
+        };
+        let mut s = crate::ios::Session::new(device);
+        let mut out = Vec::new();
+        for line in lines {
+            let c = crate::ios::Context {
+                topo: &app.topo,
+                built: None,
+            };
+            if let crate::ios::Reply::Edits { edits, note } = s.execute(c, line).unwrap() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.ssh_apply(ctx, by.clone(), edits, note, tx);
+                out.push(rx.recv().unwrap());
             }
         }
+        out
+    }
+
+    #[test]
+    fn andringar_gar_in_i_ritningen_med_ett_angra_steg() {
+        let (mut app, ctx, r1, pc) = app();
+        let before = app.topo.clone();
+        let got = lines(
+            &mut app,
+            &ctx,
+            r1,
+            &[
+                "enable",
+                "conf t",
+                "hostname kant",
+                "ip route 10.9.0.0 255.255.0.0 10.0.0.9",
+            ],
+        );
+        assert!(got.iter().all(Result::is_ok), "{got:?}");
+        assert_eq!(app.topo.node(r1).unwrap().name, "kant");
+        assert_eq!(app.undo, vec![before]);
+
+        // En session på datorn kan inte ändra routern.
+        let topo = app.topo.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let by = By {
+            session: 2,
+            block: 1,
+            device: pc,
+            user: "x".into(),
+            peer: "10.0.0.2".into(),
+            line: String::new(),
+        };
+        let edit =
+            serde_json::from_value(serde_json::json!({"op": "set_device", "name": "kant", "lldp": true}))
+                .unwrap();
+        app.ssh_apply(&ctx, by, vec![edit], String::new(), tx);
+        assert!(rx.recv().unwrap().is_err());
+        assert_eq!(app.topo, topo);
+    }
+
+    #[test]
+    fn mot_datorns_nat_vantar_andringen_pa_godkannande() {
+        let (mut app, ctx, r1, _) = app();
+        let host = app.topo.add_node(NodeKind::External, [0.0, 0.0]);
+        app.topo.add_link(r1, host);
+        let before = app.topo.clone();
+        let got = lines(
+            &mut app,
+            &ctx,
+            r1,
+            &["enable", "conf t", "ip route 10.9.0.0 255.255.0.0 10.0.0.9"],
+        );
+        assert!(got[0].as_ref().unwrap_err().contains("godkännande"), "{got:?}");
+        assert_eq!(app.topo, before);
+        app.ssh_decide(false);
+        assert_eq!(app.topo, before);
+        lines(
+            &mut app,
+            &ctx,
+            r1,
+            &["enable", "conf t", "ip route 10.9.0.0 255.255.0.0 10.0.0.9"],
+        );
+        app.ssh_decide(true);
+        assert_eq!(app.topo.node(r1).unwrap().ns.routes.len(), 1);
+    }
+
+    #[test]
+    fn en_oppnad_fil_serveras_forst_nar_anvandaren_byggt() {
+        let (mut app, _, _, _) = app();
+        app.backend = Backend::Direct;
+        app.applied = Some(app.topo.clone());
+        assert!(app.ssh_wanted().devices.is_empty());
+        app.ssh_built_by_user();
+        assert_eq!(app.ssh_wanted().devices.len(), 1);
+        app.backend = Backend::DryRun;
+        assert!(app.ssh_wanted().devices.is_empty());
     }
 }

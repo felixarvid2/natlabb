@@ -439,6 +439,9 @@ fn show_version_och_sessionerna() {
     assert!(v.contains("r1 uptime is 1 hours, 2 minutes"), "{v}");
     assert!(send(&mut cli, "show users\n").contains("10.0.0.2"));
     assert!(send(&mut cli, "show ip ssh\n").contains("version 2.0"));
+    // ios_facts hoppar över grannarna bara om det står så här.
+    assert!(send(&mut cli, "show lldp\n").contains("LLDP is not enabled"));
+    assert!(send(&mut cli, "show cdp\n").contains("CDP is not enabled"));
 }
 
 #[test]
@@ -599,4 +602,29 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         "{logged:?}"
     );
     let _ = std::fs::remove_dir_all(state);
+}
+
+/// En SSH-session överlever att den själv lägger en rutt: enheten byggs inte om.
+#[test]
+fn statiska_rutter_bygger_inte_om_routern() {
+    let (t, r1, _) = lab();
+    let mut new = t.clone();
+    new.node_mut(r1).unwrap().ns.routes.push(crate::model::Route {
+        dest: "10.99.0.0/24".into(),
+        via: "10.0.0.2".into(),
+        ..Default::default()
+    });
+    let add = lines(&plan::diff_plan(&t, &new, &opts()));
+    assert_eq!(
+        add,
+        ["ip netns exec r1 ip route replace 10.99.0.0/24 via 10.0.0.2 proto static"]
+    );
+    let remove = plan::diff_plan(&new, &t, &opts());
+    assert_eq!(
+        lines(&remove),
+        ["ip netns exec r1 ip route del 10.99.0.0/24 via 10.0.0.2 proto static"]
+    );
+    for c in remove.cmds() {
+        crate::allow::check(&c.argv).unwrap();
+    }
 }
