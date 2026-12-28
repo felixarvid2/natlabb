@@ -263,18 +263,17 @@ fn segment_routing_med_ospf() {
             .contains("5000 ")
     });
 
-    let live = natlabb::inspect::collect(&t, &check);
-    let pe = live
-        .mpls
-        .get("srpe1")
-        .unwrap_or_else(|| panic!("ingen liveinfo: {:?}", live.mpls));
-    assert!(
-        pe.policies
-            .iter()
-            .any(|p| p.name == "bakvagen" && p.active && p.endpoint == "10.255.0.5"),
-        "{pe:?}\n{}",
-        diag()
-    );
+    // Vakten kan just ha lagt om policyn: då är den nere tills pathd har installerat den.
+    let mut live = natlabb::inspect::collect(&t, &check);
+    wait_for("policyn aktiv i liveinfon", || {
+        live = natlabb::inspect::collect(&t, &check);
+        live.mpls.get("srpe1").is_some_and(|pe| {
+            pe.policies
+                .iter()
+                .any(|p| p.name == "bakvagen" && p.active && p.endpoint == "10.255.0.5")
+        })
+    });
+    let pe = &live.mpls["srpe1"];
     assert!(
         pe.sids
             .iter()
@@ -300,6 +299,32 @@ fn segment_routing_med_ospf() {
     links("down");
     std::thread::sleep(Duration::from_secs(8));
     links("up");
+    // När vägarna är tillbaka tar vakten bort policyerna och lägger in dem igen.
+    // Den som läser av just då ska ändå få se dem.
+    let busy = format!("{}/srwatch.busy", frr::node_dir("srpe1"));
+    let start = Instant::now();
+    while !std::path::Path::new(&busy).exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(200),
+            "vakten lade inte om\n{}",
+            diag()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Vakten får stå stilla en stund mitt i, så att avläsningen säkert hinner dit.
+    let watch = std::fs::read_to_string(format!("{}/srwatch.pid", frr::node_dir("srpe1"))).unwrap();
+    assert!(run(&["kill", "-STOP", watch.trim()]).ok);
+    let start = Instant::now();
+    let show = natlabb::sr::show_argv("srpe1");
+    let show: Vec<&str> = show.iter().map(String::as_str).collect();
+    let seen = std::thread::scope(|s| {
+        let read = s.spawn(|| ns("srpe1", &show).stdout);
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(run(&["kill", "-CONT", watch.trim()]).ok);
+        read.join().unwrap()
+    });
+    eprintln!("avläsningen tog {:?}", start.elapsed());
+    assert!(seen.contains("Name: bakvagen"), "{seen}\n{}", diag());
     wait_for("bla tillbaka efter avbrottet", || {
         route("srpe1", &["vrf", "bla"]).contains("encap mpls  16005/") && ping("srbla1", "10.1.2.10")
     });

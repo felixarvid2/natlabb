@@ -23,6 +23,7 @@
 - **Säkerhet för labbfiler från andra:** SQL-texten och lösenordet i en databasserver kan inte längre köra program på datorn, `natlabb script` vägrar labb med fel och håller texten i skriptet avskild, och gränssnittsnamn får bara innehålla bokstäver, siffror och `_ . @ -`. `psql`-kommandon som `\copy` i SQL-fältet fungerar inte längre.
 - Minne, lösenord och annat som bara gäller en virtuell maskin bygger inte längre om dess nätkort, så en maskin som kör tappar inte nätet.
 - Tjänster som startas om väntar tills den gamla processen har gått, så att porten är ledig.
+- **Segment Routing:** policyerna försvinner inte längre ur bilden en stund när vägarna i nätet ändras. Avläsningen väntar tills de är omlagda.
 
 ## 0.12.0
 

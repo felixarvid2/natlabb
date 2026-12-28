@@ -994,6 +994,7 @@ mend() {
 # och en färgad BGP-rutt kan bli kvar som oåtkomlig. Ändras IGP:ns etiketter
 # och står de sedan stilla läggs policyerna om.
 srwatch() {
+    rm -f "$d/srwatch.busy"
     applied=
     prev=
     ticks=0
@@ -1013,6 +1014,8 @@ srwatch() {
         # Även ett avbrott som slutar med samma etiketter räknas.
         if [ "$now" != "$prev" ]; then applied=; fi
         if [ -n "$now" ] && [ "$now" != "$applied" ] && [ "$now" = "$prev" ]; then
+            # Så länge filen finns saknas policyerna, och den som läser av väntar.
+            : > "$d/srwatch.busy"
             grep "^  policy color " "$d/pathd.conf" | while read -r _ _ color _ end; do
                 vtysh --vty_socket "$d" -c "configure terminal" -c segment-routing \
                     -c traffic-eng -c "no policy color $color endpoint $end" || true
@@ -1025,6 +1028,7 @@ srwatch() {
                 set -- "$@" -c "$line"
             done < "$d/pathd.conf"
             vtysh --vty_socket "$d" "$@" || true
+            rm -f "$d/srwatch.busy"
             # FRR 10 låter en redan installerad färgad BGP-rutt gå förbi
             # policyn. Sessionerna startas om så att den läggs in på nytt.
             if [ -x "$bin/mgmtd" ] && grep -q "set sr-te color" "$d/bgpd.conf" 2>/dev/null; then
