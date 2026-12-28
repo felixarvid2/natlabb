@@ -268,8 +268,12 @@ pub fn escape(s: &str) -> String {
 /// Sidan gästen var på väg till, om det är en vanlig http-adress.
 pub fn onward(url: &str) -> Option<&str> {
     let ok = url.len() <= URL_MAX
-        && url.strip_prefix("http://").is_some_and(|r| !r.is_empty() && !r.starts_with('/'))
-        && url.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\'));
+        && url
+            .strip_prefix("http://")
+            .is_some_and(|r| !r.is_empty() && !r.starts_with('/'))
+        && url
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\'));
     ok.then_some(url)
 }
 
@@ -571,7 +575,8 @@ fn login(
             }
             match found {
                 Some(c)
-                    if (c.until.is_empty() || c.until >= today) && !(c.single && state.used.contains(&c.code)) =>
+                    if (c.until.is_empty() || c.until >= today)
+                        && !(c.single && state.used.contains(&c.code)) =>
                 {
                     used_code = c.single.then(|| c.code.clone());
                 }
@@ -661,7 +666,9 @@ pub fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut chunk = [0u8; 1024];
     let mut more = |buf: &mut Vec<u8>| -> Option<()> {
         let left = end.checked_duration_since(Instant::now())?;
-        stream.set_read_timeout(Some(left.max(Duration::from_millis(1)))).ok()?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
         let n = stream.read(&mut chunk).ok().filter(|n| *n > 0)?;
         buf.extend_from_slice(&chunk[..n]);
         Some(())
@@ -756,16 +763,14 @@ fn accept(
             }
         }
     };
-    let spawned = std::thread::Builder::new()
-        .stack_size(256 * 1024)
-        .spawn(move || {
-            let _ = stream.set_write_timeout(Some(DEADLINE));
-            if let Some(r) = read_request(&mut stream) {
-                let reply = handle(&app, idx, ip, local, &r);
-                let _ = stream.write_all(&render(&reply, r.method == "HEAD"));
-            }
-            done();
-        });
+    let spawned = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        let _ = stream.set_write_timeout(Some(DEADLINE));
+        if let Some(r) = read_request(&mut stream) {
+            let reply = handle(&app, idx, ip, local, &r);
+            let _ = stream.write_all(&render(&reply, r.method == "HEAD"));
+        }
+        done();
+    });
     if spawned.is_err() {
         note("fel i portalen: ingen tråd kunde startas");
     }

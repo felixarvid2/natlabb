@@ -150,7 +150,8 @@ fn assert_closed(from: &str) {
         &["-o", "/dev/null", "-w", "%{http_code} %{redirect_url}"],
     );
     assert!(
-        o.stdout.starts_with(&format!("302 {PORTAL}?url=http%3A%2F%2F203.0.113.10%2Fsida")),
+        o.stdout
+            .starts_with(&format!("302 {PORTAL}?url=http%3A%2F%2F203.0.113.10%2Fsida")),
         "{from}: {}\n{}",
         o.text(),
         logs()
@@ -160,8 +161,14 @@ fn assert_closed(from: &str) {
     assert!(!o.ok, "{from} nådde port 443: {}", o.text());
     // Nekad, inte bortkastad: curl får svar direkt.
     assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
-    assert!(!reaches(from, &format!("http://{OFFICE}:8000/")), "{from} nådde kontoret");
-    assert!(!reaches(from, &format!("http://{ROUTER}:8000/")), "{from} nådde routern");
+    assert!(
+        !reaches(from, &format!("http://{OFFICE}:8000/")),
+        "{from} nådde kontoret"
+    );
+    assert!(
+        !reaches(from, &format!("http://{ROUTER}:8000/")),
+        "{from} nådde routern"
+    );
 }
 
 /// Ute: webben nås, men aldrig kontoret eller routerns egna tjänster.
@@ -173,8 +180,14 @@ fn assert_open(from: &str) {
             logs()
         );
     }
-    assert!(!reaches(from, &format!("http://{OFFICE}:8000/")), "{from} nådde kontoret");
-    assert!(!reaches(from, &format!("http://{ROUTER}:8000/")), "{from} nådde routern");
+    assert!(
+        !reaches(from, &format!("http://{OFFICE}:8000/")),
+        "{from} nådde kontoret"
+    );
+    assert!(
+        !reaches(from, &format!("http://{ROUTER}:8000/")),
+        "{from} nådde routern"
+    );
 }
 
 fn page(from: &str) -> String {
@@ -210,8 +223,7 @@ fn processes() -> (String, String) {
         .stdout
         .lines()
         .find(|p| {
-            std::fs::read_to_string(format!("/proc/{p}/cmdline"))
-                .is_ok_and(|c| c.contains("gastportal"))
+            std::fs::read_to_string(format!("/proc/{p}/cmdline")).is_ok_and(|c| c.contains("gastportal"))
         })
         .map(String::from)
         .unwrap_or_else(|| panic!("ingen webbprocess\n{}", logs()));
@@ -269,8 +281,16 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     });
     wait("servrarna", || {
         reaches("gpoffice", &format!("http://{WEB}:443/"))
-            && ns("gpr1", &["curl", "-s", "--max-time", "3", "http://127.0.0.1:8000/"]).ok
-            && ns("gpoffice", &["curl", "-s", "--max-time", "3", "http://127.0.0.1:8000/"]).ok
+            && ns(
+                "gpr1",
+                &["curl", "-s", "--max-time", "3", "http://127.0.0.1:8000/"],
+            )
+            .ok
+            && ns(
+                "gpoffice",
+                &["curl", "-s", "--max-time", "3", "http://127.0.0.1:8000/"],
+            )
+            .ok
     });
     step("byggt");
 
@@ -319,7 +339,11 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     assert_closed("gpg1");
 
     // Rätt kod: ute, men inte till kontoret. Den andra gästen är kvar utanför.
-    let (code, body) = post("gpg1", "/login", "code=kaffe-2345&url=http%3A%2F%2Fwww.exempel.test%2F");
+    let (code, body) = post(
+        "gpg1",
+        "/login",
+        "code=kaffe-2345&url=http%3A%2F%2Fwww.exempel.test%2F",
+    );
     assert_eq!(code, "200", "{body}\n{}", logs());
     assert!(body.contains("Du är ansluten till klockan"), "{body}");
     assert!(body.contains("href=\"http://www.exempel.test/\""), "{body}");
@@ -346,7 +370,10 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     // IPv6 är ingen väg förbi, inte heller för en inloggad gäst.
     let v6 = |n: &str, dev: &str, addr: &str| {
         ns(n, &["sysctl", "-qw", "net.ipv6.conf.all.disable_ipv6=0"]);
-        ns(n, &["sysctl", "-qw", &format!("net.ipv6.conf.{dev}.disable_ipv6=0")]);
+        ns(
+            n,
+            &["sysctl", "-qw", &format!("net.ipv6.conf.{dev}.disable_ipv6=0")],
+        );
         let o = ns(n, &["ip", "-6", "addr", "add", addr, "dev", dev, "nodad"]);
         assert!(o.ok, "{n}: {}", o.text());
     };
@@ -357,14 +384,27 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     v6("gpg1", "eth0", "fd00:20::100/64");
     v6("gpoffice", "eth0", "fd00:10::10/64");
     ns("gpr1", &["sysctl", "-qw", "net.ipv6.conf.all.forwarding=1"]);
-    ns("gpg1", &["ip", "-6", "route", "add", "default", "via", "fd00:20::1"]);
-    ns("gpoffice", &["ip", "-6", "route", "add", "default", "via", "fd00:10::1"]);
-    ns("gpweb", &["ip", "-6", "route", "add", "default", "via", "fd00:30::2"]);
+    ns(
+        "gpg1",
+        &["ip", "-6", "route", "add", "default", "via", "fd00:20::1"],
+    );
+    ns(
+        "gpoffice",
+        &["ip", "-6", "route", "add", "default", "via", "fd00:10::1"],
+    );
+    ns(
+        "gpweb",
+        &["ip", "-6", "route", "add", "default", "via", "fd00:30::2"],
+    );
     // Kontrollen: från kontorsnätet går IPv6 genom routern.
     wait("IPv6 från kontoret", || {
         ns("gpoffice", &["ping", "-c", "1", "-W", "1", "fd00:30::10"]).ok
     });
-    assert!(ping_fails("gpg1", "fd00:30::10"), "IPv6 genom routern\n{}", logs());
+    assert!(
+        ping_fails("gpg1", "fd00:30::10"),
+        "IPv6 genom routern\n{}",
+        logs()
+    );
     assert!(ping_fails("gpg1", "fd00:20::1"), "IPv6 till routern");
     step("IPv6");
 
@@ -438,7 +478,10 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     assert!(run(&["kill", "-9", &parent]).ok);
     wait("webbprocessen dör med föräldern", || !alive(&child));
     assert!(!curl("gpg2", PORTAL, &[]).ok, "portalen svarar fortfarande");
-    assert!(since.elapsed() < Duration::from_secs(55), "för sent att prova livstiden");
+    assert!(
+        since.elapsed() < Duration::from_secs(55),
+        "för sent att prova livstiden"
+    );
     assert_open("gpg2");
     std::thread::sleep(Duration::from_secs(62).saturating_sub(since.elapsed()));
     let o = curl("gpg2", &format!("http://{WEB}:443/"), &[]);
@@ -447,7 +490,10 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     step("död portal och utgången tid");
 
     // Ett nytt sätt att logga in kastar ut alla och startar portalen igen.
-    assert!(reaches("gpg1", &format!("http://{WEB}:443/")), "gpg1 har en timmes tid kvar");
+    assert!(
+        reaches("gpg1", &format!("http://{WEB}:443/")),
+        "gpg1 har en timmes tid kvar"
+    );
     let mut terms = short.clone();
     portal(&mut terms).method = Method::Terms;
     lab_.apply_diff(&short, &terms);

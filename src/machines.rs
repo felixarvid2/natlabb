@@ -476,7 +476,10 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
                 Error,
                 Some(n.id),
                 None,
-                format!("{}: gästportalen går inte när labbet ligger på flera datorer.", n.name),
+                format!(
+                    "{}: gästportalen går inte när labbet ligger på flera datorer.",
+                    n.name
+                ),
             );
         }
     }

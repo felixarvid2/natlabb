@@ -7,7 +7,10 @@ use super::web::{self, App, Gate, Limiter, Request, State};
 use super::*;
 
 fn lab() -> Topology {
-    let tpl = crate::templates::all().into_iter().find(|t| t.id == "gastnat").unwrap();
+    let tpl = crate::templates::all()
+        .into_iter()
+        .find(|t| t.id == "gastnat")
+        .unwrap();
     (tpl.build)()
 }
 
@@ -57,7 +60,11 @@ fn script_closes_the_guest_interface() {
 fn walled_garden_and_local_access() {
     let mut t = lab();
     let p = portal(&mut t);
-    p.open = vec!["198.51.100.7".into(), "198.51.100.77/24".into(), "inte-en-adress".into()];
+    p.open = vec![
+        "198.51.100.7".into(),
+        "198.51.100.77/24".into(),
+        "inte-en-adress".into(),
+    ];
     p.local = true;
     let s = script(r1(&t), None);
     assert!(s.contains("iifname \"eth2\" ip daddr 198.51.100.7 return"));
@@ -110,7 +117,11 @@ fn problems_are_found() {
     let pc = t.nodes.iter_mut().find(|n| n.name == "kontor-pc").unwrap();
     pc.ns.portals = vec![Portal::default()];
     let pc = t.nodes.iter().find(|n| n.name == "kontor-pc").unwrap();
-    assert!(problems(&t, pc).iter().any(|p| p.error && p.text.contains("router")));
+    assert!(
+        problems(&t, pc)
+            .iter()
+            .any(|p| p.error && p.text.contains("router"))
+    );
 }
 
 #[test]
@@ -134,21 +145,28 @@ fn argument_checks() {
     let ok = |a: &[&str]| args_ok(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert!(ok(&["server", "/run/natlabb/svc/r1/portal"]));
     assert!(ok(&["visa", "/run/natlabb/svc/r1/portal"]));
-    assert!(ok(&["koppla", "/run/natlabb/svc/r1/portal", "eth2.10", "10.0.0.5"]));
+    assert!(ok(&[
+        "koppla",
+        "/run/natlabb/svc/r1/portal",
+        "eth2.10",
+        "10.0.0.5"
+    ]));
     assert!(!ok(&["server", "/etc"]));
     assert!(!ok(&["server", "/run/natlabb/svc/../portal"]));
     assert!(!ok(&["koppla", "/run/natlabb/svc/r1/portal", "-x", "10.0.0.5"]));
-    assert!(!ok(&["koppla", "/run/natlabb/svc/r1/portal", "eth2", "10.0.0.5;id"]));
+    assert!(!ok(&[
+        "koppla",
+        "/run/natlabb/svc/r1/portal",
+        "eth2",
+        "10.0.0.5;id"
+    ]));
 }
 
 #[test]
 fn the_helper_only_takes_its_three_requests() {
     let cfg = config(r1(&lab()));
     let ip: Ipv4Addr = "10.0.0.2".parse().unwrap();
-    assert_eq!(
-        server::parse_request(&cfg, "in 0 10.0.0.2"),
-        Some(("in", 0, ip))
-    );
+    assert_eq!(server::parse_request(&cfg, "in 0 10.0.0.2"), Some(("in", 0, ip)));
     for bad in [
         "in 1 10.0.0.2",
         "add 0 10.0.0.2",
@@ -160,7 +178,11 @@ fn the_helper_only_takes_its_three_requests() {
         assert_eq!(server::parse_request(&cfg, bad), None, "{bad}");
     }
     let script = server::add_script("eth2", ip, "02:00:00:00:00:01", 60);
-    assert!(script.ends_with("add element inet natlabb_portal g.eth2 { 10.0.0.2 . 02:00:00:00:00:01 timeout 60s }\n"));
+    assert!(
+        script.ends_with(
+            "add element inet natlabb_portal g.eth2 { 10.0.0.2 . 02:00:00:00:00:01 timeout 60s }\n"
+        )
+    );
 }
 
 #[test]
@@ -186,9 +208,12 @@ fn arp_table_and_set_listing() {
     );
 }
 
+/// Kommandona, de inloggade och om det är fullt.
+type FakeState = (Vec<String>, HashMap<Ipv4Addr, u64>, bool);
+
 /// En låtsad förälder: minns vad den blev tillsagd.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<(Vec<String>, HashMap<Ipv4Addr, u64>, bool)>>);
+struct Fake(Arc<Mutex<FakeState>>);
 
 impl Gate for Fake {
     fn ask(&self, line: &str) -> String {
@@ -206,7 +231,10 @@ impl Gate for Fake {
                 f.1.remove(&ip);
                 "ok 02:00:00:00:00:01".into()
             }
-            _ => f.1.get(&ip).map_or("nej".into(), |s| format!("ja {s} 02:00:00:00:00:01")),
+            _ => {
+                f.1.get(&ip)
+                    .map_or("nej".into(), |s| format!("ja {s} 02:00:00:00:00:01"))
+            }
         }
     }
 }
@@ -242,7 +270,13 @@ fn send(a: &App, ip: Ipv4Addr, method: &str, path: &str, body: &str) -> web::Res
 }
 
 fn login(a: &App, ip: Ipv4Addr, fields: &str) -> web::Response {
-    send(a, ip, "POST", "/login", &format!("token={}&{fields}", a.token(0, ip)))
+    send(
+        a,
+        ip,
+        "POST",
+        "/login",
+        &format!("token={}&{fields}", a.token(0, ip)),
+    )
 }
 
 #[test]
@@ -277,7 +311,13 @@ fn login_needs_token_and_right_code() {
     assert!(x.body.contains("Du är ansluten till klockan"));
     assert!(x.body.contains("href=\"http://www.exempel.test/\""));
     assert!(send(&a, GUEST, "GET", "/", "").body.contains("Logga ut"));
-    let x = send(&a, GUEST, "POST", "/logout", &format!("token={}", a.token(0, GUEST)));
+    let x = send(
+        &a,
+        GUEST,
+        "POST",
+        "/logout",
+        &format!("token={}", a.token(0, GUEST)),
+    );
     assert_eq!(x.status, 200);
     assert!(send(&a, GUEST, "GET", "/", "").body.contains("name=\"code\""));
 }
@@ -316,7 +356,10 @@ fn guessing_is_capped() {
     }
     assert_eq!(login(&a, GUEST, "code=KAFFE2345").status, 429);
     // En annan dator drabbas inte.
-    assert_eq!(login(&a, Ipv4Addr::new(192, 168, 20, 101), "code=KAFFE2345").status, 200);
+    assert_eq!(
+        login(&a, Ipv4Addr::new(192, 168, 20, 101), "code=KAFFE2345").status,
+        200
+    );
     let mut l = Limiter::default();
     let start = Instant::now();
     for _ in 0..web::TRIES {
@@ -355,7 +398,11 @@ fn text_is_escaped_and_english_follows_the_browser() {
     r.language = "en-GB,en;q=0.9,sv;q=0.8".into();
     r.query = "url=javascript:alert(1)".into();
     let x = web::handle(&a, 0, GUEST, ME, &r);
-    assert!(x.body.contains("lang=\"en\"") && x.body.contains("Visitor code"), "{}", x.body);
+    assert!(
+        x.body.contains("lang=\"en\"") && x.body.contains("Visitor code"),
+        "{}",
+        x.body
+    );
     assert!(!x.body.contains("javascript:"));
     assert!(!web::english("sv-SE,en;q=0.5"));
     assert!(!web::english(""));
@@ -373,7 +420,13 @@ fn http_heads_have_limits() {
     assert_eq!(web::form("a=%2")["a"], "%2");
     assert_eq!(web::form("a=%zz+b")["a"], "%zz b");
     assert_eq!(web::onward("http://a.se/x"), Some("http://a.se/x"));
-    for bad in ["https://a.se/", "javascript:x", "http://", "http://a\"b", "http:///x"] {
+    for bad in [
+        "https://a.se/",
+        "javascript:x",
+        "http://",
+        "http://a\"b",
+        "http:///x",
+    ] {
         assert_eq!(web::onward(bad), None, "{bad}");
     }
     let x = web::render(
@@ -414,20 +467,44 @@ fn plan_closes_before_forwarding_and_diff_keeps_guests() {
     portal(&mut new).title = "Välkommen".into();
     let d = plan::diff_plan(&t, &new, &PlanOptions::default());
     let lines: Vec<String> = d.cmds().map(|c| c.argv.join(" ")).collect();
-    assert!(lines.iter().any(|l| l.contains("natlabb-portal-start")), "{lines:#?}");
-    assert!(!lines.iter().any(|l| l.contains("flush set") || l.contains("delete table inet natlabb_portal")));
-    assert!(!lines.iter().any(|l| l.starts_with("ip netns del") || l.starts_with("ip netns add")));
+    assert!(
+        lines.iter().any(|l| l.contains("natlabb-portal-start")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("flush set") || l.contains("delete table inet natlabb_portal"))
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("ip netns del") || l.starts_with("ip netns add"))
+    );
     // Nytt sätt att logga in: de inloggade kastas ut.
     portal(&mut new).method = Method::Terms;
     let d = plan::diff_plan(&t, &new, &PlanOptions::default());
-    assert!(d.cmds().any(|c| c.argv.iter().any(|a| a.contains("flush set inet natlabb_portal g.eth2"))));
+    assert!(d.cmds().any(|c| {
+        c.argv
+            .iter()
+            .any(|a| a.contains("flush set inet natlabb_portal g.eth2"))
+    }));
     // Portalen borttagen: tabellen tas bort.
     let mut gone = t.clone();
     gone.nodes.iter_mut().for_each(|n| n.ns.portals.clear());
     let d = plan::diff_plan(&t, &gone, &PlanOptions::default());
-    assert!(d.cmds().any(|c| c.argv.iter().any(|a| a.contains("delete table inet natlabb_portal"))));
+    assert!(d.cmds().any(|c| {
+        c.argv
+            .iter()
+            .any(|a| a.contains("delete table inet natlabb_portal"))
+    }));
     // Och inget ändrat: inget görs.
-    assert!(plan::diff_plan(&t, &t, &PlanOptions::default()).cmds().next().is_none());
+    assert!(
+        plan::diff_plan(&t, &t, &PlanOptions::default())
+            .cmds()
+            .next()
+            .is_none()
+    );
 }
 
 #[test]
@@ -454,7 +531,10 @@ fn the_drawing_shows_the_guest_stopped_at_the_portal() {
     portal(&mut t).open = vec!["203.0.113.10".into()];
     let trace = crate::pathtrace::trace(&t, guest, "203.0.113.10", None).unwrap();
     assert!(
-        !trace.findings.iter().any(|f| f.message.contains("gästportalen på eth2 stoppar")),
+        !trace
+            .findings
+            .iter()
+            .any(|f| f.message.contains("gästportalen på eth2 stoppar")),
         "{trace:?}"
     );
     assert_eq!(trace.to_node, Some(web));

@@ -371,11 +371,7 @@ pub fn parse_set(json: &str) -> Vec<Element> {
             let c = e["val"]["concat"].as_array()?;
             Some(Element {
                 ip: c.first()?.as_str()?.parse().ok()?,
-                mac: c
-                    .get(1)?
-                    .as_str()
-                    .filter(|m| mac_ok(m))?
-                    .to_ascii_lowercase(),
+                mac: c.get(1)?.as_str().filter(|m| mac_ok(m))?.to_ascii_lowercase(),
                 left: e["expires"].as_u64().or_else(|| e["timeout"].as_u64())?,
             })
         })

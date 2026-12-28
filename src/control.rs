@@ -1367,7 +1367,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetSdwan { sdwan } => set_sdwan(t, sdwan.as_ref()),
         Edit::SetPortals { device, portals } => {
             let id = find_node(t, device)?;
-            let n = t.node_mut(id).filter(|n| n.kind == NodeKind::Router && n.creates_netns());
+            let n = t
+                .node_mut(id)
+                .filter(|n| n.kind == NodeKind::Router && n.creates_netns());
             let Some(n) = n else {
                 anyhow::bail!("Gästportalen gäller en router, inte {device}.");
             };

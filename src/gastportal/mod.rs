@@ -63,7 +63,8 @@ pub const MAX_TEXT: usize = 4000;
 pub const MAX_TITLE: usize = 80;
 
 /// Adresser som en inloggad gäst inte får nå om inte lokala nät är tillåtna.
-pub const PRIVATE: &str = "10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16";
+pub const PRIVATE: &str =
+    "10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16";
 
 /// Hur en gäst får komma ut.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -203,7 +204,11 @@ pub fn open_entry(s: &str) -> Option<String> {
     };
     let ip: Ipv4Addr = a.parse().ok()?;
     let ip = Ipv4Addr::from(u32::from(ip) & u32::MAX.checked_shl(32 - u32::from(p)).unwrap_or(0));
-    Some(if p == 32 { ip.to_string() } else { format!("{ip}/{p}") })
+    Some(if p == 32 {
+        ip.to_string()
+    } else {
+        format!("{ip}/{p}")
+    })
 }
 
 /// Går gränssnittsnamnet att använda i portalen?
@@ -304,7 +309,12 @@ pub fn script(n: &Node, dns: Option<&str>) -> String {
     for p in &portals {
         let i = format!("iifname \"{}\"", p.iface);
         let set = set_name(&p.iface);
-        let open: Vec<String> = p.open.iter().take(MAX_OPEN).filter_map(|o| open_entry(o)).collect();
+        let open: Vec<String> = p
+            .open
+            .iter()
+            .take(MAX_OPEN)
+            .filter_map(|o| open_entry(o))
+            .collect();
         let mut servers = dns_servers(n, &p.iface);
         if servers.is_empty()
             && let Some(d) = dns.and_then(|d| d.trim().parse::<Ipv4Addr>().ok())
@@ -343,7 +353,10 @@ pub fn script(n: &Node, dns: Option<&str>) -> String {
         } else {
             format!(" ip daddr != {{ {PRIVATE} }}")
         };
-        rule("forward", format!("{i} ip saddr . ether saddr @{set}{local} accept"));
+        rule(
+            "forward",
+            format!("{i} ip saddr . ether saddr @{set}{local} accept"),
+        );
         rule("forward", format!("{i} meta l4proto tcp reject with tcp reset"));
         rule("forward", format!("{i} reject with icmpx admin-prohibited"));
     }
@@ -522,12 +535,7 @@ pub fn stop_argv(node: &str) -> Vec<String> {
 
 /// argv (utan `ip netns exec`) som läser de inloggade som JSON.
 pub fn show_argv(node: &str) -> Vec<String> {
-    vec![
-        crate::rstpd::exe(),
-        COMMAND.into(),
-        "visa".into(),
-        dir(node),
-    ]
+    vec![crate::rstpd::exe(), COMMAND.into(), "visa".into(), dir(node)]
 }
 
 /// argv (utan `ip netns exec`) som kopplar från en gäst.
@@ -613,7 +621,10 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<Problem> {
     for p in &n.ns.portals {
         let i = p.iface.as_str();
         if seen.contains(&i) {
-            add(true, format!("{name}: gränssnittet \"{i}\" har två gästportaler."));
+            add(
+                true,
+                format!("{name}: gränssnittet \"{i}\" har två gästportaler."),
+            );
             continue;
         }
         seen.push(i);
@@ -633,7 +644,9 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<Problem> {
         if n.ns.nat_iface.trim() == i {
             add(
                 true,
-                format!("{name}: gästportalen står på WAN-gränssnittet {i}. Välj gränssnittet mot gästnätet."),
+                format!(
+                    "{name}: gästportalen står på WAN-gränssnittet {i}. Välj gränssnittet mot gästnätet."
+                ),
             );
         }
         let special = t.links_of(n.id).any(|l| {
@@ -657,11 +670,16 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<Problem> {
         if ifaces.iter().any(|(x, _)| x.starts_with(&format!("{i}."))) {
             add(
                 false,
-                format!("{name}: {i} har VLAN-undergränssnitt. Portalen gäller bara det otaggade nätet på {i}."),
+                format!(
+                    "{name}: {i} har VLAN-undergränssnitt. Portalen gäller bara det otaggade nätet på {i}."
+                ),
             );
         }
         let dhcp = n.ns.dhcp_servers.iter().any(|s| s.iface == i)
-            || n.ns.dhcp_relay.as_ref().is_some_and(|r| r.ifaces.iter().any(|x| x == i));
+            || n.ns
+                .dhcp_relay
+                .as_ref()
+                .is_some_and(|r| r.ifaces.iter().any(|x| x == i));
         if !dhcp {
             add(
                 false,
@@ -682,7 +700,9 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<Problem> {
         if p.codes.iter().any(|c| !code_ok(&c.code) || !date_ok(&c.until)) {
             add(
                 true,
-                format!("{name}: en besökskod på {i} är ogiltig (4-32 bokstäver och siffror, datum ÅÅÅÅ-MM-DD)."),
+                format!(
+                    "{name}: en besökskod på {i} är ogiltig (4-32 bokstäver och siffror, datum ÅÅÅÅ-MM-DD)."
+                ),
             );
         }
         if p.accounts.iter().any(|a| !account_ok(a)) {
@@ -711,7 +731,9 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<Problem> {
         } else if port == 80 {
             add(
                 false,
-                format!("{name}: port 80 används av en annan tjänst på routern. Gäster når portalen i stället för den."),
+                format!(
+                    "{name}: port 80 används av en annan tjänst på routern. Gäster når portalen i stället för den."
+                ),
             );
         }
     }
@@ -841,12 +863,11 @@ pub fn add_codes(
         .iter_mut()
         .find(|n| n.name == router)
         .ok_or_else(|| format!("Det finns ingen router som heter {router}."))?;
-    let mut found: Vec<&mut Portal> = n
-        .ns
-        .portals
-        .iter_mut()
-        .filter(|p| iface.is_none_or(|i| p.iface == i))
-        .collect();
+    let mut found: Vec<&mut Portal> =
+        n.ns.portals
+            .iter_mut()
+            .filter(|p| iface.is_none_or(|i| p.iface == i))
+            .collect();
     if found.len() > 1 {
         return Err(format!("{router} har flera portaler. Välj gränssnitt."));
     }

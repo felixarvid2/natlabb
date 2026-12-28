@@ -3808,11 +3808,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .iter()
         .filter(|n| portal.contains(&n.id))
         .filter_map(|n| Some((n, old.node(n.id)?)))
-        .flat_map(|(n, o)| {
-            crate::gastportal::flushed(o, n)
-                .into_iter()
-                .map(|i| (n.id, i))
-        })
+        .flat_map(|(n, o)| crate::gastportal::flushed(o, n).into_iter().map(|i| (n.id, i)))
         .collect();
     let zt_protect: HashSet<NodeId> = new
         .nodes

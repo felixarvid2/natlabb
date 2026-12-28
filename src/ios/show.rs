@@ -1098,7 +1098,10 @@ pub(super) fn admission(e: &mut Env, _: &[String]) -> R {
         return text("Ingen gästportal.");
     }
     let argv = crate::gastportal::in_ns(&l.n.name, crate::gastportal::show_argv(&l.n.name));
-    let head = format!("{:<12} {:<16} {:<18} {:<8} {}", "Interface", "IP address", "Hardware address", "Method", "Left");
+    let head = format!(
+        "{:<12} {:<16} {:<18} {:<8} {}",
+        "Interface", "IP address", "Hardware address", "Method", "Left"
+    );
     show(vec![argv], move |out| {
         let guests: Vec<crate::gastportal::server::Guest> = out
             .first()
@@ -1109,7 +1112,10 @@ pub(super) fn admission(e: &mut Env, _: &[String]) -> R {
             .iter()
             .map(|g| {
                 let left = crate::gastportal::time_left(g.left);
-                format!("{:<12} {:<16} {:<18} {:<8} {left}", g.iface, g.ip, g.mac, g.method)
+                format!(
+                    "{:<12} {:<16} {:<18} {:<8} {left}",
+                    g.iface, g.ip, g.mac, g.method
+                )
             })
             .collect();
         Ok(or_none(rows, &head, "Inga gäster är inloggade."))

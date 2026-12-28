@@ -82,8 +82,14 @@ impl App {
                             .num_columns(7)
                             .striped(true)
                             .show(ui, |ui| {
-                                for h in ["Router", tr("Gränssnitt"), tr("Adress"), "MAC", tr("Sätt"), tr("Kvar")]
-                                {
+                                for h in [
+                                    "Router",
+                                    tr("Gränssnitt"),
+                                    tr("Adress"),
+                                    "MAC",
+                                    tr("Sätt"),
+                                    tr("Kvar"),
+                                ] {
                                     ui.strong(h);
                                 }
                                 ui.label("");

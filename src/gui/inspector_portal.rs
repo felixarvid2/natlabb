@@ -12,7 +12,10 @@ pub(super) fn section(
     id: NodeId,
     actions: &mut Vec<InspectorAction>,
 ) {
-    let Some(n) = topo.node(id).filter(|n| n.kind == NodeKind::Router && n.creates_netns()) else {
+    let Some(n) = topo
+        .node(id)
+        .filter(|n| n.kind == NodeKind::Router && n.creates_netns())
+    else {
         return;
     };
     let ifaces: Vec<String> = gastportal::ifaces(topo, n).into_iter().map(|x| x.0).collect();
@@ -116,10 +119,9 @@ fn portal_fields(ui: &mut egui::Ui, p: &mut Portal, ifaces: &[String]) {
     }
     ui.label(tr("Nås utan inloggning"));
     list_field(ui, "portal_open", &mut p.open, "203.0.113.5");
-    ui.checkbox(&mut p.local, tr("Även lokala nät"))
-        .on_hover_text(tr(
-            "Annars når en inloggad gäst bara adresser utanför de privata näten, till exempel inte kontoret.",
-        ));
+    ui.checkbox(&mut p.local, tr("Även lokala nät")).on_hover_text(tr(
+        "Annars når en inloggad gäst bara adresser utanför de privata näten, till exempel inte kontoret.",
+    ));
 }
 
 /// En kommaseparerad lista som behåller det man skriver medan fältet har fokus.

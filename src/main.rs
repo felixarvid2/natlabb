@@ -701,11 +701,7 @@ enum GastportalCmd {
     Visa { dir: String },
     /// Intern: kopplar från en gäst.
     #[command(hide = true)]
-    Koppla {
-        dir: String,
-        iface: String,
-        ip: String,
-    },
+    Koppla { dir: String, iface: String, ip: String },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -2423,7 +2419,8 @@ mod natlabb_cli {
                 let t = load_checked(&file)?;
                 built(&t)?;
                 let guests = gastportal::live(&t, &run_in(&t))?;
-                let argv = gastportal::disconnect(&t, &guests, &router, adress).map_err(anyhow::Error::msg)?;
+                let argv =
+                    gastportal::disconnect(&t, &guests, &router, adress).map_err(anyhow::Error::msg)?;
                 run_in(&t)(&argv)?;
                 say!("{adress} är frånkopplad.");
                 Ok(())
