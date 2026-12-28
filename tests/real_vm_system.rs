@@ -168,7 +168,7 @@ fn mikrotik_routar_mellan_tva_datorer() {
     for line in &prepared.input {
         guest.send(line);
     }
-    guest.wait(DONE, 800);
+    guest.wait(DONE, 1500);
 
     let pc1 = "mspc1";
     let ping = ping_ok(pc1, "10.3.0.10");

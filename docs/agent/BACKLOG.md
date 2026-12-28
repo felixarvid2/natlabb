@@ -1431,7 +1431,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
 - [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
 - [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
-- [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
+- [x] Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
+  Klart: en VM kan köra MikroTik RouterOS CHR 7.16, OPNsense 26.7 eller VyOS (egen fil) med en port per kabel. Avbilderna hämtas
+  med kontrollerad SHA-256, grundinställningen skrivs genom serieporten av `natlabb vmsys-kor`, mallen `mikrotik`. Det riktiga
+  testet `real_vm_system` (CHR) går på 6.8 och 7.0. OPNsense provad för hand i QEMU (utan nät), inte av något test. VyOS inte provad.
+  Kvar: hämta inställningen från enheten; OPNsense bara LAN och WAN med IPv4; liveinfon syns inte i ögonblicksbilden.
 - [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
 - [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
 - [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.

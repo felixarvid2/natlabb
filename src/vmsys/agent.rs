@@ -38,6 +38,10 @@ pub const INFO: &str = "info";
 const BOOT: Duration = Duration::from_secs(1800);
 /// Ett steg i en inloggad dialog.
 const STEP: Duration = Duration::from_secs(300);
+/// Så många gånger provas lösenorden i RouterOS vid första inloggningen.
+const ROS_ROUNDS: u32 = 8;
+/// Vilan mellan omgångarna.
+const ROS_PAUSE: Duration = Duration::from_secs(20);
 
 /// Det liveinfon säger.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -213,6 +217,15 @@ impl<W: Write, O: Write> Session<W, O> {
         Ok(())
     }
 
+    /// Tar emot från gästen en stund.
+    fn rest(&mut self, time: Duration) -> anyhow::Result<()> {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            self.pump(Duration::from_millis(100))?;
+        }
+        Ok(())
+    }
+
     /// Loggar in (med terminalinställningar utan färger), och sätter lösenordet
     /// första gången.
     fn ros_login(&mut self, password: &str, set_new: bool) -> anyhow::Result<()> {
@@ -228,13 +241,21 @@ impl<W: Write, O: Write> Session<W, O> {
         let prompts = ["Login: ", "] > ", "[Y/n]: ", "new password> "];
         let mut limit = BOOT;
         let mut ours = false;
+        // Vid första starten visas inloggningsfrågan innan RouterOS har skapat
+        // användaren, och då nekas även det tomma lösenordet ett tag.
+        let mut rounds = if set_new { ROS_ROUNDS } else { 1 };
         loop {
             let (i, _) = self.expect(&prompts, limit)?;
             limit = STEP;
             match i {
                 0 => {
                     if tried >= tries.len() {
-                        bail!("natlabb: Lösenordet i ritningen stämmer inte. Återställ disken.");
+                        rounds -= 1;
+                        if rounds == 0 {
+                            bail!("natlabb: Lösenordet i ritningen stämmer inte. Återställ disken.");
+                        }
+                        self.rest(ROS_PAUSE)?;
+                        tried = 0;
                     }
                     self.ask("admin+cte4096w", &["Password: "], STEP)?;
                     let pw = tries[tried].clone();
