@@ -911,7 +911,9 @@ fn node_view(
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
                 ui.label(tr("Namn"));
-                ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                let old = n.name.clone();
+                let field = ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                crate::gui::watch_rename(ui.ctx(), &field, id, &old);
                 ui.end_row();
                 if label != kind.label() {
                     ui.label(tr("Sort"));

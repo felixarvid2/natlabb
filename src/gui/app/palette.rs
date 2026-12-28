@@ -143,6 +143,7 @@ impl App {
             Cmd::Telefoni => self.voip_open(None),
             Cmd::ZeroTrust => self.zt.win.open = true,
             Cmd::Siem => self.siem.win.open = true,
+            Cmd::Labbtest => self.lab.win.open = true,
             Cmd::Matvarden => self.matt.win.open = true,
             Cmd::Iot => self.iot_open(),
             Cmd::Feltest => self.ft.open_with(None),

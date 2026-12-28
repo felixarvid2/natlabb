@@ -903,7 +903,7 @@ impl Host {
             ops::apply(&mut cand, &op);
         }
         // Allt prövas i den form ritningen själv har, inte i gästens JSON.
-        let cand_read = ops::topology(&cand).map_err(unreadable)?;
+        let mut cand_read = ops::topology(&cand).map_err(unreadable)?;
         let cand = ops::doc(&cand_read);
         rights::check(&self.view, &cand, &back, &self.host_ifaces)?;
         // Borttagna objekt finns kvar att återställa ur.
@@ -933,6 +933,15 @@ impl Host {
         next.next_id = t.next_id;
         next.here = self.truth.here;
         keep_order(&mut next, &self.truth);
+        // En gäst får inte ändra labbtesterna, så värden låter dem följa med ett namnbyte.
+        for old in &self.truth.nodes {
+            if let Some(new) = next.node(old.id).map(|n| n.name.clone())
+                && new != old.name
+            {
+                crate::labbtest::rename(&mut next, &old.name, &new);
+                crate::labbtest::rename(&mut cand_read, &old.name, &new);
+            }
+        }
         // På värdens riktiga ritning: vad når värdens nät före och efter?
         super::reach::check(&self.truth, &next)?;
         // Gästens ändring visas som den skrevs, bara med hemliga fält dolda. Ströks den som värdens

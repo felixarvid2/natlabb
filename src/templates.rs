@@ -1,6 +1,7 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::bond::{self, BondMode};
+use crate::labbtest::LabTest;
 use crate::model::{
     Account, Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
     FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId, Mirror,
@@ -8,6 +9,7 @@ use crate::model::{
     Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
 use crate::qos::{Qos, QosClass, QosMatch, QosProto};
+use crate::uppdrag::Check;
 
 pub struct Template {
     pub id: &'static str,
@@ -367,6 +369,31 @@ pub fn all() -> Vec<Template> {
             build: acl,
         },
     ]
+}
+
+/// Mallens labbtester, utan egna namn så att texten följer språket.
+fn tests(t: &mut Topology, checks: Vec<Check>) {
+    t.tests = checks
+        .into_iter()
+        .zip(1..)
+        .map(|(check, id)| LabTest {
+            id,
+            name: String::new(),
+            check,
+            enabled: true,
+        })
+        .collect();
+}
+
+fn reaches(fran: &str, till: &str, port: Option<u16>, ska: bool) -> Check {
+    Check::Nar {
+        fran: fran.into(),
+        till: till.into(),
+        port,
+        proto: Default::default(),
+        byte: None,
+        ska,
+    }
 }
 
 /// Två trådlösa datorer och en kabelansluten server bakom en accesspunkt.
@@ -1580,6 +1607,19 @@ fn ospf() -> Topology {
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
         .into();
+    let neighbor = |a: &str, b: &str| Check::Granne {
+        enhet: a.into(),
+        protokoll: crate::uppdrag::Protokoll::Ospf,
+        granne: b.into(),
+    };
+    tests(
+        &mut t,
+        vec![
+            reaches("pc1", "pc2", None, true),
+            neighbor("r1", "r2"),
+            neighbor("r1", "r3"),
+        ],
+    );
     t
 }
 
@@ -2901,6 +2941,14 @@ fn brandvagg() -> Topology {
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
         .into();
+    tests(
+        &mut t,
+        vec![
+            reaches("pc1", "web1", Some(80), true),
+            reaches("pc1", "web1", None, false),
+            reaches("web1", "pc1", None, false),
+        ],
+    );
     t
 }
 
@@ -2967,6 +3015,14 @@ fn acl() -> Topology {
                från kontor och gast, och ping: den stoppas av det dolda deny any sist. Visa räknarna \
                med show access-lists i kommandoraden för r1."
         .into();
+    tests(
+        &mut t,
+        vec![
+            reaches("kontor", "web1", Some(80), true),
+            reaches("gast", "web1", Some(80), false),
+            reaches("kontor", "web1", None, false),
+        ],
+    );
     t
 }
 
