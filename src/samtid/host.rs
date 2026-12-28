@@ -35,6 +35,20 @@ const MAX_OPS: usize = 5000;
 /// Flest id-block per gäst och gäster som minns under en delning.
 const MAX_BLOCKS: usize = 50;
 const MAX_KNOWN: usize = 64;
+/// Borttagna objekt att återställa, per den som tog bort: antal och byte. Äldst går först.
+const MAX_GRAVES: usize = 200;
+const MAX_GRAVE_BYTES: usize = 1024 * 1024;
+/// Vem som skrev vilket fält senast, och vilka enheter gäster ändrat.
+const MAX_WRITERS: usize = 10_000;
+const MAX_CHANGED: usize = 200;
+/// Så länge får en anslutning vänta på att godkännas.
+const WAIT_LIMIT: Duration = Duration::from_secs(120);
+/// Tätaste förslaget om bygge från en gäst.
+const SUGGEST_EVERY: Duration = Duration::from_secs(10);
+/// Så länge gäller listan över datorns gränssnitt.
+const IFACES_FOR: Duration = Duration::from_secs(5);
+/// Så länge får gästernas ändringar ta av ett varv; resten tas nästa.
+const TICK_BUDGET: Duration = Duration::from_millis(30);
 
 enum Event {
     Join {
@@ -81,6 +95,8 @@ struct Guest {
     blocks: Vec<(u32, u32)>,
     cursor: Option<[f32; 2]>,
     selected: Option<Sel>,
+    since: Instant,
+    suggested: Option<Instant>,
 }
 
 /// Något värdens fönster ska visa.
@@ -103,6 +119,10 @@ struct Tombstone {
     truth: Value,
     view: Value,
     by: String,
+    /// Den som tog bort (0 = värden), i vilken ordning och hur stort.
+    owner: u32,
+    order: u64,
+    bytes: usize,
 }
 
 pub struct Host {
@@ -121,6 +141,15 @@ pub struct Host {
     rev: u64,
     writers: HashMap<(Obj, Vec<String>), (u64, u32)>,
     tombstones: HashMap<(Coll, u32), Tombstone>,
+    buried: u64,
+    /// Alla hemligheter som setts, och de som finns i ritningen nu.
+    secrets: rights::Secrets,
+    current: BTreeSet<String>,
+    /// Satt när delningen måste avslutas, med skälet.
+    pub ended: Option<String>,
+    read_ifaces: fn() -> HashSet<String>,
+    ifaces_read: Instant,
+    pub(super) wait_limit: Duration,
     floor: u32,
     /// Värddatorns egna nätverksgränssnitt, som en gäst inte får döpa något till.
     pub host_ifaces: HashSet<String>,
@@ -210,6 +239,13 @@ impl Host {
         #[cfg(test)]
         let inject = tx.clone();
         std::thread::spawn(move || accept(listener, tx, stop2));
+        let current = rights::text_secrets(t);
+        let mut secrets = rights::Secrets::default();
+        if secrets.learn(current.clone()).is_err() {
+            anyhow::bail!("Ritningen har för många hemligheter för att kunna delas.");
+        }
+        let mut view = rights::fields(t);
+        secrets.strike(&mut view);
         Ok(Host {
             rx,
             stop,
@@ -221,7 +257,14 @@ impl Host {
             selected: None,
             sent_presence: (None, None),
             truth: t.clone(),
-            view: rights::view(t),
+            view,
+            buried: 0,
+            secrets,
+            current,
+            ended: None,
+            read_ifaces: system_ifaces,
+            ifaces_read: Instant::now(),
+            wait_limit: WAIT_LIMIT,
             rev: 1,
             writers: HashMap::new(),
             tombstones: HashMap::new(),
@@ -241,7 +284,11 @@ impl Host {
         let start = self.view.clone();
         let mut acks: HashMap<u32, u64> = HashMap::new();
         let mut authors = BTreeSet::new();
+        let started = Instant::now();
         for _ in 0..PER_TICK {
+            if started.elapsed() > TICK_BUDGET {
+                break;
+            }
             let Ok(e) = self.rx.try_recv() else { break };
             match e {
                 Event::Msg(conn, ClientMsg::Ops { seq, base, ops }) => {
@@ -259,6 +306,7 @@ impl Host {
             self.broadcast(&start, &by, &acks);
         }
         self.floor = self.floor.max(t.next_id);
+        self.expire_waiting();
         self.presence();
         // Gästerna tar tystnad för ett avbrott.
         if self.pinged.elapsed() > Duration::from_secs(10) {
@@ -276,24 +324,42 @@ impl Host {
     fn sync_local(&mut self, t: &mut Topology) {
         // Räknaren får aldrig backa förbi utlånade id.
         t.next_id = t.next_id.max(self.floor);
+        // Utlånade id ändrar bara räknaren; då finns inget att visa.
+        self.truth.next_id = t.next_id;
         if *t == self.truth {
             return;
         }
-        let view = rights::view(t);
+        if self.ended.is_some() {
+            return;
+        }
+        // Bara det värden själv skrivit är nya hemligheter; en gästs lösenord fanns redan.
+        let current = rights::text_secrets(t);
+        let found: Vec<String> = current.difference(&self.current).cloned().collect();
+        self.current = current;
+        let Ok(fresh) = self.secrets.learn(found) else {
+            self.end("För många hemligheter har setts under delningen, så den avslutades. Dela igen.");
+            return;
+        };
+        let old = ops::doc(&self.truth);
+        let mut view = rights::host_view(t, &old, &self.view, &self.secrets);
+        fresh.strike(&mut view);
         let changes = ops::diff(&self.view, &view);
         if !changes.is_empty() {
-            let old = ops::doc(&self.truth);
             let name = self.name.clone();
+            let shown = std::mem::take(&mut self.view);
             for c in &changes {
                 match &c.op {
                     Op::Set { obj, path, .. } => {
-                        self.writers.insert((*obj, path.clone()), (self.rev + 1, 0));
+                        self.wrote((*obj, path.clone()), 0);
                     }
-                    Op::Remove { coll, id } => self.bury(*coll, *id, &old, &self.view.clone(), &name),
-                    Op::Add { .. } => {}
+                    Op::Remove { coll, id } => self.bury(*coll, *id, &old, &shown, &name, 0),
+                    Op::Add { coll, value } => {
+                        self.tombstones.remove(&(*coll, ops::id_of(value)));
+                    }
                 }
             }
-            let start = std::mem::replace(&mut self.view, view);
+            self.view = view;
+            let start = shown;
             self.truth = t.clone();
             self.broadcast(&start, &name, &HashMap::new());
         } else {
@@ -301,16 +367,78 @@ impl Host {
         }
     }
 
-    fn bury(&mut self, coll: Coll, id: u32, truth: &Value, view: &Value, by: &str) {
-        if let (Some(t), Some(v)) = (ops::item(truth, coll, id), ops::item(view, coll, id)) {
-            self.tombstones.insert(
-                (coll, id),
-                Tombstone {
-                    truth: t.clone(),
-                    view: v.clone(),
-                    by: by.to_string(),
-                },
-            );
+    fn bury(&mut self, coll: Coll, id: u32, truth: &Value, view: &Value, by: &str, owner: u32) {
+        let (Some(t), Some(v)) = (ops::item(truth, coll, id), ops::item(view, coll, id)) else {
+            return;
+        };
+        self.buried += 1;
+        let bytes = t.to_string().len() + v.to_string().len();
+        self.tombstones.insert(
+            (coll, id),
+            Tombstone {
+                truth: t.clone(),
+                view: v.clone(),
+                by: by.to_string(),
+                owner,
+                order: self.buried,
+                bytes,
+            },
+        );
+        loop {
+            let mine = self.tombstones.iter().filter(|(_, s)| s.owner == owner);
+            let (mut n, mut total, mut oldest) = (0, 0, None);
+            for (key, s) in mine {
+                n += 1;
+                total += s.bytes;
+                if oldest.is_none_or(|(o, _)| s.order < o) {
+                    oldest = Some((s.order, *key));
+                }
+            }
+            match oldest {
+                Some((_, key)) if n > MAX_GRAVES || total > MAX_GRAVE_BYTES => {
+                    self.tombstones.remove(&key);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn wrote(&mut self, key: (Obj, Vec<String>), who: u32) {
+        if self.writers.len() >= MAX_WRITERS && !self.writers.contains_key(&key) {
+            // Den äldre halvan glöms: då uteblir bara ett meddelande om en krock.
+            let mut revs: Vec<u64> = self.writers.values().map(|(r, _)| *r).collect();
+            revs.sort_unstable();
+            let middle = revs[revs.len() / 2];
+            self.writers.retain(|_, (r, _)| *r > middle);
+        }
+        self.writers.insert(key, (self.rev + 1, who));
+    }
+
+    fn changed(&mut self, what: String) {
+        if self.changed_by_guests.len() < MAX_CHANGED {
+            self.changed_by_guests.insert(what);
+        }
+    }
+
+    fn end(&mut self, why: &str) {
+        self.ended = Some(why.to_string());
+        self.stop();
+    }
+
+    fn expire_waiting(&mut self) {
+        let limit = self.wait_limit;
+        let late: Vec<u32> = self
+            .guests
+            .iter()
+            .filter(|(_, g)| g.role.is_none() && g.since.elapsed() > limit)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            if let Some(c) = self.guests.remove(&id).and_then(|g| g.conn) {
+                c.send(&ServerMsg::Error {
+                    message: "Värden svarade inte i tid. Anslut igen.".into(),
+                });
+            }
         }
     }
 
@@ -410,7 +538,7 @@ impl Host {
                         }
                     }
                     ClientMsg::NeedIds => {
-                        if g.blocks.len() < MAX_BLOCKS {
+                        if g.role == Some(Role::Edit) && g.blocks.len() < MAX_BLOCKS {
                             let (start, end) = Self::block(&mut self.floor, t);
                             g.blocks.push((start, end));
                             if let Some(c) = &g.conn {
@@ -419,6 +547,10 @@ impl Host {
                         }
                     }
                     ClientMsg::SuggestBuild => {
+                        if g.suggested.is_some_and(|t| t.elapsed() < SUGGEST_EVERY) {
+                            return;
+                        }
+                        g.suggested = Some(Instant::now());
                         let n = g.name.clone();
                         self.notes.push(Note::Suggests(n));
                     }
@@ -476,6 +608,10 @@ impl Host {
             }
             return;
         }
+        if let Some(why) = &self.ended {
+            refuse(why);
+            return;
+        }
         let waiting = self.guests.values().filter(|g| g.role.is_none()).count();
         if waiting >= MAX_GUESTS || self.guests.len() >= MAX_KNOWN {
             refuse("För många väntar redan. Försök igen senare.");
@@ -511,6 +647,8 @@ impl Host {
                 blocks: Vec::new(),
                 cursor: None,
                 selected: None,
+                since: Instant::now(),
+                suggested: None,
             },
         );
     }
@@ -716,19 +854,26 @@ impl Host {
         if list.len() > MAX_OPS {
             return Err("Ändringen är för stor.".into());
         }
+        if self.ifaces_read.elapsed() > IFACES_FOR {
+            self.ifaces_read = Instant::now();
+            self.host_ifaces = (self.read_ifaces)();
+        }
+        let unreadable = |_| "Ändringen går inte att läsa.".to_string();
         let mut cand = self.view.clone();
-        let mut exempt = HashSet::new();
+        let mut back = HashMap::new();
         let mut gone = Vec::new();
         for mut op in list {
+            if !ops::bounded(&op) {
+                return Err("Ändringen är för stor.".into());
+            }
             match &mut op {
                 Op::Set { obj, .. } => {
                     if let Obj::Item(c, i) = *obj
                         && ops::item(&cand, c, i).is_none()
                     {
-                        let by = self.tombstones.get(&(c, i)).map_or("någon", |s| s.by.as_str());
-                        let what = self
-                            .tombstones
-                            .get(&(c, i))
+                        let grave = self.tombstones.get(&(c, i));
+                        let by = grave.map_or("någon", |s| s.by.as_str());
+                        let what = grave
                             .and_then(|s| s.view.get("name"))
                             .and_then(Value::as_str)
                             .unwrap_or(if c == Coll::Nodes { "En enhet" } else { "En kabel" });
@@ -737,16 +882,15 @@ impl Host {
                     }
                 }
                 Op::Add { coll, value } => {
+                    *value = ops::canonical_item(*coll, value).map_err(unreadable)?;
                     let new = ops::id_of(value);
                     if ops::item(&cand, *coll, new).is_some() {
                         continue;
                     }
-                    let back = self
-                        .tombstones
-                        .get(&(*coll, new))
-                        .is_some_and(|s| s.view == *value);
-                    if back {
-                        exempt.insert((*coll, new));
+                    // Bara det gästen själv tog bort får läggas tillbaka.
+                    let mine = self.tombstones.get(&(*coll, new)).filter(|s| s.owner == id);
+                    if let Some(grave) = mine {
+                        back.insert((*coll, new), grave.view.clone());
                     } else if !blocks.iter().any(|(a, b)| (*a..*b).contains(&new)) {
                         return Err("Id:t hör inte till dig.".into());
                     } else {
@@ -757,11 +901,15 @@ impl Host {
             }
             ops::apply(&mut cand, &op);
         }
-        rights::check(&self.view, &cand, &exempt, &self.host_ifaces)?;
+        // Allt prövas i den form ritningen själv har, inte i gästens JSON.
+        let cand_read = ops::topology(&cand).map_err(unreadable)?;
+        let cand = ops::doc(&cand_read);
+        rights::check(&self.view, &cand, &back, &self.host_ifaces)?;
         // Borttagna objekt finns kvar att återställa ur.
-        let mut truth = ops::doc(&self.truth);
+        let before = ops::doc(&self.truth);
+        let mut truth = before.clone();
         let mut view = self.view.clone();
-        for key in &exempt {
+        for key in back.keys() {
             if let Some(s) = self.tombstones.get(key) {
                 ops::apply(
                     &mut view,
@@ -780,14 +928,20 @@ impl Host {
             }
         }
         let merged = rights::restore(&cand, Some(&view), Some(&truth))?;
-        let mut next = ops::topology(&merged).map_err(|_| "Ändringen går inte att läsa.".to_string())?;
+        let mut next = ops::topology(&merged).map_err(unreadable)?;
         next.next_id = t.next_id;
         next.here = self.truth.here;
         keep_order(&mut next, &self.truth);
-        let new_view = rights::view(&next);
+        // Gästens ändring visas som den skrevs, bara med hemliga fält dolda. Ströks den som värdens
+        // text gick det att gissa hemligheter genom att se vad som blev dolt.
+        let new_view = rights::fields(&cand_read);
         let changes = ops::diff(&self.view, &new_view);
-        let before = ops::doc(&self.truth);
+        for key in back.keys() {
+            self.tombstones.remove(key);
+        }
+        self.current = rights::text_secrets(&next);
         let mut told = BTreeSet::new();
+        let shown = std::mem::take(&mut self.view);
         for c in &changes {
             match &c.op {
                 Op::Set { obj, path, .. } => {
@@ -803,24 +957,24 @@ impl Host {
                             format!("{name} ändrade samma sak på {what} efter dig. Din ändring skrevs över."),
                         );
                     }
-                    self.writers.insert(key, (self.rev + 1, id));
+                    self.wrote(key, id);
                     if let Obj::Item(Coll::Nodes, _) = obj
                         && path[0] != "pos"
                     {
-                        self.changed_by_guests.insert(self.label(*obj, &new_view));
+                        self.changed(self.label(*obj, &new_view));
                     }
                 }
                 Op::Remove { coll, id: gone } => {
-                    self.bury(*coll, *gone, &before, &self.view.clone(), name);
+                    self.bury(*coll, *gone, &before, &shown, name, id);
                     if *coll == Coll::Nodes {
-                        let what = self.label(Obj::Item(*coll, *gone), &self.view);
-                        self.changed_by_guests.insert(what);
+                        let what = self.label(Obj::Item(*coll, *gone), &shown);
+                        self.changed(what);
                     }
                 }
                 Op::Add { coll, value } => {
                     if *coll == Coll::Nodes {
                         let what = self.label(Obj::Item(*coll, ops::id_of(value)), &new_view);
-                        self.changed_by_guests.insert(what);
+                        self.changed(what);
                     }
                 }
             }
@@ -848,6 +1002,25 @@ impl Drop for Host {
 /// Gäster utan uttag och trådar, så att proven bestämmer i vilken ordning allt kommer fram.
 #[cfg(test)]
 impl Host {
+    pub(super) fn view(&self) -> &Value {
+        &self.view
+    }
+
+    /// Byter hur datorns gränssnitt läses, och låter nästa ändring läsa på nytt.
+    pub(super) fn fake_ifaces(&mut self, read: fn() -> HashSet<String>) {
+        self.read_ifaces = read;
+        self.host_ifaces = read();
+        self.ifaces_read = Instant::now();
+    }
+
+    pub(super) fn age_ifaces(&mut self) {
+        self.ifaces_read = Instant::now() - IFACES_FOR * 2;
+    }
+
+    pub(super) fn graves(&self) -> usize {
+        self.tombstones.len()
+    }
+
     pub(super) fn fake_join(&mut self, conn: u64, proto: u32, name: &str, token: &str) -> Receiver<String> {
         let (tx, rx) = sync_channel(QUEUE * 64);
         let (stream, _) = UnixStream::pair().unwrap();

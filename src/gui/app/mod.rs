@@ -181,6 +181,7 @@ impl eframe::App for App {
                     self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
                     let data_lab = self.journal_key();
                     let info = InspectorInfo {
+                        guest: self.samtid_guest(),
                         data_lab: &data_lab,
                         k8s: &self.k8s.status,
                         applied: self.applied.is_some(),

@@ -66,11 +66,14 @@ Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spa
 - att lägga till, ändra eller ta bort containrar, Kubernetes, Azure-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
 - egna nft-regler, SQL, mappar för sparade filer, egna IDS-regler, nätverksstart (PXE), VXLAN på switchar och "värden är datorn själv",
 - ritningens namn och anteckningar, datorer i delade labb och kluster,
+- listor som blir orimligt långa (över 1 000 poster, 16 tjänster på en enhet eller 64 konton i en tjänst),
 - namn på värddatorns egna nätverksgränssnitt, sökvägar och radbrytningar i inställningar.
 
-Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Värdens egen AI ändrar ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
+Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Har värden en hemlighet inskriven i fri text stryks den där också, även efter att den bytts eller tagits bort. Det gästen själv skriver visas som skrivet, så att det inte går att gissa hemligheter genom att se vad som blir dolt. Blir det fler än 2 000 olika hemligheter under en delning avslutas den. Värdens egen AI ändrar ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
 
 Två som ändrar olika fält får båda sina ändringar. Ändrar de samma fält vinner den sista, och den andra får ett meddelande. Tas en enhet bort medan någon annan ändrar den vinner borttagningen. **Ångra** backar bara de egna ändringarna och lämnar det som någon annan ändrat sedan dess. Tappas anslutningen försöker gästen igen och får hela ritningen; det som ritats under avbrottet skickas om där ingen annan ändrat samma sak. Gästens egen ritning läggs undan och kommer tillbaka när gästen lämnar.
+
+Gästen kan bara lägga tillbaka det den själv tagit bort; värden minns upp till 200 borttagna saker per person. En som väntar på att släppas in får vänta i två minuter. Ssh-anslutningen görs utan vidarebefordrad agent och utan tunnlar.
 
 Begränsningar: högst 8 gäster och samma protokollversion (uppdatera Nätlabb hos båda). Gästen ser inte det byggda nätets läge eller trafik. En lista (t.ex. en enhets tjänster eller rutter) räknas som ett värde, så två som ändrar i samma lista samtidigt får den sistas lista. En hemlighet som värden själv skrivit i fri text döljs bara om den är minst 8 tecken. Inte provat mellan två datorer med skärm.
 

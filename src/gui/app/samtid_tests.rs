@@ -175,6 +175,10 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
         assert!(!lab.app.cmd_enabled(cmd), "{cmd:?}");
     }
     assert!(lab.app.exec.is_none() && lab.app.applied.is_none());
+    assert_eq!(
+        lab.app.canvas_hint(),
+        "Värden bygger. Föreslå bygge när du är klar."
+    );
     // Styruttaget (MCP och `natlabb ctl`) och den inbyggda assistenten nekas, även med AI på.
     lab.app.prefs.ai_enabled = true;
     lab.app.prefs.ai_auto_apply = true;

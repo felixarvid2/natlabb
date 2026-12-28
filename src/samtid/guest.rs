@@ -425,7 +425,7 @@ impl Guest {
                 self.pinged = Instant::now();
             }
             if self.joined && self.state == State::Active {
-                if t.next_id + 100 >= self.ids.1 && !self.asked_ids {
+                if self.role == Role::Edit && t.next_id + 100 >= self.ids.1 && !self.asked_ids {
                     self.asked_ids = l.send(&ClientMsg::NeedIds);
                 }
                 if self.heard.elapsed() > SILENCE {
@@ -521,6 +521,7 @@ impl Guest {
             }
             ServerMsg::Role { role } => {
                 self.role = role;
+                self.asked_ids = false;
                 notes.push(format!("Din roll är nu: {}", role.label()));
             }
             ServerMsg::Ids { start, end } => {

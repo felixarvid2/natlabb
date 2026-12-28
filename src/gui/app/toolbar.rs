@@ -14,6 +14,9 @@ impl App {
             let idle = self.running.is_none() && !self.tx.busy();
             let direct = self.mode == Mode::Direct;
             let dry = self.backend == Backend::DryRun;
+            // En gäst har inget att bygga eller köra: knapparna är grå och säger varför.
+            let guest = self.samtid_guest();
+            let why = tr("Det kan bara värden göra.");
             // Läge.
             let mut want = None;
             let rd = ui
@@ -42,7 +45,8 @@ impl App {
             if !direct {
                 let build = design::primary(ui, tr("Bygg"));
                 if ui
-                    .add_enabled(idle, build)
+                    .add_enabled(idle && !guest, build)
+                    .on_disabled_hover_text(why)
                     .on_hover_text(if dry {
                         tr("Simulera bygget (F5)")
                     } else {
@@ -55,7 +59,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    idle && self.applied.is_some(),
+                    idle && !guest && self.applied.is_some(),
                     egui::Button::new(if direct { tr("Töm") } else { tr("Riv") }),
                 )
                 .on_hover_text(if dry {
@@ -68,7 +72,11 @@ impl App {
                 self.teardown();
             }
             if ui
-                .add_enabled(self.script_job.is_none(), egui::Button::new(tr("Kör skript…")))
+                .add_enabled(
+                    !guest && self.script_job.is_none(),
+                    egui::Button::new(tr("Kör skript…")),
+                )
+                .on_disabled_hover_text(why)
                 .on_hover_text(tr("Kör ett eget skript (t.ex. bygg.sh) som root"))
                 .clicked()
             {
@@ -81,7 +89,11 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.exec_alive()
                     && ui
-                        .add_enabled(self.connect.is_none(), design::primary(ui, tr("Anslut")))
+                        .add_enabled(
+                            !guest && self.connect.is_none(),
+                            design::primary(ui, tr("Anslut")),
+                        )
+                        .on_disabled_hover_text(why)
                         .on_hover_text(if dry {
                             tr("Starta en torrkörning utan att ändra datorns nätverk.")
                         } else if direct && self.pending_since.is_some() {
@@ -94,6 +106,7 @@ impl App {
                     self.connect = Some((Then::Nothing, 0));
                 }
                 let can_switch = idle
+                    && !guest
                     && !self.confirm_riv
                     && self.confirm_mode.is_none()
                     && self.pending_replace.is_none()
@@ -109,18 +122,24 @@ impl App {
                 }
                 ui.separator();
                 let ai = self.acad.win.aids().ai;
-                let open = self.prefs.ai_panel;
+                let open = self.prefs.ai_panel && !guest;
                 if ui
-                    .add_enabled(ai, egui::Button::selectable(open, tr("AI")))
+                    .add_enabled(ai && !guest, egui::Button::selectable(open, tr("AI")))
                     .on_hover_text(tr("AI-assistenten (Ctrl+J)"))
-                    .on_disabled_hover_text(tr("Avstängd för det här uppdraget"))
+                    .on_disabled_hover_text(if guest {
+                        why
+                    } else {
+                        tr("Avstängd för det här uppdraget")
+                    })
                     .clicked()
                 {
                     self.asst_toggle();
                 }
+                let azure = RichText::new(tr("Azure")).color(kind_color(NodeKind::Azure, self.theme()));
                 if ui
-                    .button(RichText::new(tr("Azure")).color(kind_color(NodeKind::Azure, self.theme())))
+                    .add_enabled(!guest, egui::Button::new(azure))
                     .on_hover_text(tr("Logga in i Azure och koppla in dina VM:ar i nätet"))
+                    .on_disabled_hover_text(why)
                     .clicked()
                 {
                     self.az.win.open = true;
