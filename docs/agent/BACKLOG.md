@@ -1434,4 +1434,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
 - [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
 - [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
-- [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
+- [x] Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
+  Klart: `src/inspelning/`, knapp och kommandopalett, uppspelningsläge med tidslinje, bokmärken,
+  `natlabb spela-in` och `natlabb inspelning lista|visa`, MCP-verktyg och händelser i rapporten
+  (`--inspelning`). Högst 2 timmar och 50 MB. MAC-tabeller, OVS-flöden och brandväggsräknare spelas
+  inte in; grannar och rutter läses var tredje sekund eller glesare. Riktigt test
+  `tests/real_inspelning.rs` är kört i VM.

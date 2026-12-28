@@ -52,6 +52,8 @@ struct Playback {
     topo_nr: Option<usize>,
     canvas: CanvasState,
     fit: bool,
+    /// Ritytans yta förra bilden: panelerna får sin storlek efter första.
+    rect: egui::Rect,
 }
 
 impl Playback {
@@ -385,6 +387,7 @@ impl App {
             topo_nr: None,
             canvas,
             fit: true,
+            rect: egui::Rect::NOTHING,
         }));
     }
 
@@ -696,13 +699,13 @@ fn details(ui: &mut egui::Ui, play: &Playback) {
 fn traffic(ui: &mut egui::Ui, play: &Playback, node: &str, iface: &str, now: (u64, u64)) {
     let t = play.t as u64;
     let (rx, tx) = play.rec.traffic(node, iface, t.saturating_sub(59_000), t, 1000);
-    let title = format!(
-        "{iface}  {} / {}",
+    // Siffrorna står ovanför: i diagrammet krockar de med förklaringen.
+    ui.weak(format!(
+        "{} / {}",
         crate::gui::graphs::format_rate(now.0 as f32),
         crate::gui::graphs::format_rate(now.1 as f32)
-    );
+    ));
     crate::gui::graphs::TrafficGraph::new(&rx, &tx)
-        .title(&title)
         .window(60)
         .size(egui::vec2(ui.available_width().min(300.0), 80.0))
         .show(ui);
@@ -881,6 +884,7 @@ impl App {
                     let (at, latest) = play.rec.latest_events(play.t as u64);
                     egui::ScrollArea::vertical()
                         .id_salt("insp_nu")
+                        .min_scrolled_height(110.0)
                         .max_height(110.0)
                         .show(&mut c[0], |ui| {
                             if latest.is_empty() {
@@ -894,6 +898,7 @@ impl App {
                     let n = play.rec.events.len();
                     egui::ScrollArea::vertical()
                         .id_salt("insp_alla")
+                        .min_scrolled_height(110.0)
                         .max_height(110.0)
                         .show_rows(&mut c[1], 18.0, n, |ui, rows| {
                             for e in &play.rec.events[rows] {
@@ -931,7 +936,10 @@ impl App {
                 let rect = ui.available_rect_before_wrap();
                 if std::mem::take(&mut play.fit) {
                     canvas::zoom_to_fit(&mut play.canvas, &play.topo, rect);
+                } else if rect != play.rect {
+                    canvas::resize(&mut play.canvas, &play.topo, play.rect, rect);
                 }
+                play.rect = rect;
                 let s = &play.cursor.state;
                 let status = status_map(&play.topo, s);
                 let mut activity = HashMap::new();
