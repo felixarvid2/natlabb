@@ -210,6 +210,7 @@ pub fn check(
         .iter()
         .map(|v| (ops::id_of(v), v))
         .collect();
+    check_removed(&before, old, new)?;
     let mut names: HashMap<&str, usize> = HashMap::new();
     for v in nodes {
         *names.entry(text(v, "/name")).or_default() += 1;
@@ -242,8 +243,8 @@ pub fn check(
             let Some(node) = node.and_then(|i| by_id.get(&(i as u32))) else {
                 return Err("En kabel går till en enhet som inte finns.".into());
             };
-            if kind(node) == "External" || in_root(node) {
-                return Err(denied("kablar till befintliga kort eller till datorn själv"));
+            if locked(node) {
+                return Err(denied(CABLES));
             }
             let ifname = text(l, &format!("{end}/iface/name"));
             let changed = was.map(|w| text(w, &format!("{end}/iface/name"))) != Some(ifname);
@@ -261,6 +262,36 @@ pub fn check(
     }
     if serde_json::to_string(new).map_or(true, |s| s.len() > MAX_DOC) {
         return Err("Ritningen blir för stor.".into());
+    }
+    Ok(())
+}
+
+const CABLES: &str = "kablar till befintliga kort, Azure-maskiner, containrar eller datorn själv";
+
+/// Enheter som når värddatorn: en gäst får bara flytta dem, inte koppla i dem eller ta bort dem.
+fn locked(v: &Value) -> bool {
+    matches!(kind(v), "External" | "Azure" | "Container") || in_root(v)
+}
+
+/// Det som försvinner: varken en enhet som når värddatorn eller en kabel till en sådan.
+fn check_removed(before: &HashMap<u32, &Value>, old: &Value, new: &Value) -> Result<(), String> {
+    let ids = |coll| -> HashSet<u32> { ops::items(new, coll).iter().map(ops::id_of).collect() };
+    let (nodes, links) = (ids(Coll::Nodes), ids(Coll::Links));
+    for (id, v) in before {
+        if !nodes.contains(id) && locked(v) {
+            let name = text(v, "/name");
+            return Err(denied(format_args!("enheten {name}, som når värddatorn")));
+        }
+    }
+    for l in ops::items(old, Coll::Links) {
+        let reaches = ["/a/node", "/b/node"].iter().any(|p| {
+            let node = l.pointer(p).and_then(Value::as_u64);
+            node.and_then(|i| before.get(&(i as u32)))
+                .is_some_and(|v| locked(v))
+        });
+        if reaches && !links.contains(&ops::id_of(l)) {
+            return Err(denied(CABLES));
+        }
     }
     Ok(())
 }
@@ -318,7 +349,7 @@ fn check_node(old: Option<&Value>, new: &Value, host_ifaces: &HashSet<String>) -
             &base
         }
     };
-    let locked = matches!(kind, "External" | "Azure" | "Container") || in_root(was);
+    let locked = locked(was);
     let new_name = old.is_none() || text(was, "/name") != name;
     if new_name {
         let switch = matches!(kind, "Switch" | "OvsSwitch");

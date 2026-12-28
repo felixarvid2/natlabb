@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 
 use super::*;
 use crate::actions::Cmd;
+use crate::control::{Origin, Pending, Request};
 use crate::model::NodeKind;
 use crate::samtid::guest::Guest;
 use crate::samtid::host::Host;
@@ -174,6 +175,38 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
         assert!(!lab.app.cmd_enabled(cmd), "{cmd:?}");
     }
     assert!(lab.app.exec.is_none() && lab.app.applied.is_none());
+    // Styruttaget (MCP och `natlabb ctl`) och den inbyggda assistenten nekas, även med AI på.
+    lab.app.prefs.ai_enabled = true;
+    lab.app.prefs.ai_auto_apply = true;
+    let edit = serde_json::json!({"op": "add_device", "kind": "pc", "name": "smyg"});
+    let requests = [
+        Request::GetNetwork,
+        Request::Build,
+        Request::Teardown,
+        Request::Edit {
+            edits: vec![serde_json::from_value(edit).unwrap()],
+        },
+    ];
+    let drawing = ops::doc(&lab.app.topo);
+    for request in requests {
+        for assistant in [false, true] {
+            let origin = if assistant {
+                Origin::Assistant(Default::default())
+            } else {
+                Origin::External(Default::default())
+            };
+            let (p, rx) = Pending::new(request.clone(), origin);
+            if assistant {
+                lab.app.serve_request(p);
+            } else {
+                lab.app.handle_request(p);
+            }
+            let r = rx.try_recv().expect("svar direkt");
+            assert!(!r.ok && r.message.contains("gäst"), "{request:?}: {}", r.message);
+        }
+    }
+    assert_eq!(ops::doc(&lab.app.topo), drawing);
+    assert!(lab.app.running.is_none());
     lab.app.canvas_actions(vec![CanvasAction::OpenTerminal(1)]);
     lab.app.request(After::New);
     assert!(lab.app.samtid_guest());

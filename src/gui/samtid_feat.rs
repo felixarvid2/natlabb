@@ -121,6 +121,8 @@ impl App {
             exec: self.exec.take(),
         };
         self.samtid.stash = Some(Box::new(stash));
+        // Ett pågående AI-svar avbryts, så att det inte fortsätter i värdens ritning.
+        self.asst_abort();
         self.samtid.guest = Some(g);
         self.samtid.window = true;
         self.samtid_reset_history();

@@ -282,6 +282,13 @@ impl App {
     }
 
     /// Släpper motorn; den som väntar på ett svar får ett.
+    /// Ritningen byts till någon annans: inget av det pågående får fortsätta i den.
+    pub(super) fn asst_abort(&mut self) {
+        self.asst_drop_engine();
+        self.asst.offer_build = false;
+        self.asst.approved_build = None;
+    }
+
     fn asst_drop_engine(&mut self) {
         self.asst.engine = None;
         self.asst.generation += 1;
@@ -593,6 +600,10 @@ impl App {
 
     /// En verktygsförfrågan från assistenten.
     fn asst_request(&mut self, mut pending: Pending) {
+        // Ändringar görs här utan `serve_request`, så gästläget prövas även här.
+        if self.samtid_guest() {
+            return self.serve_request(pending);
+        }
         if let Origin::Assistant(slot) = &pending.origin {
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = self.asst_secrets();
         }

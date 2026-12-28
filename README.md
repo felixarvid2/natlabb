@@ -63,7 +63,7 @@ command="natlabb samtid-bro",restrict ssh-ed25519 AAAA... gunnar
 
 Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spara filen. En gäst kan trycka **Föreslå bygge**. Medan ritningen delas är **Bygg direkt** avstängt, och förhandsgranskningen visas alltid när gäster har ändrat något. Allt som gästen ändrar kontrolleras mot en lista över tillåtna fält. Det här nekas (hela ändringen backas med ett meddelande):
 
-- containrar, Kubernetes, Azure-maskiner och befintliga nätverkskort (även kablar till dem), och inställningarna i virtuella maskiner,
+- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
 - egna nft-regler, SQL, mappar för sparade filer, egna IDS-regler, nätverksstart (PXE), VXLAN på switchar och "värden är datorn själv",
 - ritningens namn och anteckningar, datorer i delade labb och kluster,
 - namn på värddatorns egna nätverksgränssnitt, sökvägar och radbrytningar i inställningar.

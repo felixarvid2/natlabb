@@ -400,6 +400,44 @@ fn refused(s: &mut Server, c: &mut Client, change: impl FnOnce(&mut Topology)) -
 }
 
 #[test]
+fn gasten_far_inte_ta_bort_det_som_nar_varddatorn() {
+    let mut t = lab();
+    let sw = t.nodes.iter().find(|n| n.name == "br1").unwrap().id;
+    let mut locked: Vec<u32> = [NodeKind::External, NodeKind::Azure, NodeKind::Container]
+        .into_iter()
+        .map(|kind| t.add_node(kind, [0.0, 90.0]))
+        .collect();
+    let root = t.add_node(NodeKind::Pc, [0.0, 180.0]);
+    t.node_mut(root).unwrap().ns.in_root = true;
+    locked.push(root);
+    let cables: Vec<u32> = locked.iter().map(|&n| t.add_link(n, sw)).collect();
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    // `refused` ser också att gästen får tillbaka det borttagna.
+    for (&n, &cable) in locked.iter().zip(&cables) {
+        let said = refused(&mut s, &mut c, |t| t.remove_node(n));
+        assert!(said.contains("får inte ändra"), "{said}");
+        let said = refused(&mut s, &mut c, |t| t.links.retain(|l| l.id != cable));
+        assert!(said.contains("kablar till"), "{said}");
+        assert!(c.t.node(n).is_some() && c.t.links.iter().any(|l| l.id == cable));
+    }
+    // Switchen har kablar dit, så den går inte heller att ta bort.
+    assert!(!refused(&mut s, &mut c, |t| t.remove_node(sw)).is_empty());
+    // Ny kabel dit går inte heller.
+    let pc = c.t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+    let container = locked[2];
+    let said = refused(&mut s, &mut c, |t| {
+        t.add_link(pc, container);
+    });
+    assert!(said.contains("kablar till"), "{said}");
+    // Vanliga enheter och deras kablar går att ta bort.
+    c.t.remove_node(pc);
+    c.settle(&mut s);
+    assert!(s.t.node(pc).is_none());
+    assert_same(&s, std::slice::from_ref(&c));
+}
+
+#[test]
 fn gasten_far_inte_det_som_nar_varddatorn() {
     let mut t = lab();
     let ext = t.add_node(NodeKind::External, [0.0, 90.0]);
@@ -521,18 +559,18 @@ fn gasten_far_inte_det_som_nar_varddatorn() {
         let said = refused(&mut s, &mut c, change);
         assert!(said.contains(why), "{why}: {said}");
     }
-    // Att flytta en enhet som når datorn går bra, och att ta bort en och ångra.
+    // Att flytta en enhet som når datorn går bra, och att ta bort en egen och ångra.
     c.t.node_mut(ext).unwrap().pos = [7.0, 7.0];
     c.settle(&mut s);
     assert_eq!(s.t.node(ext).unwrap().pos, [7.0, 7.0]);
-    let gone = c.t.node(ext).unwrap().clone();
-    c.t.remove_node(ext);
+    let pc = node(&mut c.t, "pc1").clone();
+    c.t.remove_node(pc.id);
     c.settle(&mut s);
-    assert!(s.t.node(ext).is_none());
-    c.t.nodes.push(gone);
+    assert!(s.t.node(pc.id).is_none());
+    c.t.nodes.push(pc.clone());
     c.notices.clear();
     c.settle(&mut s);
-    assert!(s.t.node(ext).is_some(), "{:?}", c.notices);
+    assert!(s.t.node(pc.id).is_some(), "{:?}", c.notices);
     assert_same(&s, std::slice::from_ref(&c));
 }
 

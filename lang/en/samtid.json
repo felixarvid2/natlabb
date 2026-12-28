@@ -99,7 +99,6 @@
  "Ritningen går inte att läsa.": "The drawing cannot be read.",
  "Ritningen får ha högst {MAX_NODES} enheter och {MAX_LINKS} kablar.": "The drawing may have at most {MAX_NODES} devices and {MAX_LINKS} cables.",
  "Det finns redan en enhet som heter {name}.": "There is already a device called {name}.",
- "kablar till befintliga kort eller till datorn själv": "cables to existing interfaces or to the computer itself",
  "Ogiltigt gränssnittsnamn: {ifname}": "Invalid interface name: {ifname}",
  "{ifname} är ett av värddatorns egna gränssnitt.": "{ifname} is one of the host computer's own interfaces.",
  "Ritningen blir för stor.": "The drawing would be too large.",
@@ -115,5 +114,6 @@
  "Ogiltigt fältnamn.": "Invalid field name.",
  "Delad ritning: koppla stdin och stdout till den ritning som delas här. Körs av gästen genom ssh, och går att låsa en nyckel till med `command=\"natlabb samtid-bro\",restrict` i authorized_keys": "Shared drawing: connect stdin and stdout to the drawing shared here. Run by the guest through ssh, and a key can be locked to it with `command=\"natlabb samtid-bro\",restrict` in authorized_keys",
  "Delad ritning: `natlabb samtid lista` visar vilka som är med": "Shared drawing: `natlabb samtid lista` shows who is in it",
- "Deltagarna i den delade ritningen och deras roller": "The participants in the shared drawing and their roles"
+ "Deltagarna i den delade ritningen och deras roller": "The participants in the shared drawing and their roles",
+ "kablar till befintliga kort, Azure-maskiner, containrar eller datorn själv": "cables to existing interfaces, Azure machines, containers or the computer itself"
 }
