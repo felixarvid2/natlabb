@@ -187,6 +187,7 @@ pub struct App {
     pub(super) voip: voip_feat::VoipState,
     pub(super) zt: zt_feat::ZtState,
     pub(super) siem: siem_feat::SiemState,
+    pub(super) netbox: netbox_feat::NetboxState,
     pub(super) matt: matvarden_feat::MetricsState,
     /// Sidan som ska öppnas i webbläsaren när nästa bild ritas.
     pub(super) open_grafana_url: Option<String>,
@@ -348,6 +349,7 @@ impl App {
             voip: Default::default(),
             zt: Default::default(),
             siem: Default::default(),
+            netbox: Default::default(),
             matt: Default::default(),
             open_grafana_url: None,
             iot: Default::default(),

@@ -1829,6 +1829,29 @@ AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig 
 
 **Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
+## NetBox: hämta och lämna adressplanen
+
+Har du ett eget NetBox (3.7 eller 4.x) kan **Arkiv, NetBox…** (eller kommandopaletten) rita ditt nät efter det och lämna labbets adressplan dit. Allt går genom NetBox REST-API, som din vanliga användare.
+
+**Adress och token.** Du anger båda. Token sparas bara i `~/.local/share/natlabb/keys.json` (läsbar bara för dig), under den adress den hör till, och skickas aldrig någon annanstans: omdirigeringar och länkar till nästa sida på en annan värd följs inte. Den står aldrig i labbfilen, loggar, rapporten eller AI-svar. Certifikatet kontrolleras mot datorns certifikatlager (eller `SSL_CERT_FILE`). `http://` går bara om du kryssar i det, för då går token i klartext.
+
+**Hämta.** Välj en site eller ett prefix. **Ny ritning** ritar enheterna med gränssnitt, adresser, VLAN och kablar (du granskar och bygger själv; rapporten säger vad som antagits). Enheter med rollen server, host, pc, klient och liknande blir datorer, de med switch i rollen switchar, övriga routrar. **Jämför adresserna** visar vilka adresser som skiljer sig på enheter och gränssnitt med samma namn i ritningen; inget ändras förrän du valt och bekräftat.
+
+**Lämna.** **Torrkörning** först: listan säger vad som skapas, ändras, redan är lika och krockar. Nätlabb skapar prefix, VLAN och IP-adresser (och enheter och gränssnitt om du valt site, roll och enhetstyp) och märker dem med taggen `natlabb`. Bara det som har taggen ändras; annat som skiljer sig står under **Krockar** och rörs inte. Inget tas bort. Får din token inte skapa taggen skrivs ingenting: skapa den i NetBox först. **Skriv till NetBox** gör det listan säger, och gör ingenting om NetBox har ändrats sedan torrkörningen.
+
+```sh
+natlabb netbox testa --url https://netbox.exempel.se --token-stdin --spara < token.txt
+natlabb netbox hamta --site labbet --ut nytt.json            # torrkörning; --utfor skriver
+natlabb netbox hamta --prefix 10.20.0.0/16 --fil labb.json   # visar ändringarna; --utfor gör dem
+natlabb netbox lamna labb.json --site labbet                 # torrkörning; --utfor skriver
+natlabb netbox lamna labb.json --site labbet --roll nat --typ virtuell --utfor
+natlabb netbox glom                                          # glöm den sparade token
+```
+
+Token går aldrig som argument. AI-verktyget `natlabb_netbox` kan bara läsa och torrköra, med den adress och token du sparat.
+
+**Gränser.** Bara den vanliga routingtabellen (inte VRF). Virtuella maskiner, loopbackar, IPv6 länklokalt, LAG, VLAN-grupper och kablar mot annat än gränssnitt tas inte med. Lämningen skapar inga kablar, VRRP-adresser eller primära IP-adresser, och DHCP-gränssnitt har ingen adress att lämna. Nya fysiska gränssnitt får typen `1000base-t`.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -2008,7 +2031,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 47 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 48 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

@@ -153,6 +153,11 @@ enum Command {
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
     },
+    /// NetBox: hämta adressplanen till ritningen och lämna labbets dit.
+    Netbox {
+        #[command(subcommand)]
+        cmd: natlabb::netbox::cli::NetboxCmd,
+    },
     /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
     Uppdrag {
         #[command(subcommand)]
@@ -1829,6 +1834,7 @@ mod natlabb_cli {
                 out,
             } => import_config(&files, &from, out),
             Command::ImportCisco { files, out } => import_config(&files, "cisco", out),
+            Command::Netbox { cmd } => natlabb::netbox::cli::run(cmd),
             Command::Faulttest {
                 file,
                 fel,

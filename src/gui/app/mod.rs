@@ -54,6 +54,8 @@ mod live_feat;
 mod matvarden_feat;
 #[path = "../mcast_win.rs"]
 mod mcast_win;
+#[path = "../netbox_feat.rs"]
+mod netbox_feat;
 #[path = "../sdwan_feat.rs"]
 mod sdwan_feat;
 #[path = "../siem_feat.rs"]
@@ -285,6 +287,7 @@ impl eframe::App for App {
         self.voip_windows(&ctx);
         self.zt_windows(&ctx);
         self.siem_window(&ctx);
+        self.netbox_window(&ctx);
         self.metrics_windows(&ctx);
         self.grafana_tick(&ctx);
         self.iot_windows(&ctx);

@@ -1446,6 +1446,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   servrar (etcd), mallarna `kubernetes-appar` och `kubernetes-ha`. Riktiga testet `tests/real_kubernetes_mer.rs`
   (en server och tre servrar där en stannar) är godkänt i CI. Gränser: volymens filer försvinner när noden byggs om.
 - [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
-- [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
+- [x] NetBox: hämta och lämna adressplanen.
+      Klart: fönstret Arkiv, NetBox, `natlabb netbox testa|hamta|lamna|glom` och MCP-verktyget `natlabb_netbox` (bara läsning
+      och torrkörning). Prövat mot riktiga NetBox 3.7.8, 4.2.9 och 4.7.8 (tests/real_netbox.rs, i containern på 127.0.0.1,
+      inte i CI). Fönstret är bara prövat i enhetstest, inte sett på skärm. Gränser: ingen VRF, inga virtuella maskiner,
+      inga kablar eller VRRP-adresser lämnas; se README.
 - [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
 - [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.

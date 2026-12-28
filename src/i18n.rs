@@ -128,6 +128,7 @@ catalog![
     "natet",
     "tjanster",
     "rpki",
+    "netbox",
     "raguard",
     "styrning",
     "hjalp",

@@ -1107,6 +1107,17 @@ pub enum Request {
     SnapshotList,
     /// Datorerna i labbet och vilka enheter som ligger på dem (`data`).
     ListMachines,
+    /// Läsning och torrkörning mot det NetBox användaren har sparat (`message`).
+    /// Adress och token kan inte anges, och inget skrivs.
+    Netbox {
+        /// `fetch`: vad NetBox har och vad som skulle ändras i ritningen.
+        /// `export_preview`: vad en lämning skulle göra.
+        action: String,
+        #[serde(default)]
+        site: Option<String>,
+        #[serde(default)]
+        prefix: Option<String>,
+    },
     /// Skillnaden mellan bilden `a` och bilden `b`, eller läget nu utan `b`.
     SnapshotDiff {
         a: String,
