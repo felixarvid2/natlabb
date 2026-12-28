@@ -243,19 +243,18 @@ pub fn hba(n: &Node, index: usize) -> String {
 
 /// `init.sql`: skapar användaren och databasen om de saknas och sätter
 /// lösenordet varje gång, så att ett ändrat lösenord gäller efter en omstart.
+/// Lösenordet står i en vanlig SQL-sträng. I ett `DO $$`-block skulle `$$` i
+/// lösenordet avsluta blocket, och resten av det tolkas som kommandon.
 pub fn init_sql(n: &Node, index: usize) -> String {
     let s = &n.ns.services[index];
     let db = database(s);
     let user = user(s);
     let pass = password(s).replace('\'', "''");
     format!(
-        "DO $$ BEGIN\n\
-         \x20   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{user}') THEN\n\
-         \x20       CREATE ROLE {user} LOGIN PASSWORD '{pass}';\n\
-         \x20   ELSE\n\
-         \x20       ALTER ROLE {user} LOGIN PASSWORD '{pass}';\n\
-         \x20   END IF;\n\
-         END $$;\n\
+        "SET standard_conforming_strings = on;\n\
+         SELECT 'CREATE ROLE {user}' WHERE NOT EXISTS \
+         (SELECT FROM pg_roles WHERE rolname = '{user}')\\gexec\n\
+         ALTER ROLE {user} LOGIN PASSWORD '{pass}';\n\
          SELECT 'CREATE DATABASE {db} OWNER {user}' WHERE NOT EXISTS \
          (SELECT FROM pg_database WHERE datname = '{db}')\\gexec\n"
     )
@@ -303,7 +302,10 @@ fi
 
 /// Det fasta skriptet som startar servern. Det startar `postgres` i
 /// bakgrunden som användaren `postgres`, skriver pid-filen och kör sedan
-/// `init.sql` och användarens `start.sql`.
+/// `init.sql` och användarens `start.sql`. Den senare ges med `-c`, inte `-f`:
+/// då går texten till servern som den är, och psql:s egna kommandon (`\\!`,
+/// `\\o`, `\\copy`), som kan köra program på datorn, tolkas inte. Raden före
+/// texten behövs, eftersom ett `-c` som börjar med `\\` är ett psql-kommando.
 pub fn start_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: startar en databasserver i tjänstekatalogen.
@@ -332,7 +334,8 @@ done
 if [ -s "$d/start.sql" ]; then
     /usr/bin/setpriv --reuid=postgres --regid=postgres --init-groups -- \
         "$b/psql" -q -v ON_ERROR_STOP=1 -h "$d" -p "$port" -U "$user" \
-        -d "$db" -f "$d/start.sql" >>"$d/error.log" 2>&1
+        -d "$db" -c "-- Nätlabb: SQL vid start
+$(cat "$d/start.sql")" </dev/null >>"$d/error.log" 2>&1
 fi
 "#
 }
@@ -457,6 +460,11 @@ pub fn problems(s: &Service) -> Vec<String> {
             "SQL-texten är längre än {MAX_SQL} tecken, så bara början körs."
         ));
     }
+    if s.sql.lines().any(|l| l.trim_start().starts_with('\\')) {
+        out.push(
+            "SQL-texten har rader som börjar med \\. psql:s egna kommandon körs inte, bara SQL.".to_string(),
+        );
+    }
     out
 }
 
@@ -528,7 +536,7 @@ mod tests {
         // Ett annat nät än det angivna får inte ansluta.
         assert!(!h.contains("0.0.0.0/0"));
         let i = init_sql(&n, 0);
-        assert!(i.contains("CREATE ROLE lisa LOGIN PASSWORD 'hemlig'"));
+        assert!(i.contains("ALTER ROLE lisa LOGIN PASSWORD 'hemlig';") && !i.contains("$$"));
         assert!(i.contains("CREATE DATABASE skolan OWNER lisa"));
         // Ett citattecken i lösenordet fördubblas.
         let mut n2 = n.clone();
@@ -544,7 +552,9 @@ mod tests {
         assert!(start_script().contains("echo $! > \"$d/service.pid\""));
         assert!(start_script().contains("pg_isready"));
         assert!(start_script().contains("-f \"$d/init.sql\""));
-        assert!(start_script().contains("-f \"$d/start.sql\""));
+        // Användarens SQL får aldrig tolkas av psql.
+        assert!(!start_script().contains("-f \"$d/start.sql\""));
+        assert!(start_script().contains("$(cat \"$d/start.sql\")"));
         assert!(stop_script().contains("kill -INT"));
         let n = node();
         let a = setup_argv(&n, 0);

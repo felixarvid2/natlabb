@@ -1760,7 +1760,8 @@ mod natlabb_cli {
                 Ok(())
             }
             Command::Script { file, teardown, sudo } => {
-                let t = Topology::load(&file)?;
+                // Skriptet körs utan hjälpprocessens kontroller, så ett labb med fel skrivs inte.
+                let t = load_checked(&file)?;
                 if natlabb::machines::used(&t) {
                     bail!("labbet ligger på flera datorer och går inte att skriva som ett skript");
                 }

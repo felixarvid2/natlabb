@@ -250,6 +250,79 @@ fn database_answers_queries() {
     assert!(!ps.ok, "processen körs kvar: {}", ps.text());
 }
 
+/// Bygger databasservern med `password` och `sql`. Ger svaret på en inloggning med lösenordet.
+fn database_with(p: &str, password: &str, sql: &str) -> Out {
+    let mut lab = Lab::new();
+    let (mut t, srv) = database_lab(p);
+    {
+        let s = &mut t.node_mut(srv).unwrap().ns.services[0];
+        s.db_password = password.into();
+        s.sql = sql.into();
+    }
+    // Startsteget får misslyckas på SQL:en; servern ska ändå vara uppe.
+    lab.topos_register(&t);
+    let _ = run_plan(&natlabb::plan::build_plan(&t, &lab.opts));
+    let env = format!("PGPASSWORD={password}");
+    let args = [
+        "env",
+        &env,
+        "psql",
+        "-h",
+        "10.74.1.1",
+        "-U",
+        "lisa",
+        "-d",
+        "skolan",
+        "-tAc",
+        "SELECT 1",
+    ];
+    let mut r = Out::default();
+    for _ in 0..20 {
+        r = ns(&format!("{p}c"), &args);
+        if r.ok {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    lab.teardown();
+    r
+}
+
+fn has_postgres(test: &str) -> bool {
+    let ok = natlabb::postgres::bin_dir().is_some() && deps::find_in_path("psql").is_some();
+    if !ok {
+        eprintln!("SKIPPAR {test}: PostgreSQL saknas");
+    }
+    ok
+}
+
+/// En labbfil kan komma från någon annan: SQL-texten får inte köra program på datorn.
+#[test]
+fn database_sql_never_runs_programs() {
+    let test = "database_sql_never_runs_programs";
+    if !real(test) || !has_postgres(test) {
+        return;
+    }
+    let mark = std::path::PathBuf::from(format!("/tmp/natlabb-dbk-{}", std::process::id()));
+    let sql = format!("SELECT 1;\n\\! touch {}\nSELECT 2;", mark.display());
+    let r = database_with("dbk", "hemlig", &sql);
+    let ran = mark.exists();
+    let _ = std::fs::remove_file(&mark);
+    assert!(!ran, "SQL-texten körde ett program");
+    assert!(r.ok, "servern svarar inte: {}", r.text());
+}
+
+/// Lösenordet gäller precis som det är skrivet, även med tecken som betyder något i SQL.
+#[test]
+fn database_password_is_only_a_password() {
+    let test = "database_password_is_only_a_password";
+    if !real(test) || !has_postgres(test) {
+        return;
+    }
+    let r = database_with("dbl", "a'b$$ c\\d:e", "SELECT 1;");
+    assert!(r.ok, "lösenordet gäller inte som det är skrivet: {}", r.text());
+}
+
 #[test]
 fn load_balancer_answers_for_both_engines() {
     if !real("load_balancer_answers_for_both_engines") {

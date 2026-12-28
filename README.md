@@ -657,7 +657,7 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 - **Databas** och **användare** skapas om de inte finns. Bara gemener, siffror och `_` används, och `postgres` (superanvändaren) tillåts inte, annars gäller standardnamnet `natlabb`.
 - **Lösenord** sätts vid varje start, så ett ändrat lösenord gäller efter en omstart. Ett tomt lösenord betyder `natlabb`.
 - **Tillåtna nät** är de nät (CIDR) som får ansluta med användarens lösenord. Utan nät får bara noden själv ansluta. Den lokala socketen och `localhost` används av skriptet.
-- **SQL vid start** körs mot databasen som användaren varje gång servern startar, så skriv den gärna så att den tål att köras igen (`IF NOT EXISTS`).
+- **SQL vid start** körs mot databasen som användaren varje gång servern startar, så skriv den gärna så att den tål att köras igen (`IF NOT EXISTS`). Allt körs i en enda transaktion om du inte skriver egna `BEGIN` och `COMMIT`. Bara SQL körs: `psql`:s egna kommandon (`\!`, `\copy`, `\i`) och `COPY … FROM stdin` med data i texten fungerar inte, eftersom de annars kunde köra program på datorn.
 
 Inspektorn har en sektion för databasservern med **Motor**, **Port**, **Databas**, **Användare**, **Lösenord**, **Tillåtna nät** och **SQL vid start**, och liveinfon visar om servern kör, de senaste raderna ur `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`postgres`), `service_database`, `service_db_user`, `service_db_password`, `service_allowed_networks` och `service_sql`. Fälten gäller nodens första tjänst och gör den till en databasserver när ingen motor anges.
 

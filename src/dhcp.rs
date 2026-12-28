@@ -302,6 +302,8 @@ pub fn client_argv(client: Client, node: &str, iface: &str) -> Vec<String> {
         Client::Udhcpc => vec!["udhcpc", "-b", "-p", &pid, "-i", iface, "-s", &script],
         // dhcpcd saknar flagga för pid-fil (en enda `/run/dhcpcd/pid`), så pid:en kopieras.
         Client::Dhcpcd => {
+            let iface = shell_words::quote(iface);
+            let pid = shell_words::quote(&pid);
             return vec![
                 "sh".into(),
                 "-c".into(),
