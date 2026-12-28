@@ -132,10 +132,27 @@ fn varden_delar_och_gasten_ritar_utan_att_nagot_byggs() {
     assert_eq!(lab.app.topo.nodes.len(), 1);
     assert_eq!(lab.app.topo.nodes[0].ns.gateway, "10.0.0.1");
     assert!(!lab.app.cmd_enabled(Cmd::Angra));
+    // Listan över gästernas ändringar finns kvar när delningen slutar.
+    lab.app.samtid_stop();
+    lab.frame();
+    assert_eq!(lab.app.samtid_changed(), ["r1"]);
+    // Torrkörningen bygger inget: listan ligger kvar.
+    lab.app.applied = Some(lab.app.topo.clone());
+    lab.frame();
+    assert_eq!(lab.app.samtid_changed(), ["r1"]);
+    // Byggt på riktigt som ritningen: då är allt sett.
+    lab.app.backend = Backend::Sudo;
+    lab.frame();
+    lab.app.backend = Backend::DryRun;
+    assert!(lab.app.samtid_changed().is_empty());
+    lab.app.samtid.changed.insert("r1".into());
+    let host = Host::start_at(&path, "Vera", &lab.app.topo).unwrap();
+    lab.app.samtid_shared(host);
     // En annan ritning avslutar delningen.
     lab.app.replace_topo(Topology::default());
     assert!(!lab.app.samtid_active());
     assert!(!path.exists());
+    assert!(lab.app.samtid_changed().is_empty());
 }
 
 #[test]
