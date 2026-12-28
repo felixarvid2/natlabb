@@ -97,6 +97,7 @@ pub mod routing;
 pub mod rpki;
 pub mod rstp;
 pub mod rstpd;
+pub mod samtid;
 pub mod scenario;
 pub mod sdwan;
 pub mod services;

@@ -88,6 +88,10 @@ mod palette;
 mod panel_actions;
 mod persistence;
 mod report_export;
+#[path = "../samtid_feat.rs"]
+mod samtid_feat;
+#[cfg(test)]
+mod samtid_tests;
 mod snapshots;
 mod state;
 mod toolbar;
@@ -105,6 +109,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let dt = ctx.input(|i| i.stable_dt).min(0.5);
+        // De andras ändringar tas in först, så att de inte räknas som egna.
+        self.samtid_tick(&ctx);
         let before = self.topo.clone();
 
         self.ov_theme(&ctx);
@@ -148,12 +154,15 @@ impl eframe::App for App {
             .frame(panel.inner_margin(egui::Margin::symmetric(12, 8)))
             .show(ui, |ui| self.toolbar(ui, changed_since_build));
         self.update_banner(ui);
+        self.samtid_banner(ui);
         egui::Panel::left("tools")
             .resizable(false)
             .frame(panel.inner_margin(egui::Margin::symmetric(10, 10)))
             .exact_size(222.0)
             .show(ui, |ui| self.tools_panel(ui));
-        self.assistant_panel(ui, panel);
+        if !self.samtid_guest() {
+            self.assistant_panel(ui, panel);
+        }
         let mut ins_actions = Vec::new();
         let missing_wg = self.wg_missing();
         // Utan plats för båda viker inspektören för assistenten tills något markeras.
@@ -246,6 +255,7 @@ impl eframe::App for App {
                 };
                 self.canvas.k8s_pods = self.k8s.pods(&self.topo);
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
+                self.samtid_overlay(ui);
             });
 
         self.canvas_actions(canvas_actions);
@@ -258,9 +268,14 @@ impl eframe::App for App {
         self.journal_window(&ctx);
         self.report_dialog(&ctx);
         self.snapshot_windows(&ctx);
-        self.machines_tick(&ctx);
-        self.interop_dialog(&ctx);
+        // En gäst får inget av det som kör program eller ansluter någonstans utifrån värdens ritning.
+        let guest = self.samtid_guest();
+        if !guest {
+            self.machines_tick(&ctx);
+            self.interop_dialog(&ctx);
+        }
         self.direct_dialogs(&ctx);
+        self.samtid_windows(&ctx);
         self.update_windows(&ctx);
         self.poll_update(&ctx);
         if let Some(r) = self.bottom.console_tab_rect {
@@ -271,9 +286,11 @@ impl eframe::App for App {
             self.feat.tut_console = true;
         }
         self.feat_tick(&ctx);
-        self.az_tick(&ctx);
-        self.alarm_tick();
-        self.live_tick(&ctx);
+        if !guest {
+            self.az_tick(&ctx);
+            self.alarm_tick();
+            self.live_tick(&ctx);
+        }
         self.capture_windows(&ctx);
         self.ai_windows(&ctx);
         self.assistant_tick(&ctx);
@@ -292,8 +309,10 @@ impl eframe::App for App {
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
-        self.ct_windows(&ctx);
-        self.k8s_tick(&ctx);
+        if !guest {
+            self.ct_windows(&ctx);
+            self.k8s_tick(&ctx);
+        }
         self.k8s_window(&ctx);
         self.sdwan_window(&ctx);
         self.feat_windows(&ctx);
@@ -309,6 +328,9 @@ impl eframe::App for App {
             } else if self.skip == Skip::None {
                 self.note_changes(&before);
             }
+            if self.samtid_active() && self.skip == Skip::None {
+                self.samtid_record(&before);
+            }
             if !direct::same_net(&before, &self.topo) {
                 self.pending_since = Some(Instant::now());
             }
@@ -316,6 +338,10 @@ impl eframe::App for App {
             match std::mem::replace(&mut self.skip, Skip::None) {
                 Skip::Reset => {}
                 Skip::NoPush => self.dirty = true,
+                Skip::None if self.samtid_active() => {
+                    // Ångra under en delning går genom de egna ändringarna (samtid_record).
+                    self.dirty = !guest;
+                }
                 Skip::None => {
                     if self
                         .last_edit
@@ -340,6 +366,7 @@ impl eframe::App for App {
         if std::mem::take(&mut self.asst.hold_build) {
             self.pending_since = None;
         }
+        self.samtid_guard();
         self.direct_tick(&ctx);
         let title = self.title();
         if title != self.last_title {

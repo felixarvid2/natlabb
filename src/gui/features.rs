@@ -729,8 +729,10 @@ impl App {
             .copied()
             .collect();
         self.feat.qemu_missing = self.qemu_missing();
-        self.service_tick(ctx);
-        self.vm_tick(ctx);
+        if !self.samtid_guest() {
+            self.service_tick(ctx);
+            self.vm_tick(ctx);
+        }
         self.control_tick(ctx);
         if self.feat.tutorial.is_some() {
             let input = TutorialInput {
@@ -1161,6 +1163,13 @@ impl App {
     }
 
     pub(super) fn handle_request(&mut self, mut p: Pending) {
+        if self.samtid_guest() {
+            p.reply(resp(
+                false,
+                tr("Du är gäst i någon annans ritning. AI-styrningen är avstängd tills du lämnar den."),
+            ));
+            return;
+        }
         if !self.prefs.ai_enabled {
             p.reply(resp(
                 false,

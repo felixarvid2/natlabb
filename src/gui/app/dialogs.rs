@@ -529,6 +529,7 @@ impl App {
 
     fn review_dialog(&mut self, ctx: &egui::Context) {
         use crate::preview::RiskLevel;
+        let by_guests = self.samtid_changed();
         let Some(rv) = &mut self.tx.review else { return };
         let p = &rv.ready.preview;
         let danger = p.max_risk() == Some(RiskLevel::Danger);
@@ -550,6 +551,13 @@ impl App {
                 } else {
                     tr("Nytt nät: allt nedan skapas på datorn.")
                 });
+                if !by_guests.is_empty() {
+                    let list = by_guests.join(", ");
+                    ui.colored_label(
+                        risk_color(RiskLevel::Warning),
+                        trf(format!("Gäster har ändrat: {list}")),
+                    );
+                }
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
