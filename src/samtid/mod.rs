@@ -8,6 +8,7 @@
 pub mod guest;
 pub mod host;
 pub mod ops;
+pub mod reach;
 pub mod rights;
 #[cfg(test)]
 mod tests;

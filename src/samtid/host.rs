@@ -932,6 +932,8 @@ impl Host {
         next.next_id = t.next_id;
         next.here = self.truth.here;
         keep_order(&mut next, &self.truth);
+        // På värdens riktiga ritning: vad når värdens nät före och efter?
+        super::reach::check(&self.truth, &next)?;
         // Gästens ändring visas som den skrevs, bara med hemliga fält dolda. Ströks den som värdens
         // text gick det att gissa hemligheter genom att se vad som blev dolt.
         let new_view = rights::fields(&cand_read);
@@ -958,24 +960,18 @@ impl Host {
                         );
                     }
                     self.wrote(key, id);
-                    if let Obj::Item(Coll::Nodes, _) = obj
-                        && path[0] != "pos"
-                    {
+                    if path.first().is_none_or(|p| p != "pos") {
                         self.changed(self.label(*obj, &new_view));
                     }
                 }
                 Op::Remove { coll, id: gone } => {
                     self.bury(*coll, *gone, &before, &shown, name, id);
-                    if *coll == Coll::Nodes {
-                        let what = self.label(Obj::Item(*coll, *gone), &shown);
-                        self.changed(what);
-                    }
+                    let what = self.label(Obj::Item(*coll, *gone), &shown);
+                    self.changed(what);
                 }
                 Op::Add { coll, value } => {
-                    if *coll == Coll::Nodes {
-                        let what = self.label(Obj::Item(*coll, ops::id_of(value)), &new_view);
-                        self.changed(what);
-                    }
+                    let what = self.label(Obj::Item(*coll, ops::id_of(value)), &new_view);
+                    self.changed(what);
                 }
             }
         }
