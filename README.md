@@ -1646,7 +1646,7 @@ sudo natlabb test labb.json --junit resultat.xml
 
 `natlabb test FIL [--ritning] [--json] [--junit UTFIL] [--bara NAMN]`. Utgångskoden är 0 när allt är godkänt, 1 när något är underkänt och 2 när något inte gick att prova (till exempel att nätet inte är byggt) eller vid fel. `--ritning` provar bara mot ritningen och behöver inte sudo. `--bara` tar ett nummer, ett namn eller en del av texten. Kör du som en annan användare än den som kör programmet sparas "sedan sist" för sig.
 
-Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen. Kommandon går inte att köra inne i en VM, så tester därifrån går inte att prova i nätet. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. "Når inte" på en port blir godkänt också när tjänsten inte kör. Exporten till containerlab och Ansible tar inte med testerna.
+Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen. Kommandon går inte att köra inne i en VM, så tester därifrån går inte att prova i nätet. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. "Når inte" på en port blir godkänt också när tjänsten inte kör; då står det vid testet att inget lyssnar på porten. Exporten till containerlab och Ansible tar inte med testerna.
 
 En AI-klient kör testerna med `natlabb_test` och lägger till och ändrar dem med `natlabb_edit` (`set_test`, `remove_test`), med samma godkännande som andra ändringar.
 

@@ -207,10 +207,17 @@ impl Outcome {
         }
     }
 
-    /// Varför testet inte är godkänt, med ritningen och nätet var för sig.
+    /// Varför testet inte är godkänt, med ritningen och nätet var för sig. För ett godkänt test
+    /// bara det som är värt att veta ändå.
     pub fn details(&self) -> Vec<(&'static str, &Part)> {
         let mut out = Vec::new();
         if self.status == Status::Godkant {
+            out.extend(
+                self.net
+                    .iter()
+                    .filter(|p| !p.why.is_empty())
+                    .map(|p| ("Nätet", p)),
+            );
             return out;
         }
         out.push(("Ritningen", &self.drawing));
@@ -502,6 +509,32 @@ fn read_ns(ns: &str, run: &Runner) -> Result<Built, String> {
     Ok(Built { addrs, up })
 }
 
+/// "Når inte" på en port där inget lyssnar stämmer, men säger inget om brandväggar och listor.
+fn silent_port(applied: &Topology, c: &Check, ip: &str, run: &Runner) -> Option<String> {
+    let Check::Nar {
+        port: Some(port),
+        ska: false,
+        ..
+    } = c
+    else {
+        return None;
+    };
+    let (_, owner) = crate::pathtrace::resolve_target(applied, ip).ok()?;
+    let n = applied.node(owner?)?;
+    let ns = applied.node_ns(n.id)?;
+    let argv = ["ip", "netns", "exec", &ns, "ss", "-Hlnt"].map(String::from);
+    let o = run(&argv, timeout(&argv));
+    let end = format!(":{port}");
+    let listens = o
+        .stdout
+        .lines()
+        .any(|l| l.split_whitespace().nth(3).is_some_and(|a| a.ends_with(&end)));
+    (o.code == Some(0) && !listens).then(|| {
+        let name = &n.name;
+        format!("Inget lyssnar på port {port} på {name}, så testet säger inget om vad som spärras på vägen.")
+    })
+}
+
 /// Innan "når inte" räknas: finns båda ändarna på riktigt? Annars bevisar tystnaden ingenting.
 fn ends_are_up(applied: &Topology, from: &str, to: &str, ip: &str, run: &Runner) -> Result<(), String> {
     let Some(f) = applied.nodes.iter().find(|n| n.name == from) else {
@@ -621,7 +654,14 @@ fn probe_once(applied: &Topology, c: &Check, run: &Runner) -> Part {
         return Part::unknown(why);
     }
     if probe.passed((o.code == Some(0)).then_some(o.stdout.as_str())) {
-        Part::ok()
+        let note = match &c {
+            Check::Nar { till, .. } => silent_port(applied, &c, till, run),
+            _ => None,
+        };
+        Part {
+            why: note.unwrap_or_default(),
+            ..Part::ok()
+        }
     } else {
         Part::fail(failed_why(asked))
     }

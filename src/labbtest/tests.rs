@@ -213,6 +213,30 @@ fn nar_inte_kraver_att_mottagaren_har_adressen_uppe() {
 }
 
 #[test]
+fn nar_inte_porten_sager_till_nar_inget_lyssnar() {
+    let mut t = template("brandvagg");
+    t.tests.clear();
+    add(&mut t, "", reach("pc1", "web1", Some(80), false)).unwrap();
+    for (listening, noted) in [
+        ("LISTEN 0 5 0.0.0.0:80 0.0.0.0:*", false),
+        ("LISTEN 0 5 *:8080 *:*", true),
+    ] {
+        let run_it = fake(&t, |argv| match argv.iter().any(|a| a == "ss") {
+            true => out(Some(0), listening, ""),
+            false => out(Some(1), "", ""),
+        });
+        let net = Net::Built {
+            applied: &t,
+            run: &*run_it,
+        };
+        let r = run(&t, None, &net, quick());
+        let part = r[0].net.as_ref().unwrap();
+        assert_eq!(part.status, Status::Godkant, "{part:?}");
+        assert_eq!(part.why.contains("Inget lyssnar på port 80"), noted, "{part:?}");
+    }
+}
+
+#[test]
 fn underkant_provas_en_gang_till() {
     let mut t = template("brandvagg");
     t.tests.clear();

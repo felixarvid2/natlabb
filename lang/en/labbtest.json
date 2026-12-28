@@ -1,4 +1,5 @@
 {
+"Inget lyssnar på port {port} på {name}, så testet säger inget om vad som spärras på vägen.": "Nothing listens on port {port} on {name}, so the test says nothing about what is blocked on the way.",
 "Kör labbtesterna": "Running the lab tests",
 "Ett nytt test behöver check, det som ska gälla.": "A new test needs check, what must hold.",
 "La till test {new}: {text}": "Added test {new}: {text}",

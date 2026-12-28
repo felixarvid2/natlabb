@@ -346,7 +346,8 @@ impl eframe::App for App {
         // Testerna följer med ett namnbyte i inspektorn. Var det allt som ändrades blir det inget
         // eget ångra-steg: ångrar man namnbytet är testerna också de gamla.
         let only_rename = self.topo == before;
-        if labbtest_feat::apply_rename(&ctx, &mut self.topo) && only_rename {
+        // I en delad ritning gör värden det åt gästen, som inte får ändra testerna.
+        if !self.samtid_guest() && labbtest_feat::apply_rename(&ctx, &mut self.topo) && only_rename {
             self.skip = Skip::NoPush;
         }
         // Ändringar: ångra-steg, smutsflagga, kontroller.
