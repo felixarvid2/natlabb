@@ -828,7 +828,7 @@ fn fields<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
 /// Objektet skrivet som en lista, med standardvärden där fält saknas.
 fn as_list<T: serde::de::DeserializeOwned + PartialEq>(v: &serde_json::Value) -> serde_json::Value {
     use serde_json::{Value, json};
-    let whole = T::deserialize(v).ok().expect("går att läsa");
+    let whole = T::deserialize(v).expect("går att läsa");
     let mut out: Vec<Value> = Vec::new();
     let names = fields::<T>();
     let last = names.iter().rposition(|n| v.get(n).is_some()).unwrap();

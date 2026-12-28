@@ -92,6 +92,10 @@ pub fn text_secrets(t: &Topology) -> BTreeSet<String> {
         .collect()
 }
 
+/// Fler hemligheter än vad som går att minnas.
+#[derive(Debug)]
+pub struct TooMany;
+
 /// Allt som har varit hemligt under delningen: en borttagen eller utbytt hemlighet får inte bli
 /// synlig i fri text. Sökningen är sammansatt, så att varje text gås igenom en gång.
 #[derive(Default)]
@@ -102,8 +106,8 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    /// Lägger till. Ger de nya, eller `Err` när det blivit för många att minnas.
-    pub fn learn(&mut self, found: impl IntoIterator<Item = String>) -> Result<Secrets, ()> {
+    /// Lägger till. Ger de nya, eller fel när det blivit för många att minnas.
+    pub fn learn(&mut self, found: impl IntoIterator<Item = String>) -> Result<Secrets, TooMany> {
         let new: Vec<String> = found.into_iter().filter(|s| !self.seen.contains(s)).collect();
         if new.is_empty() {
             return Ok(Secrets::default());
@@ -113,7 +117,7 @@ impl Secrets {
             self.seen.insert(k.clone());
         }
         if self.seen.len() > MAX_SECRETS || self.bytes > MAX_SECRET_BYTES {
-            return Err(());
+            return Err(TooMany);
         }
         self.search = search(&self.seen)?;
         let seen: BTreeSet<String> = new.into_iter().collect();
@@ -170,7 +174,7 @@ impl Secrets {
     }
 }
 
-fn search(secrets: &BTreeSet<String>) -> Result<Option<Regex>, ()> {
+fn search(secrets: &BTreeSet<String>) -> Result<Option<Regex>, TooMany> {
     if secrets.is_empty() {
         return Ok(None);
     }
@@ -182,7 +186,7 @@ fn search(secrets: &BTreeSet<String>) -> Result<Option<Regex>, ()> {
         .size_limit(64 * 1024 * 1024)
         .build()
         .map(Some)
-        .map_err(|_| ())
+        .map_err(|_| TooMany)
 }
 
 /// Ritningen med de hemliga fälten dolda, men fri text orörd.
