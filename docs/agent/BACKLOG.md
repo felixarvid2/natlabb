@@ -1436,5 +1436,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
 - [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
 - [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
-- [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
+- [x] Flera personer i samma ritning samtidigt.
+  Klart: Dela ritningen / Anslut till en delad ritning (ssh, `natlabb samtid-bro`, `samtid lista`), värden släpper in
+  och väljer roll, deltagarpanel, markeringar och muspekare, ångra bara för egna ändringar, återanslutning.
+  Gränser: högst 8 gäster, samma användarkonto på värddatorn, gästen ser inte byggets liveinfo, listor räknas som ett
+  värde, inte provat med två fönster på skärm eller mellan två datorer.
+  Riktiga testet (`tests/real_samtid.rs`, bro och riktig sshd) körda i VM på kärna 6.8 och 7.0.
 - [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
