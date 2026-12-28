@@ -1549,3 +1549,30 @@ fn router_advertisements_pa_en_switch_nar_varddatorn() {
     node(&mut new, "r1").ns.ra.push(Default::default());
     assert!(reach::check(&t, &new).is_ok());
 }
+
+#[test]
+fn en_ny_hemlighet_stryks_inte_ur_det_gasten_redan_skrivit() {
+    let mut t = lab();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    node(&mut t, "pc1").ns.ntp_servers = vec!["x-senare-losen".into()];
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    node(&mut c.t, "r1").ns.domain_name = "a-senare-losen".into();
+    node(&mut c.t, "r1").ns.nameservers = vec!["senare-losen".into()];
+    c.settle(&mut s);
+    // Värden tar samma text som lösenord: gästen får inte veta att gissningen var rätt.
+    s.t.node_mut(db).unwrap().ns.services[0].db_password = "senare-losen".into();
+    s.tick();
+    c.drain();
+    while c.handle() {}
+    assert_eq!(node(&mut c.t, "r1").ns.domain_name, "a-senare-losen");
+    assert_eq!(node(&mut c.t, "r1").ns.nameservers, ["senare-losen"]);
+    // Det värden skrivit stryks som förut.
+    assert_eq!(node(&mut c.t, "pc1").ns.ntp_servers, ["x-[dold]"]);
+    // Även när listan gästen skrivit i flyttas om av värden.
+    node(&mut s.t, "r1").ns.nameservers.insert(0, "10.0.0.53".into());
+    s.tick();
+    c.drain();
+    while c.handle() {}
+    assert_eq!(node(&mut c.t, "r1").ns.nameservers, ["10.0.0.53", "senare-losen"]);
+}

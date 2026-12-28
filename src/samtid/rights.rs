@@ -103,6 +103,8 @@ pub struct Secrets {
     seen: BTreeSet<String>,
     bytes: usize,
     search: Option<Regex>,
+    /// Texter som gäster skrivit. De stryks aldrig: annars visar strykningen att gissningen var rätt.
+    own: HashSet<String>,
 }
 
 impl Secrets {
@@ -125,7 +127,27 @@ impl Secrets {
             search: search(&seen)?,
             seen,
             bytes: 0,
+            own: self.own.clone(),
         })
+    }
+
+    /// Minns det en gäst skrivit. `view` är gästernas bild: blir det för mycket glöms det som
+    /// inte längre står där.
+    pub fn wrote(&mut self, v: &Value, view: &Value) {
+        strings_in(v, &mut |s| {
+            if s.len() >= MIN_TEXT_SECRET {
+                self.own.insert(s.to_string());
+            }
+        });
+        if self.own.len() > MAX_SECRETS * 4 {
+            let mut here = HashSet::new();
+            strings_in(view, &mut |s| {
+                if self.own.contains(s) {
+                    here.insert(s.to_string());
+                }
+            });
+            self.own = here;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -162,7 +184,7 @@ impl Secrets {
 
     pub fn strike(&self, v: &mut Value) {
         match v {
-            Value::String(s) => {
+            Value::String(s) if !self.own.contains(s.as_str()) => {
                 if let Some(x) = self.strike_text(s) {
                     *s = x;
                 }
@@ -171,6 +193,15 @@ impl Secrets {
             Value::Object(o) => o.values_mut().for_each(|x| self.strike(x)),
             _ => {}
         }
+    }
+}
+
+fn strings_in(v: &Value, f: &mut impl FnMut(&str)) {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().for_each(|x| strings_in(x, f)),
+        Value::Object(o) => o.values().for_each(|x| strings_in(x, f)),
+        _ => {}
     }
 }
 

@@ -946,6 +946,14 @@ impl Host {
         let shown = std::mem::take(&mut self.view);
         for c in &changes {
             match &c.op {
+                Op::Set { value: Some(v), .. } | Op::Add { value: v, .. } => {
+                    self.secrets.wrote(v, &new_view);
+                }
+                _ => {}
+            }
+        }
+        for c in &changes {
+            match &c.op {
                 Op::Set { obj, path, .. } => {
                     let key = (*obj, path.clone());
                     if let Some(&(rev, who)) = self.writers.get(&key)
