@@ -133,16 +133,16 @@ pub fn reach(t: &Topology) -> Reach {
         s.join(ka.clone(), kb.clone());
         ends.push((l, [(a.id, ka), (b.id, kb)]));
     }
+    // En befintlig container har sina gränssnitt på egna punkter.
+    for ((id, _), k) in &ports {
+        if nodes[id].kind == NodeKind::Container && leaves_lab(nodes[id]) {
+            s.exit(k.clone());
+        }
+    }
     let lab = lab_addresses(t);
     for &n in nodes.values() {
         if leaves_lab(n) {
             s.exit(Key::Node(n.id));
-        }
-        // En befintlig container har sina gränssnitt på egna punkter.
-        for (key, k) in &ports {
-            if key.0 == n.id && n.kind == NodeKind::Container && n.container.existing {
-                s.exit(k.clone());
-            }
         }
         if n.ns.ap.is_some() {
             s.join(Key::Bridge(n.id), Key::Radio);
