@@ -108,5 +108,9 @@
  "{} på {}": "{} on {}",
  "Inspelningen från {} är {} lång, {} händelser.\n": "The recording from {} is {} long, {} events.\n",
  "Skillnaden vid {} mot {}:\n": "The difference at {} from {}:\n",
- "Sparade inspelningen {}.": "Saved the recording {}."
+ "Sparade inspelningen {}.": "Saved the recording {}.",
+ "Listar inspelningarna": "Listing the recordings",
+ "Läser inspelningen {}": "Reading the recording {}",
+ "Börjar spela in": "Starting to record",
+ "Stoppar inspelningen": "Stopping the recording"
 }
