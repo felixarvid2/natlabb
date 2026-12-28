@@ -39,6 +39,9 @@ pub(super) struct Prefs {
     /// Behåll det som byggts om något går fel (annars ångras det).
     #[serde(default)]
     pub(super) keep_on_error: bool,
+    /// Kör labbtesterna efter varje bygge.
+    #[serde(default)]
+    pub(super) tests_after_build: bool,
     /// AI-assistentens panel: öppen, bredden och vad den får göra.
     #[serde(default)]
     pub(super) ai_panel: bool,
@@ -80,6 +83,7 @@ impl Default for Prefs {
             progress: Default::default(),
             skip_plain_preview: false,
             keep_on_error: false,
+            tests_after_build: false,
             ai_panel: false,
             ai_panel_width: panel_width(),
             assistant_mode: EditMode::default(),

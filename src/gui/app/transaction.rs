@@ -487,6 +487,9 @@ impl App {
             Some(ctx.desired.clone())
         };
         self.save_state();
+        if res.ok && self.applied.is_some() && self.prefs.tests_after_build {
+            self.lab.built();
+        }
         self.status.clear();
         self.stp.clear();
         self.activity.clear();

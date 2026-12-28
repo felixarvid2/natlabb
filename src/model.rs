@@ -145,6 +145,9 @@ pub struct Topology {
     /// Utredningen av SIEM:ets larm, se `crate::siem`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_cases: Vec<crate::siem::Case>,
+    /// Labbtesterna: det som ska gälla i labbet. Påverkar aldrig bygget, se `crate::labbtest`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<crate::labbtest::LabTest>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -168,6 +171,7 @@ impl Default for Topology {
             clusters: Vec::new(),
             sdwan: None,
             siem_cases: Vec::new(),
+            tests: Vec::new(),
             here: None,
         }
     }

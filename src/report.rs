@@ -96,6 +96,13 @@ pub fn write_with_recording(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let mut text = html(t, &crate::exam::local_time(now));
+    // Labbtesterna med det senast sparade utfallet.
+    let saved = lab.map(|l| crate::labbtest::state::load(&crate::labbtest::state::path_of(l)));
+    if let Some(part) = lab_tests(t, saved.as_ref())
+        && let Some(at) = text.rfind("</body>")
+    {
+        text.insert_str(at, &part);
+    }
     // Sparade feltest som användaren har valt att ta med.
     if let Some(lab) = lab {
         let saved = crate::faulttest::load_saved(lab)?;
@@ -143,6 +150,47 @@ fn recorded_events(rec: &crate::inspelning::Recording, t: &Topology) -> String {
     }
     o.push_str("</table>\n");
     o
+}
+
+/// Avsnittet om labbtesterna: vad som ska gälla och hur det gick senast.
+fn lab_tests(t: &Topology, saved: Option<&crate::labbtest::state::Saved>) -> Option<String> {
+    if t.tests.is_empty() {
+        return None;
+    }
+    let rows: Vec<Vec<String>> = t
+        .tests
+        .iter()
+        .take(crate::labbtest::MAX_TESTS)
+        .map(|x| {
+            let last = saved.and_then(|s| {
+                s.results
+                    .iter()
+                    .find(|r| r.id == x.id && r.text == x.check.text())
+            });
+            let outcome = match last {
+                _ if !x.enabled => tr("avstängt").to_string(),
+                Some(r) => tr(r.status.label()).to_string(),
+                None => tr("inte kört").to_string(),
+            };
+            let why = last
+                .map(|r| {
+                    r.details()
+                        .iter()
+                        .map(|(w, p)| format!("{}: {} {}", tr(w), tr(p.status.label()), trl(&p.why)))
+                        .collect::<Vec<_>>()
+                        .join(". ")
+                })
+                .unwrap_or_default();
+            vec![trl(&x.title()).into_owned(), outcome, why]
+        })
+        .collect();
+    let mut o = format!("<h2>{}</h2>\n", tr("Labbtester"));
+    if let Some(when) = saved.map(|s| s.time).filter(|w| *w > 0) {
+        let when = esc(&crate::exam::local_time(when));
+        let _ = writeln!(o, "<p>{}</p>", trf(format!("Senast körda {when}.")));
+    }
+    table(&mut o, &[tr("Test"), tr("Utfall"), tr("Detaljer")], &rows);
+    Some(o)
 }
 
 /// Avsnittet om feltest, om någon sparad körning ska med.
@@ -2313,6 +2361,28 @@ mod tests {
         ] {
             assert!(!h.contains(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn labbtesterna_star_i_rapporten_med_senaste_utfallet() {
+        assert!(lab_tests(&Topology::default(), None).is_none());
+        let mut t = Topology::default();
+        let check = crate::uppdrag::Check::Nar {
+            fran: "pc1".into(),
+            till: "pc2".into(),
+            port: None,
+            proto: Default::default(),
+            byte: None,
+            ska: true,
+        };
+        crate::labbtest::add(&mut t, "<b>ett</b>", check).unwrap();
+        let part = lab_tests(&t, None).unwrap();
+        assert!(
+            part.contains("inte kört") && part.contains("&lt;b&gt;ett"),
+            "{part}"
+        );
+        assert!(!part.contains("<b>"), "{part}");
+        no_external(&part);
     }
 
     #[test]

@@ -638,7 +638,9 @@ fn reaches_port_hops(t: &Topology, from: NodeId, to: &str, udp: bool, port: u16,
         n.ns.firewall_zones.clear();
         n.ns.firewall_rules.clear();
     }
-    let Ok(tr) = pathtrace::trace(&open, from, to, None) else {
+    // Med trafiken utskriven prövas access-listorna mot porten, inte mot ett ping.
+    let kind = if udp { "udp" } else { "tcp" };
+    let Ok(tr) = pathtrace::trace(&open, from, &format!("{to} {kind}/{port}"), None) else {
         return false;
     };
     let (Outcome::Reached, Some(dst_node), Ok(dst)) = (tr.outcome, tr.to_node, tr.to_ip.parse::<Ipv4Addr>())
