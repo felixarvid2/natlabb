@@ -1,5 +1,9 @@
 # Ändringslogg
 
+## Kommande
+
+- Rättat: flödesanalysen räknade för många byte när två routrar eller switchar rapporterade samma trafik och delade upp den olika i tiden.
+
 ## 0.13.0
 
 - **Flöden över tid (NetFlow och sFlow):** routrar, datorer och Linuxbryggor skickar NetFlow v9 eller IPFIX, och Open vSwitch sFlow, till en insamlare i labbet. Fönstret Flöden visar vem som pratar med vem, topplistor och takt över tid. `natlabb flode`, `show ip cache flow` och ny mall: `flode`.

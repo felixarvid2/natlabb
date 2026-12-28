@@ -317,3 +317,62 @@ fn en_switch_mater_bara_sina_egna_portar() {
             .any(|a| a == "eth0.10")
     );
 }
+
+/// Byten som sammanställningen räknar när två routrar rapporterar samma flöde i hinkarna.
+fn total_of(rows: &[(u64, &[(u16, u64)])]) -> u64 {
+    let (t, r, _) = lab();
+    let now = 1_700_000_100_000u64;
+    let exporter = |last: u8| Exporter {
+        addr: IpAddr::from([10, 2, 0, last]),
+        domain: r,
+        ..Exporter::default()
+    };
+    let s = Snapshot {
+        time_ms: now,
+        started_ms: now - 100_000,
+        exporters: vec![exporter(1), exporter(3)],
+        keys: vec![(
+            "10.1.0.2".parse().unwrap(),
+            "10.2.0.2".parse().unwrap(),
+            17,
+            40000,
+            8888,
+            0,
+        )],
+        buckets: rows
+            .iter()
+            .map(|(i, v)| {
+                let time = 1_700_000_000 + i * BUCKET_SECS;
+                (time, v.iter().map(|&(e, bytes)| (e, 0, bytes, 1)).collect())
+            })
+            .collect(),
+        ..Snapshot::default()
+    };
+    let minutes = 5;
+    let all = view::summarize(
+        &t,
+        &s,
+        Filter {
+            minutes,
+            ..Filter::default()
+        },
+    );
+    assert_eq!(all.flows.iter().map(|f| f.bytes).sum::<u64>(), all.bytes);
+    all.bytes
+}
+
+#[test]
+fn tva_routrar_som_delar_upp_flodet_olika_raknas_en_gang() {
+    // Samma 100 byte, men uppdelade 60 + 40 hos den ena och 40 + 60 hos den andra.
+    assert_eq!(
+        total_of(&[(1, &[(0, 60), (1, 40)]), (2, &[(0, 40), (1, 60)])]),
+        100
+    );
+    // Den ena hann in i en hink till.
+    assert_eq!(total_of(&[(1, &[(0, 100), (1, 50)]), (2, &[(1, 50)])]), 100);
+    // Vägen byttes: den första routern ser början och den andra fortsättningen.
+    assert_eq!(
+        total_of(&[(1, &[(0, 100)]), (8, &[(1, 70)]), (9, &[(1, 30)])]),
+        200
+    );
+}

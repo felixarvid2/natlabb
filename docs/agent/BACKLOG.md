@@ -1467,3 +1467,14 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   (`--inspelning`). Högst 2 timmar och 50 MB. MAC-tabeller, OVS-flöden och brandväggsräknare spelas
   inte in; grannar och rutter läses var tredje sekund eller glesare. Riktigt test
   `tests/real_inspelning.rs` är kört i VM.
+
+## Labbtester, SSH till enheterna och nätåtkomst efter användare
+
+- [ ] (claimed: claude) Labbtester: skriv vad som ska gälla i labbet och prova allt med ett klick eller `natlabb test`.
+  Krav av samma slag som uppdragens mål (når, når inte, port, namn, rutt, väg, granne, HTTPS). Sparas i labbfilen, provas mot
+  ritningen och det byggda nätet, visar vad som gick sönder sedan förra gången och går att köra i ett skript.
+- [ ] (claimed: claude) SSH till routrar och switchar: samma kommandorad som i fönstret, så att Netmiko och Ansible kan öva mot labbet.
+  Egna användare per enhet, inget standardlösenord, avstängt från början. SSH-servern körs i Nätlabb som vanlig användare, och
+  bara ett litet relä i enhetens namnrymd kör som root.
+- [ ] (claimed: claude) Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
+- [ ] (claimed: claude) Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
