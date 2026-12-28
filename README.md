@@ -1866,7 +1866,7 @@ Har du ett eget NetBox (3.7 eller 4.x) kan **Arkiv, NetBox…** (eller kommandop
 
 **Hämta.** Välj en site eller ett prefix. **Ny ritning** ritar enheterna med gränssnitt, adresser, VLAN och kablar (du granskar och bygger själv; rapporten säger vad som antagits). Enheter med rollen server, host, pc, klient och liknande blir datorer, de med switch i rollen switchar, övriga routrar. **Jämför adresserna** visar vilka adresser som skiljer sig på enheter och gränssnitt med samma namn i ritningen; inget ändras förrän du valt och bekräftat.
 
-**Lämna.** **Torrkörning** först: listan säger vad som skapas, ändras, redan är lika och krockar. Nätlabb skapar prefix, VLAN och IP-adresser (och enheter och gränssnitt om du valt site, roll och enhetstyp) och märker dem med taggen `natlabb`. Bara det som har taggen ändras; annat som skiljer sig står under **Krockar** och rörs inte. Inget tas bort. Får din token inte skapa taggen skrivs ingenting: skapa den i NetBox först. **Skriv till NetBox** gör det listan säger, och gör ingenting om NetBox har ändrats sedan torrkörningen.
+**Skicka till NetBox.** **Torrkörning** först: listan säger vad som skapas, ändras, redan är lika och krockar. Nätlabb skapar prefix, VLAN och IP-adresser (och enheter och gränssnitt om du valt site, roll och enhetstyp) och märker dem med taggen `natlabb`. Bara det som har taggen ändras; annat som skiljer sig står under **Krockar** och rörs inte. Inget tas bort. Får din token inte skapa taggen skrivs ingenting: skapa den i NetBox först. **Skriv till NetBox** gör det listan säger, och gör ingenting om NetBox har ändrats sedan torrkörningen.
 
 ```sh
 natlabb netbox testa --url https://netbox.exempel.se --token-stdin --spara < token.txt

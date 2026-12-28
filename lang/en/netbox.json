@@ -23,7 +23,7 @@
  "Ny ritning": "New drawing",
  "Jämför adresserna med ritningen": "Compare the addresses with the drawing",
  "Gör de valda ändringarna": "Make the selected changes",
- "Lämna": "Write",
+ "Skicka till NetBox": "Send to NetBox",
  "Prefix, VLAN och adresser lämnas till siten ovan (om en är vald). Inget tas bort.": "Prefixes, VLANs and addresses are written to the site above (if one is chosen). Nothing is deleted.",
  "Också enheter och gränssnitt": "Also devices and interfaces",
  "Enhetstyp": "Device type",

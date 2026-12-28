@@ -221,7 +221,7 @@ impl NetboxWindow {
         }
 
         ui.separator();
-        ui.label(RichText::new(tr("Lämna")).strong());
+        ui.label(RichText::new(tr("Skicka till NetBox")).strong());
         ui.label(tr(
             "Prefix, VLAN och adresser lämnas till siten ovan (om en är vald). Inget tas bort.",
         ));
