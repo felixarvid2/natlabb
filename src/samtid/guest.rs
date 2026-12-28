@@ -16,7 +16,7 @@ use crate::model::Topology;
 const PING: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(45);
 /// Flest operationer i ett meddelande; större ändringar delas.
-const PER_MESSAGE: usize = 200;
+pub(super) const PER_MESSAGE: usize = 200;
 /// Flest väntande ändringar.
 const MAX_PENDING: usize = 10_000;
 

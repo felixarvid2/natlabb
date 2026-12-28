@@ -1640,3 +1640,65 @@ fn datorer_och_azure_doljs_for_gaster() {
     assert_eq!(s.t.node(az).unwrap().azure, truth.node(az).unwrap().azure);
     assert_eq!(s.t.node(az).unwrap().pos, [5.0, 5.0]);
 }
+
+/// Mätning för gränsen på antalet operationer: 500 enheter och 1000 kablar (kör i release med
+/// `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn matning_av_varsta_meddelandet() {
+    let mut t = lab();
+    for i in 0..(rights::MAX_NODES - 3) {
+        let id = t.add_appliance(Appliance::Databasserver, [i as f32, 0.0]);
+        t.node_mut(id).unwrap().ns.services[0].db_password = format!("hemligt-{i:08}");
+        t.add_link(id, 2);
+    }
+    while t.links.len() < rights::MAX_LINKS {
+        t.add_link(1, 2);
+    }
+    let nodes: Vec<u32> = t.nodes.iter().map(|n| n.id).collect();
+    let links: Vec<u32> = t.links.iter().map(|l| l.id).collect();
+    for n in [1, 50, 200] {
+        for kind in ["set", "set-kabel", "borta", "lagg", "tom"] {
+            let mut s = Server::new(t.clone());
+            let mut c = Client::join(&mut s, "Eve", Role::Edit);
+            let ops: Vec<Op> = (0..n)
+                .map(|i| match kind {
+                    "set" => set(nodes[3 + i % 400], &["pos"], serde_json::json!([i, 1])),
+                    "set-kabel" => Op::Set {
+                        obj: Obj::Item(Coll::Links, links[links.len() - 1 - i % 900]),
+                        path: vec!["netem".into()],
+                        value: Some(serde_json::json!({"delay_ms": i % 7 + 1})),
+                    },
+                    "borta" => Op::Remove {
+                        coll: Coll::Nodes,
+                        id: 900_000 + i as u32,
+                    },
+                    "lagg" => Op::Add {
+                        coll: Coll::Nodes,
+                        value: serde_json::json!({"id": c.t.next_id + i as u32, "name": format!("n{i}"), "kind": "Pc", "pos": [0.0, 0.0]}),
+                    },
+                    _ => set(900_000, &["pos"], serde_json::json!([0, 0])),
+                })
+                .collect();
+            c.outbox.push_back(ClientMsg::Ops {
+                seq: 1,
+                base: c.rev,
+                ops,
+            });
+            let started = std::time::Instant::now();
+            assert!(c.send(&mut s));
+            println!("{kind} {n}: {:?}", started.elapsed());
+        }
+    }
+}
+
+#[test]
+fn ett_meddelande_far_inte_ha_hur_manga_operationer_som_helst() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let pc = node(&mut c.t, "pc1").id;
+    let ops = |n: usize| (0..n).map(|i| set(pc, &["pos"], serde_json::json!([i, 0]))).collect();
+    assert!(raw(&mut s, &mut c, 1, ops(201)).contains("för stor"));
+    assert_eq!(raw(&mut s, &mut c, 2, ops(200)), "");
+    assert_eq!(node(&mut s.t, "pc1").pos, [199.0, 0.0]);
+}

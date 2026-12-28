@@ -30,8 +30,9 @@ const PER_TICK: usize = 64;
 /// Takt: så många meddelanden per sekund, och så många i en skur.
 const RATE: f64 = 200.0;
 const BURST: f64 = 400.0;
-/// Flest operationer i en ändring.
-const MAX_OPS: usize = 5000;
+/// Flest operationer i ett meddelande (gästen delar större ändringar). Kostnaden växer med antalet,
+/// och ett meddelande får inte hålla fönstret länge.
+const MAX_OPS: usize = super::guest::PER_MESSAGE;
 /// Flest id-block per gäst och gäster som minns under en delning.
 const MAX_BLOCKS: usize = 50;
 const MAX_KNOWN: usize = 64;
