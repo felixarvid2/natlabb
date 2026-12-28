@@ -20,6 +20,8 @@ use crate::bond::{self, BondMode};
 mod evpn_ui;
 #[path = "inspector_flode.rs"]
 mod flode_ui;
+#[path = "inspector_iot.rs"]
+mod iot_section;
 #[path = "inspector_isis.rs"]
 mod isis_ui;
 #[path = "inspector_matvarden.rs"]
@@ -132,6 +134,8 @@ pub enum InspectorAction {
     Kommandorad(NodeId),
     /// Fönstret Telefoni med telefonen som uppringare.
     Telefoni(NodeId),
+    /// Fönstret IoT.
+    OpenIot,
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -857,6 +861,21 @@ fn node_view(
         .filter(|x| crate::rpki::server_of(x).is_some())
         .map(|x| x.name.clone())
         .collect();
+    let brokers: Vec<String> = topo
+        .nodes
+        .iter()
+        .filter(|n| crate::iot::broker_service(n).is_some())
+        .map(|n| n.name.clone())
+        .collect();
+    // Enheterna som hör till den här mäklaren (för reglerna).
+    let (mut sensors, mut actuators) = (Vec::new(), Vec::new());
+    for d in crate::iot::devices_of(topo, node) {
+        match d.ns.iot.as_ref().map(|c| c.kind) {
+            Some(k) if k.is_sensor() => sensors.push(d.name.clone()),
+            Some(k) => actuators.push((d.name.clone(), k)),
+            None => {}
+        }
+    }
     let uses_v6 = topo.uses_ipv6(id);
     let switch_ports: Vec<String> = crate::span::switch_ports(topo, node)
         .into_iter()
@@ -919,9 +938,18 @@ fn node_view(
         if n.ns.phone.is_some() {
             voip_section::phone_section(ui, n, id, &exchanges, actions);
         }
-        if !n.ns.services.is_empty() || !matches!(n.appliance, Appliance::None | Appliance::Iptelefon) {
+        if n.ns.iot.is_some() {
+            iot_section::device_section(ui, n, id, &brokers, actions);
+        }
+        if !n.ns.services.is_empty()
+            || !matches!(
+                n.appliance,
+                Appliance::None | Appliance::Iptelefon | Appliance::Sensor | Appliance::Styrdon
+            )
+        {
             live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
         }
+        iot_section::broker_section(ui, n, id, &sensors, &actuators);
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
         }

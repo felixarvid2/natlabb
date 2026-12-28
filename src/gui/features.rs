@@ -1352,6 +1352,8 @@ impl App {
             Request::TrafficStatus => self.traffic_status_request(p),
             Request::CallStart { from, to, seconds } => self.call_start_request(from, to, seconds, p),
             Request::Calls => self.calls_request(p),
+            Request::Iot => self.iot_request(p),
+            Request::IotCommand { device, command } => self.iot_command_request(device, command, p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, tr("Nätet är inte byggt än.")));
@@ -1461,7 +1463,7 @@ impl App {
             Request::AzureConnect { device } => self.az_request(&device, "connect", p),
             Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
             Request::ListContainers { engine } => self.ct_ai_list(engine, p),
-            Request::Kubernetes { cluster } => self.k8s_ai_status(cluster, p),
+            Request::Kubernetes { cluster, from, to } => self.k8s_ai_status(cluster, from.zip(to), p),
             Request::Sdwan => self.sdwan_ai_status(p),
             Request::AzureStartVm { device } => self.az_request(&device, "start", p),
             Request::AzureStopVm { device } => self.az_request(&device, "stop", p),

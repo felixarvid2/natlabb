@@ -1411,7 +1411,12 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [x] Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
   Klart: upp till fyra SSID per accesspunkt (skydd, lösenord, VLAN, dolt, klientisolering), roaminggrupper (alla radiokort i gruppen skapas i samma namnrymd), "Flytta till" med mätt avbrott och förlorade ping, byte av sig själv när accesspunkten stängs, feltest "accesspunkt", 802.11r, `show wlan summary`, mallen `tradlost-kontor`, riktigt test i `tests/real_wifi_roaming.rs`, som gick igenom på 6.8 och 7.0 (liksom `tests/real_wifi.rs`).
   Gränser: datorn kopplas till en accesspunkt i ritningen (når gruppens övriga av sig själv); signalen styrs inte av läget på ritytan (byten görs med wpa_cli roam); att dra datorn på ritytan flyttar den inte; 802.11r nekas ibland en gång i den emulerade VM:en (ANonce-fel vid omsänd autentisering) och görs om; en dator har bara en trådlös länk, så man kan inte koppla den till flera accesspunkter eller till själva gruppen.
-- [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.
+- [x] IPv6 för access-listor, DMVPN och Segment Routing.
+  Klart: `ipv6 access-list` och `ipv6 traffic-filter` (nftables, kommandorad, import från Cisco, spårning); IPv6
+  med etiketter i MPLS (IPv6-loopback med IS-IS: LDP för IPv6 eller IPv6-SID, VPNv6/6VPE, SR-policyer); inre IPv6
+  i GRE och DMVPN. Riktiga test i `tests/real_acl.rs`, `tests/real_sr.rs` och `tests/real_dmvpn.rs` körda på
+  kärna 6.8 och 7.0 med FRR 8.4. Gränser: inget SRv6; OSPFv3 delar inte ut etiketter; IPv6 mellan två
+  DMVPN-kontor går via navet (nhrpd bildar inga IPv6-genvägar); inget IPv6-underlag för GRE eller DMVPN.
 - [x] Import av konfiguration från Juniper (Junos) och MikroTik (RouterOS).
   Klart: `src/import/` (tidigare `cisco_import`) med en gemensam enhetsbeskrivning; `natlabb import FIL... --fran`,
   verktyget `natlabb_import_config` och importfönstret med klistrad text och format per fil. Cisco ger samma
@@ -1428,9 +1433,18 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Linuxbrygga, regler med larm och utredning, fönster, `natlabb siem`, `natlabb_siem` och mallen `siem`.
   `tests/real_siem.rs` körd på kärna 6.8 och 7.0. Gränser: portskydd och DHCP-loggkällan inte riktigt provade,
   ingen OVS-portsäkerhet, inga SSH-inloggningar, syslog utan skydd, fönstret inte provat på skärm.
-- [ ] (claimed: claude) Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
-- [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
-- [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
+- [x] Prometheus och Grafana som tjänster, med färdiga paneler för labbet.
+  Klart: en exportör per enhet (`natlabb`), tjänsten Prometheus med larmregler, fönstret Mätvärden med färdiga frågor
+  och PromQL, larm på ritytan, och Grafana i en container med färdiga paneler. Riktiga testet
+  `tests/real_matvarden.rs` är godkänt i CI. Gränser: Grafana kräver Docker eller Podman på samma dator.
+- [x] IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
+  Klart: MQTT-mäklare (Mosquitto, TLS, användare, ACL), sensorer och styrdon med egen MQTT-klient, regler, fönstret IoT,
+  `natlabb iot`, `natlabb_iot` och mallen `iot`. Riktiga testet `tests/real_iot.rs`.
+  Gränser: bara IPv4 och en dator, QoS 0 och 1, enheter i samma VLAN når varandra, fönstret inte provat på skärm.
+- [x] Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
+  Klart: Ingress med värdnamn, regler för vem som når en app med **Prova**, volymer, och kluster med tre eller fem
+  servrar (etcd), mallarna `kubernetes-appar` och `kubernetes-ha`. Riktiga testet `tests/real_kubernetes_mer.rs`
+  (en server och tre servrar där en stannar) är godkänt i CI. Gränser: volymens filer försvinner när noden byggs om.
 - [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
 - [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
 - [ ] (claimed: claude) Flera personer i samma ritning samtidigt.

@@ -12,6 +12,7 @@ mod flode_win;
 mod graphs;
 mod inspector;
 mod inspector_switch;
+pub mod iot_win;
 mod kommandorad_win;
 mod machines_win;
 mod matvarden_win;

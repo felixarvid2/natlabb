@@ -19,6 +19,11 @@ pub(super) struct K8sState {
     pub status: HashMap<String, Result<Status, String>>,
     rx: Option<Receiver<Vec<Reply>>>,
     asked: Option<Instant>,
+    /// Appen provet går från och till, per kluster.
+    probe_pick: HashMap<String, (String, String)>,
+    probe_rx: Option<(String, Receiver<String>)>,
+    /// Senaste provets svar per kluster.
+    probe_result: HashMap<String, String>,
 }
 
 impl K8sState {
@@ -37,6 +42,13 @@ impl K8sState {
 
 impl App {
     pub(super) fn k8s_tick(&mut self, ctx: &egui::Context) {
+        if let Some((cluster, rx)) = &self.k8s.probe_rx {
+            if let Ok(message) = rx.try_recv() {
+                self.k8s.probe_result.insert(cluster.clone(), message);
+                self.k8s.probe_rx = None;
+            }
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         if let Some(rx) = &self.k8s.rx {
             if let Ok(replies) = rx.try_recv() {
                 self.k8s.status = replies.into_iter().collect();
@@ -77,8 +89,94 @@ impl App {
         self.k8s.asked = Some(Instant::now());
     }
 
-    /// AI-förfrågan `Kubernetes`: status för klustren i det byggda nätet.
-    pub(super) fn k8s_ai_status(&mut self, cluster: Option<String>, p: crate::control::Pending) {
+    /// Vem som får nå varje app, och knappen som provar det på riktigt.
+    fn k8s_access_view(&mut self, ui: &mut egui::Ui, cluster: &k8s::Cluster) {
+        if cluster.apps.len() < 2 && !cluster.has_extras() {
+            return;
+        }
+        let name = cluster.name.clone();
+        ui.add_space(4.0);
+        egui::Grid::new(("k8s_access", &name))
+            .striped(true)
+            .show(ui, |ui| {
+                for h in [tr("App"), tr("Får nås av"), tr("Ingress"), tr("Volym")] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for a in &cluster.apps {
+                    ui.label(&a.name);
+                    ui.label(k8s::access_text(a));
+                    ui.label(if a.host.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", a.host, if a.path.is_empty() { "/" } else { &a.path })
+                    });
+                    ui.label(
+                        a.volume
+                            .as_ref()
+                            .map_or(String::new(), |v| format!("{} ({} MB)", v.path, v.size_mb)),
+                    );
+                    ui.end_row();
+                }
+            });
+        if cluster.apps.len() < 2 {
+            return;
+        }
+        let names: Vec<&String> = cluster.apps.iter().map(|a| &a.name).collect();
+        let (mut from, mut to) = self
+            .k8s
+            .probe_pick
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| (names[0].clone(), names[1].clone()));
+        ui.horizontal(|ui| {
+            for (label, value) in [(tr("Från"), &mut from), (tr("Till"), &mut to)] {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(("k8s_probe", &name, label))
+                    .selected_text(value.clone())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for n in &names {
+                            ui.selectable_value(value, (*n).clone(), *n);
+                        }
+                    });
+            }
+            let ready = self.applied.is_some() && self.k8s.probe_rx.is_none();
+            if ui
+                .add_enabled(ready, egui::Button::new(tr("Prova")))
+                .on_hover_text(tr(
+                    "Ett riktigt försök från en podd till en annan i det byggda nätet.",
+                ))
+                .clicked()
+                && let (Some(exec), Some(t)) = (self.live_exec(), self.applied.clone())
+            {
+                let (tx, rx) = channel();
+                let (c, f, g) = (name.clone(), from.clone(), to.clone());
+                std::thread::spawn(move || {
+                    let run = |argv: Vec<String>| exec.run_blocking(argv, Duration::from_secs(40));
+                    let _ = tx.send(match k8s::probe(&t, &c, &f, &g, &run) {
+                        Ok(p) => p.message,
+                        Err(e) => e,
+                    });
+                });
+                self.k8s.probe_result.remove(&name);
+                self.k8s.probe_rx = Some((name.clone(), rx));
+            }
+        });
+        if let Some(r) = self.k8s.probe_result.get(&name) {
+            ui.label(trl(r));
+        }
+        self.k8s.probe_pick.insert(name, (from, to));
+    }
+
+    /// AI-förfrågan `Kubernetes`: status för klustren i det byggda nätet, eller
+    /// ett prov från en app till en annan.
+    pub(super) fn k8s_ai_status(
+        &mut self,
+        cluster: Option<String>,
+        probe: Option<(String, String)>,
+        p: crate::control::Pending,
+    ) {
         let reply = |ok: bool, message: String, data: serde_json::Value| crate::control::Response {
             ok,
             message,
@@ -95,7 +193,10 @@ impl App {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let run = |argv: Vec<String>| exec.run_blocking(argv, Duration::from_secs(30));
-            let (ok, message, data) = k8s::report(&t, cluster.as_deref(), &run);
+            let (ok, message, data) = match probe {
+                Some((from, to)) => k8s::probe_report(&t, cluster.as_deref(), &from, &to, &run),
+                None => k8s::report(&t, cluster.as_deref(), &run),
+            };
             let _ = tx.send(reply(ok, message, data));
         });
         self.feat.diag.push((rx, p));
@@ -155,6 +256,7 @@ impl App {
             cluster.pod_cidr(),
             k8s::VXLAN_PORT
         )));
+        self.k8s_access_view(ui, &cluster);
         let status = match self.k8s.status.get(name) {
             None => {
                 ui.weak(tr("Ingen status än. Bygg nätet och vänta någon minut."));
@@ -166,6 +268,9 @@ impl App {
             }
             Some(Ok(s)) => s,
         };
+        if status.quorum.servers > 1 {
+            ui.label(RichText::new(status.quorum.text()).strong());
+        }
         egui::Grid::new(("k8s_nodes", name)).striped(true).show(ui, |ui| {
             for h in [tr("Nod"), tr("Roll"), tr("Adress"), tr("Poddnät"), tr("Läge")] {
                 ui.strong(h);

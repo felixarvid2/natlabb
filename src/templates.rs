@@ -2,7 +2,7 @@
 
 use crate::bond::{self, BondMode};
 use crate::model::{
-    Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
+    Account, Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
     FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId, Mirror,
     MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
     Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
@@ -65,6 +65,18 @@ pub fn all() -> Vec<Template> {
             title: "Kubernetes-kluster med k3s",
             description: "En server och två agenter på en switch, en router och en klient som når en webbapp i klustret (Docker eller Podman).",
             build: kubernetes,
+        },
+        Template {
+            id: "kubernetes-appar",
+            title: "Kubernetes: Ingress, regler och lagring",
+            description: "En server med tre appar: en webbapp på ett värdnamn, en databas med volym som bara webbappen får nå, och en app som nekas (Docker eller Podman).",
+            build: kubernetes_appar,
+        },
+        Template {
+            id: "kubernetes-ha",
+            title: "Kubernetes med tre servrar",
+            description: "Tre servrar med etcd och en agent: klustret fungerar även när en server stannar. Behöver ungefär 4 GB minne (Docker eller Podman).",
+            build: kubernetes_ha,
         },
         Template {
             id: "webbserver",
@@ -281,6 +293,12 @@ pub fn all() -> Vec<Template> {
             title: "IP-telefoni: två kontor",
             description: "Telefonväxel, fyra IP-telefoner med röst-VLAN, datorer bakom telefonerna och QoS över en smal WAN-länk.",
             build: telefoni,
+        },
+        Template {
+            id: "iot",
+            title: "IoT-nät med MQTT",
+            description: "Sensorer och styrdon i ett eget VLAN bakom en brandvägg. De når bara mäklaren, över TLS. En rörelsesensor tänder en lampa. Kräver paketet mosquitto.",
+            build: iot,
         },
         Template {
             id: "trafik",
@@ -819,6 +837,113 @@ fn flode() -> Topology {
 /// Två kontor med 1 Mbit/s emellan: telefonväxel, fyra IP-telefoner på
 /// röst-VLAN 20, datorer bakom telefonerna på data-VLAN 10 och QoS på båda
 /// routrarnas sida av WAN-länken.
+fn iot() -> Topology {
+    use crate::iot::{IotKind, MqttAccess, MqttAcl, MqttRule, RuleOp};
+    let mut t = Topology {
+        name: "IoT-nät med MQTT".into(),
+        notes: "Bygg nätet och öppna IoT: sensorernas värden syns och lampan tänds när rörelsesensorn \
+                ser något. Kontoret når mäklaren, men IoT-enheterna når bara mäklaren: prova att pinga \
+                pc1 från temp. Enheter i samma VLAN når dock varandra."
+            .into(),
+        ..Topology::default()
+    };
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [400.0, 240.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [400.0, 100.0]);
+    let l = t.add_link(r, sw);
+    set(&mut t, l, r, "eth0", None);
+    set(&mut t, l, sw, "v-r1", None);
+    end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 30, 40]);
+    end(&mut t, l, r).vlans = [10u16, 30, 40]
+        .map(|vid| SubIface {
+            vid,
+            down: false,
+            addrs: vec![format!("10.0.{vid}.1/24")],
+            mtu: None,
+            vrf: String::new(),
+        })
+        .to_vec();
+    let internet = node(&mut t, NodeKind::Pc, "internet", [600.0, 100.0]);
+    let l = t.add_link(r, internet);
+    set(&mut t, l, r, "eth1", Some("203.0.113.1/24"));
+    set(&mut t, l, internet, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(internet).unwrap().ns.gateway = "203.0.113.1".into();
+
+    let cable = |t: &mut Topology, id: NodeId, name: &str, vlan: u16, host: u8| {
+        t.node_mut(id).unwrap().name = name.into();
+        let l = t.add_link(id, sw);
+        set(t, l, id, "eth0", Some(&format!("10.0.{vlan}.{host}/24")));
+        set(t, l, sw, &format!("v-{name}"), None);
+        end(t, l, sw).vlan = VlanMode::Access(vlan);
+        t.node_mut(id).unwrap().ns.gateway = format!("10.0.{vlan}.1");
+    };
+    let pc = t.add_node(NodeKind::Pc, [160.0, 100.0]);
+    cable(&mut t, pc, "pc1", 10, 10);
+    let broker = t.add_appliance(Appliance::Mqttmaklare, [160.0, 240.0]);
+    cable(&mut t, broker, "mqtt", 40, 10);
+    let mut accounts = Vec::new();
+    let mut acl = Vec::new();
+    for (name, kind, pos, host) in [
+        ("temp", IotKind::Temperatur, [160.0, 390.0], 11),
+        ("rorelse", IotKind::Rorelse, [320.0, 390.0], 12),
+        ("lampa", IotKind::Lampa, [480.0, 390.0], 21),
+        ("las", IotKind::Las, [640.0, 390.0], 22),
+    ] {
+        let appliance = if kind.is_sensor() {
+            Appliance::Sensor
+        } else {
+            Appliance::Styrdon
+        };
+        let id = t.add_appliance(appliance, pos);
+        cable(&mut t, id, name, 30, host);
+        let c = t.node_mut(id).unwrap().ns.iot.get_or_insert_default();
+        c.kind = kind;
+        c.user = name.into();
+        accounts.push(Account {
+            name: name.into(),
+            ..Account::default()
+        });
+        acl.push(MqttAcl {
+            user: name.into(),
+            topic: format!("iot/{name}/#"),
+            access: MqttAccess::ReadWrite,
+        });
+    }
+    let s = &mut t.node_mut(broker).unwrap().ns.services[0];
+    s.accounts = accounts;
+    s.mqtt_acl = acl;
+    s.mqtt_rules = [(RuleOp::Over, "0", "on"), (RuleOp::Under, "1", "off")]
+        .map(|(op, value, command)| MqttRule {
+            sensor: "rorelse".into(),
+            op,
+            value: value.into(),
+            device: "lampa".into(),
+            command: command.into(),
+        })
+        .to_vec();
+
+    let zone = |name: &str, iface: &str, policy| FirewallZone {
+        name: name.into(),
+        ifaces: vec![iface.into()],
+        policy,
+    };
+    let ns = &mut t.node_mut(r).unwrap().ns;
+    ns.firewall_zones = vec![
+        zone("kontor", "eth0.10", FirewallAction::Allow),
+        zone("iot", "eth0.30", FirewallAction::Deny),
+        zone("maklare", "eth0.40", FirewallAction::Deny),
+        zone("internet", "eth1", FirewallAction::Deny),
+    ];
+    ns.firewall_rules = vec![FirewallRule {
+        in_zone: "iot".into(),
+        out_zone: "maklare".into(),
+        proto: FirewallProto::Tcp,
+        port: crate::iot::TLS_PORT,
+        action: FirewallAction::Allow,
+        ..FirewallRule::default()
+    }];
+    t
+}
+
 fn telefoni() -> Topology {
     use crate::trafik::{Kind, Profile, Stream, Traffic};
     let mut t = Topology {
@@ -2456,11 +2581,97 @@ fn kubernetes() -> Topology {
         port: 80,
         expose: crate::k8s::Expose::NodePort,
         node_port: 30080,
+        ..Default::default()
     }];
     t.name = "Kubernetes-kluster med k3s".into();
     t.notes = "k8s1 är server, k8s2 och k8s3 är agenter. Webbappen web kör i två repliker och nås från pc1 med \
                curl http://10.60.0.11:30080/ när klustret är redo. Noderna kör med full tillgång till datorn. \
                Kräver Docker eller Podman; avbilderna hämtas första gången."
+        .into();
+    t
+}
+
+/// Ett kluster på en switch, med en router och en dator utanför. Noderna får
+/// adresserna 10.60.0.11 och uppåt.
+fn k8s_net(nodes: &[crate::k8s::Role]) -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [380.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [380.0, 80.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [620.0, 80.0]);
+    let lr = t.add_link(sw, r1);
+    set(&mut t, lr, sw, "v-r1", None);
+    set(&mut t, lr, r1, "eth0", Some("10.60.0.1/24"));
+    let lp = t.add_link(r1, pc);
+    set(&mut t, lp, r1, "eth1", Some("10.60.1.1/24"));
+    set(&mut t, lp, pc, "eth0", Some("10.60.1.10/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "10.60.1.1".into();
+    let left = 380.0 - 100.0 * (nodes.len() as f32 - 1.0);
+    for (i, role) in nodes.iter().enumerate() {
+        let n = t.add_appliance(Appliance::Kubernetes, [left + 200.0 * i as f32, 380.0]);
+        if let Some(k) = &mut t.node_mut(n).unwrap().container.k8s {
+            k.role = *role;
+        }
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(&format!("10.60.0.{}/24", 11 + i)));
+        t.node_mut(n).unwrap().ns.gateway = "10.60.0.1".into();
+    }
+    t
+}
+
+fn kubernetes_appar() -> Topology {
+    use crate::k8s::{Access, App, Volume};
+    let mut t = k8s_net(&[crate::k8s::Role::Server]);
+    let app = |name: &str| App {
+        name: name.into(),
+        image: "nginx:alpine".into(),
+        replicas: 1,
+        port: 80,
+        ..App::default()
+    };
+    crate::k8s::cluster_mut(&mut t, crate::k8s::DEFAULT_CLUSTER).apps = vec![
+        App {
+            host: "web.lab".into(),
+            ..app("web")
+        },
+        App {
+            access: Access::Apps,
+            allowed_from: vec!["web".into()],
+            volume: Some(Volume {
+                size_mb: 100,
+                path: "/data".into(),
+            }),
+            ..app("db")
+        },
+        app("gast"),
+    ];
+    t.name = "Kubernetes: Ingress, regler och lagring".into();
+    t.notes = "En server, k8s1. web nås från pc1 med curl -H 'Host: web.lab' http://10.60.0.11/ . db får bara nås av \
+               web: prova i fönstret Kubernetes från web till db (går) och från gast till db (nekas). Filer i /data i \
+               db finns kvar när appen startas om, men försvinner när nätet rivs. Noden kör med full tillgång till \
+               datorn. Kräver Docker eller Podman; avbilderna hämtas första gången."
+        .into();
+    t
+}
+
+fn kubernetes_ha() -> Topology {
+    use crate::k8s::Role;
+    let mut t = k8s_net(&[Role::Server, Role::Server, Role::Server, Role::Agent]);
+    crate::k8s::cluster_mut(&mut t, crate::k8s::DEFAULT_CLUSTER).apps = vec![crate::k8s::App {
+        name: "web".into(),
+        image: "nginx:alpine".into(),
+        replicas: 2,
+        port: 80,
+        expose: crate::k8s::Expose::NodePort,
+        node_port: 30080,
+        ..Default::default()
+    }];
+    t.name = "Kubernetes med tre servrar".into();
+    t.notes = "k8s1, k8s2 och k8s3 är servrar med etcd, k8s4 är agent. Fönstret Kubernetes visar hur många servrar som \
+               är redo och om kvorum finns. Stoppa en server: klustret svarar fortfarande. Stoppas två går det inte att \
+               ändra. web nås från pc1 med curl http://10.60.0.14:30080/ . Noderna kör med full tillgång till datorn. \
+               Räkna med ungefär 4 GB minne. Kräver Docker eller Podman."
         .into();
     t
 }
@@ -3755,6 +3966,8 @@ mod tests {
                 "nordvik",
                 "containrar",
                 "kubernetes",
+                "kubernetes-appar",
+                "kubernetes-ha",
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
@@ -3791,6 +4004,7 @@ mod tests {
                 "rpki",
                 "qos",
                 "telefoni",
+                "iot",
                 "trafik",
                 "flode",
                 "siem",

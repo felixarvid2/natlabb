@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::i18n::{tr, trf, trl};
-use crate::k8s::{self, App, Expose, Role};
+use crate::k8s::{self, Access, App, Expose, Role, Volume};
 
 pub(super) fn section(
     ui: &mut egui::Ui,
@@ -71,6 +71,9 @@ fn live(ui: &mut egui::Ui, info: &InspectorInfo<'_>, cluster: &str, node: &str) 
             ui.weak(trl(e));
         }
         Some(Ok(s)) => {
+            if s.quorum.servers > 1 {
+                ui.label(s.quorum.text());
+            }
             match s.nodes.iter().find(|n| n.name == node) {
                 Some(n) if n.ready => ui.label(trf(format!("Redo, {} poddar", s.pods_on(node)))),
                 Some(_) => ui.label(tr("Noden svarar inte")),
@@ -129,6 +132,7 @@ fn apps(ui: &mut egui::Ui, topo: &mut Topology, name: &str) {
     let mut c = k8s::cluster(topo, name);
     let before = c.clone();
     let mut del = None;
+    let names: Vec<String> = c.apps.iter().map(|a| a.name.clone()).collect();
     for (i, a) in c.apps.iter_mut().enumerate() {
         ui.separator();
         ui.horizontal(|ui| {
@@ -160,6 +164,9 @@ fn apps(ui: &mut egui::Ui, topo: &mut Topology, name: &str) {
                     .on_hover_text(tr("30000 till 32767. 0 = 30080 och uppåt."));
             });
         }
+        ingress_fields(ui, a);
+        access_fields(ui, a, i, &names);
+        volume_fields(ui, a);
     }
     if let Some(i) = del {
         c.apps.remove(i);
@@ -184,6 +191,7 @@ fn apps(ui: &mut egui::Ui, topo: &mut Topology, name: &str) {
                     port: *port,
                     expose: Expose::NodePort,
                     node_port: 0,
+                    ..App::default()
                 });
                 ui.close();
             }
@@ -191,5 +199,98 @@ fn apps(ui: &mut egui::Ui, topo: &mut Topology, name: &str) {
     });
     if c != before {
         *k8s::cluster_mut(topo, name) = c;
+    }
+}
+
+fn ingress_fields(ui: &mut egui::Ui, a: &mut App) {
+    ui.label(tr("Värdnamn (Ingress)"));
+    ui.add(
+        egui::TextEdit::singleline(&mut a.host)
+            .desired_width(135.0)
+            .hint_text("web.lab"),
+    )
+    .on_hover_text(tr(
+        "Appen nås då på port 80 på alla noders adress, med det här namnet i Host-huvudet. Tomt = ingen Ingress.",
+    ));
+    if !a.host.is_empty() {
+        ui.label(tr("Sökväg"));
+        ui.add(
+            egui::TextEdit::singleline(&mut a.path)
+                .desired_width(135.0)
+                .hint_text("/"),
+        )
+        .on_hover_text(tr("Sökvägen skickas vidare oförändrad till appen."));
+    }
+}
+
+fn access_text(a: Access) -> &'static str {
+    match a {
+        Access::All => tr("Alla i klustret"),
+        Access::Apps => tr("Bara valda appar"),
+        Access::None => tr("Ingen app"),
+    }
+}
+
+fn access_fields(ui: &mut egui::Ui, a: &mut App, i: usize, names: &[String]) {
+    ui.label(tr("Får nås av"));
+    egui::ComboBox::from_id_salt(("k8s_access", i))
+        .selected_text(access_text(a.access))
+        .width(130.0)
+        .show_ui(ui, |ui| {
+            for v in [Access::All, Access::Apps, Access::None] {
+                ui.selectable_value(&mut a.access, v, access_text(v));
+            }
+        })
+        .response
+        .on_hover_text(tr(
+            "Vilka appar i klustret som får nå appen (NetworkPolicy). Med ett värdnamn släpps Ingressen också in.",
+        ));
+    if a.access != Access::Apps {
+        return;
+    }
+    for (j, other) in names.iter().enumerate() {
+        if j == i {
+            continue;
+        }
+        let mut on = a.allowed_from.contains(other);
+        if ui.checkbox(&mut on, other).changed() {
+            if on {
+                a.allowed_from.push(other.clone());
+            } else {
+                a.allowed_from.retain(|x| x != other);
+            }
+        }
+    }
+}
+
+fn volume_fields(ui: &mut egui::Ui, a: &mut App) {
+    let mut on = a.volume.is_some();
+    if ui
+        .checkbox(&mut on, tr("Volym"))
+        .on_hover_text(tr(
+            "Filer i volymen finns kvar när appen startas om, men försvinner när nätet rivs eller klustret byggs om.",
+        ))
+        .changed()
+    {
+        a.volume = on.then(|| Volume {
+            size_mb: 100,
+            path: "/data".into(),
+        });
+    }
+    if let Some(v) = &mut a.volume {
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut v.size_mb).range(1..=k8s::MAX_VOLUME_MB));
+            ui.label("MB");
+        })
+        .response
+        .on_hover_text(tr(
+            "En ändrad storlek ger en ny, tom volym. Kubernetes begränsar inte hur mycket som skrivs.",
+        ));
+        ui.add(
+            egui::TextEdit::singleline(&mut v.path)
+                .desired_width(135.0)
+                .hint_text("/data"),
+        )
+        .on_hover_text(tr("Katalogen i containern."));
     }
 }

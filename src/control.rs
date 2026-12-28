@@ -15,9 +15,9 @@ use std::time::Duration;
 use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
-    Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
-    IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer,
-    Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    Account, Appliance, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode,
+    IdsRule, IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction,
+    RaServer, Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::model::{Mirror, Snooping};
 use crate::netem;
@@ -524,6 +524,32 @@ pub enum Edit {
         /// Bara för en RPKI-server: true ersätter ROA:erna med förslag ur
         /// ritningens BGP-routrar.
         suggest_roas: Option<bool>,
+        /// Gör en dator (Pc) till en IoT-enhet: `temperatur`, `fukt`,
+        /// `rorelse`, `effekt`, `lampa`, `flakt`, `las` eller `ventil`
+        /// (tom = ingen IoT-enhet).
+        #[serde(default)]
+        iot_kind: Option<String>,
+        /// Mäklarens namn eller adress (tomt = ritningens mäklare).
+        #[serde(default)]
+        iot_broker: Option<String>,
+        #[serde(default)]
+        iot_user: Option<String>,
+        /// Lösenordet hos mäklaren (tomt = `natlabb`).
+        #[serde(default)]
+        iot_password: Option<String>,
+        /// Grundämnet (tomt = `iot/<namn>`).
+        #[serde(default)]
+        iot_topic: Option<String>,
+        /// Sekunder mellan sensorns mätningar (0 = 5).
+        #[serde(default)]
+        iot_interval: Option<u32>,
+        /// Bara för en MQTT-mäklare: tillåt anonyma anslutningar.
+        #[serde(default)]
+        mqtt_anonymous: Option<bool>,
+        #[serde(default)]
+        mqtt_acl: Option<Vec<crate::iot::MqttAcl>>,
+        #[serde(default)]
+        mqtt_rules: Option<Vec<crate::iot::MqttRule>>,
         /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
@@ -959,6 +985,10 @@ pub enum Request {
     },
     /// Stoppa trafiken.
     TrafficStop,
+    /// IoT-enheternas läge, värden och meddelanden (`data` = `iot::state::Report`).
+    Iot,
+    /// Skicka ett kommando till ett styrdon.
+    IotCommand { device: String, command: String },
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
     /// Händelser och larm ur SIEM:et i det byggda nätet (`data` = `siem::view::Report`).
@@ -1065,6 +1095,11 @@ pub enum Request {
     Kubernetes {
         #[serde(default)]
         cluster: Option<String>,
+        /// Med `to`: prova på riktigt från appen `from` till appen `to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
     },
     /// Spara ritningen (och det byggda nätets läge) som en ögonblicksbild.
     SnapshotSave { name: String },
@@ -2295,6 +2330,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             phone_pbx,
             service_roas,
             suggest_roas,
+            iot_kind,
+            iot_broker,
+            iot_user,
+            iot_password,
+            iot_topic,
+            iot_interval,
+            mqtt_anonymous,
+            mqtt_acl,
+            mqtt_rules,
             dot1x_address,
             dot1x_server,
             dot1x_secret,
@@ -2490,8 +2534,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let ldap_fields = service_base_dn.is_some()
                 || service_groups.is_some()
                 || (service_accounts.is_some() && ldap_service);
+            let mqtt_service = mqtt_anonymous.is_some()
+                || mqtt_acl.is_some()
+                || mqtt_rules.is_some()
+                || match service_engine {
+                    Some(e) => e.kind() == ServiceKind::Mqtt,
+                    None => existing_kind == Some(ServiceKind::Mqtt),
+                };
             let mail_fields = service_mail_domain.is_some()
-                || (service_accounts.is_some() && !ldap_fields && !files_fields && !radius_fields);
+                || (service_accounts.is_some()
+                    && !ldap_fields
+                    && !files_fields
+                    && !radius_fields
+                    && !mqtt_service);
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -4783,6 +4838,110 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Some(v) = phone_pbx {
                         p.pbx = v.trim().to_string();
                         parts.push("växeln".into());
+                    }
+                }
+            }
+            if let Some(n) = t.node_mut(id) {
+                if mqtt_service {
+                    if !n.creates_netns() {
+                        bail!("En MQTT-mäklare är en dator med egen namnrymd.");
+                    }
+                    if crate::iot::broker_service(n).is_none() {
+                        n.ns.services.insert(
+                            0,
+                            Service {
+                                kind: ServiceKind::Mqtt,
+                                engine: ServiceEngine::Mosquitto,
+                                https: service_https.unwrap_or(true),
+                                ..Service::default()
+                            },
+                        );
+                        parts.push("tjänsten blir en MQTT-mäklare".into());
+                    }
+                    if let Some(s) = n.ns.services.iter_mut().find(|s| s.kind == ServiceKind::Mqtt) {
+                        if let Some(a) = service_accounts {
+                            if let Some(x) = a.iter().find(|x| !crate::iot::user_ok(x.name.trim())) {
+                                bail!("\"{}\" är inget giltigt användarnamn.", x.name.trim());
+                            }
+                            s.accounts = a.clone();
+                            parts.push("mäklarens användare".into());
+                        }
+                        if let Some(v) = mqtt_anonymous {
+                            s.mqtt_anonymous = *v;
+                            parts.push("anonyma anslutningar".into());
+                        }
+                        if let Some(v) = mqtt_acl {
+                            s.mqtt_acl = v.clone();
+                            parts.push("ACL".into());
+                        }
+                        if let Some(v) = mqtt_rules {
+                            s.mqtt_rules = v.clone();
+                            parts.push("reglerna".into());
+                        }
+                    }
+                }
+                if let Some(word) = iot_kind.as_deref().map(str::trim) {
+                    if word.is_empty() {
+                        n.ns.iot = None;
+                        if matches!(n.appliance, Appliance::Sensor | Appliance::Styrdon) {
+                            n.appliance = Appliance::None;
+                        }
+                        parts.push("ingen IoT-enhet".into());
+                    } else {
+                        let Some(kind) = crate::iot::IotKind::from_word(word) else {
+                            bail!("Okänt slag av IoT-enhet: {word}.");
+                        };
+                        if n.kind != NodeKind::Pc {
+                            bail!("En IoT-enhet är en dator (Pc), inte {}.", n.kind.label());
+                        }
+                        n.ns.iot.get_or_insert_default().kind = kind;
+                        if n.appliance.is_none()
+                            || matches!(n.appliance, Appliance::Sensor | Appliance::Styrdon)
+                        {
+                            n.appliance = if kind.is_sensor() {
+                                Appliance::Sensor
+                            } else {
+                                Appliance::Styrdon
+                            };
+                        }
+                        parts.push(format!("IoT-enheten {}", kind.label()));
+                    }
+                }
+                if iot_broker.is_some()
+                    || iot_user.is_some()
+                    || iot_password.is_some()
+                    || iot_topic.is_some()
+                    || iot_interval.is_some()
+                {
+                    let Some(c) = &mut n.ns.iot else {
+                        bail!("Enheten är ingen IoT-enhet. Sätt iot_kind först.");
+                    };
+                    if let Some(v) = iot_broker {
+                        c.broker = v.trim().to_string();
+                        parts.push("mäklaren".into());
+                    }
+                    if let Some(v) = iot_user {
+                        let v = v.trim();
+                        if !(v.is_empty() || crate::iot::user_ok(v)) {
+                            bail!("\"{v}\" är inget giltigt användarnamn.");
+                        }
+                        c.user = v.to_string();
+                        parts.push("användaren".into());
+                    }
+                    if let Some(v) = iot_password {
+                        if !crate::iot::password_ok(v) {
+                            bail!("Lösenordet får vara högst 64 tecken utan styrtecken.");
+                        }
+                        c.password = v.clone();
+                        parts.push("MQTT-lösenordet".into());
+                    }
+                    if let Some(v) = iot_topic {
+                        c.topic = v.trim().to_string();
+                        parts.push("ämnet".into());
+                    }
+                    if let Some(v) = iot_interval {
+                        c.interval = (*v).min(crate::iot::INTERVAL_MAX);
+                        parts.push("intervallet".into());
                     }
                 }
             }

@@ -195,6 +195,28 @@ används inte, eftersom den visar datorns egna värden i varje namnrymd.
 Mallen **Mätvärden med Prometheus och Grafana** visar allt. Exporten till Ansible och containerlab tar inte med
 mätvärdena eller Grafanas paneler och säger det.
 
+## IoT-nät med MQTT
+
+Mallen **IoT-nät med MQTT** har en mäklare, två sensorer och två styrdon i ett eget VLAN bakom en brandvägg.
+
+- **Mäklaren** är Mosquitto i datorns namnrymd, körd som en vanlig användare med egna filer under tjänstens katalog. Port 1883, eller 8883 med ett certifikat från labbets CA (**TLS** på tjänsten). Användare med lösenord, ACL per användare (ämnesmönster, läsa eller skriva) och anonyma anslutningar av eller på. Lösenorden hashas hos mäklaren, filerna kan bara ägaren läsa och de visas inte i förhandsvisningen eller loggarna.
+- **Sensorer** (temperatur, fukt, rörelse, effekt) skickar påhittade mätvärden som JSON till `iot/<namn>/data`. **Styrdon** (lampa, fläkt, lås, ventil) tar kommandon på `iot/<namn>/cmd` och skickar sitt läge till `iot/<namn>/state`. Båda skickar `online` till `iot/<namn>/status`, och mäklaren skickar `offline` åt en enhet som försvinner (sista viljan). Klienten är en egen liten MQTT 3.1.1 i programmet (`natlabb iot-agent`), som lämnar root innan den tolkar något paket.
+- **Regler** ställs in på mäklaren: när en sensors värde är över, under eller lika med ett värde skickas ett kommando till ett styrdon. Kommandot skickas när villkoret blir sant, inte vid varje mätning.
+- Fönstret **IoT** (Ctrl+K) visar enheterna med läge, senaste värdet och en kurva, knappar för kommandon och meddelandeloggen med filter på ämnet.
+
+```
+sudo natlabb iot labb.json [--json]
+sudo natlabb iot labb.json --till las --kommando unlock
+```
+
+AI-klienter har `natlabb_iot` och `natlabb_iot_command`.
+
+I mallen får kontoret nå mäklaren och enheterna, medan IoT-nätet bara når mäklarens TCP-port 8883, varken kontoret eller Internet. Kontrollen av nätet varnar för enheter utan mäklare, okända användare, ACL som stoppar enhetens eget ämne, anonyma anslutningar, avsaknad av TLS, en brandvägg eller access-lista som stoppar porten och IoT-enheter i samma nät som kontorsdatorerna.
+
+Begränsningar: bara IPv4, en mäklare per dator och en dator (inte delade labb), bara QoS 0 och 1, inga bryggor mellan mäklare. Enheter i samma VLAN når varandra. Lösenorden skickas kodade (base64) till de fasta skripten och syns därför för den som kan läsa processlistan medan nätet byggs, precis som för andra tjänster. Ansible- och containerlab-exporten sätter inte upp IoT-nätet.
+
+Kräver paketet `mosquitto`. Paketet startar en egen tjänst på datorn; Nätlabb använder den inte (`sudo systemctl disable --now mosquitto` stänger av den).
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1986,7 +2008,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 45 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 47 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2372,11 +2394,27 @@ En **Kubernetes-nod** (paletten) är en container som kör k3s: en nod per enhet
 
 - **Appar.** Namn, avbild, repliker, port och eventuellt NodePort. Nätlabb skriver manifestet själv; egen YAML går inte. Att lägga till, skala eller ta bort en app startar inte om klustret.
 - **Avbilder.** Saknade avbilder hämtas på datorn när nätet byggs (med ditt godkännande), sparas i `/var/lib/natlabb/k8s/avbilder` och läggs in i noderna. Själva labbet behöver inget internet. Poddar kan därför bara använda avbilder som står bland apparna.
-- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`.
+- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`. `natlabb_kubernetes` i AI-kopplingen läser samma sak och kan prova en app mot en annan.
 - **Fel.** Dra ur en nods kabel (eller kör ett feltest på den): efter någon minut är noden `NotReady`, och poddarna flyttas efter 300 sekunder (**Flytta poddar efter** ändrar det).
 - **Behov.** Räkna med 1 GB minne för servern och 0,5 GB per agent (uppmätt i tomgång: ungefär 450 MB för servern och 130 till 190 MB per agent), och 250 till 300 MB disk per nod. Kärnan behöver `overlay`, `br_netfilter`, `vxlan`, `nf_conntrack` och iptables eller nftables.
 
-**Det här går inte:** bara en server per kluster (ingen etcd-replikering), bara versionen i listan, inga egna manifest, ingen Ingress, LoadBalancer eller lagring (traefik, servicelb, local-storage och metrics-server är avstängda), noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
+### Flera servrar
+
+Ett kluster har en, tre eller fem servrar. Med flera startar den första i ritningen k3s inbyggda etcd (`--cluster-init`) och de andra ansluter till den. Mer än hälften av servrarna måste svara (**kvorum**), annars går klustret inte att ändra: tre servrar tål att en stannar, fem att två stannar. Två eller fyra servrar går att bygga men ger en varning, eftersom de inte tål fler fel än en och tre. Agenterna ansluter till den första servern och får sedan alla servrars adresser. Fönstret Kubernetes och panelen visar hur många servrar som är redo. Mallen **Kubernetes med tre servrar** har tre servrar och en agent och behöver ungefär 4 GB minne.
+
+Att lägga till eller ta bort en agent, eller gå från tre till fem servrar, lämnar klustret igång. Ändras en server som redan finns (till exempel dess adress), eller går klustret från en till flera servrar, byggs hela klustret om.
+
+### Ingress, regler och lagring
+
+Mallen **Kubernetes: Ingress, regler och lagring** har en server och tre appar.
+
+- **Ingress.** Ge en app ett **värdnamn** (och eventuellt en sökväg). Då startar Nätlabb traefik, samma avbild som k3s har med sig, som en egen DaemonSet på port 80 på varje nod. Den inbyggda traefik startas med Helm och kräver ytterligare två avbilder, därför används inte den. Från en dator utanför: `curl -H 'Host: web.lab' http://10.60.0.11/`. Sökvägen skickas vidare oförändrad till appen. Det finns ingen TLS.
+- **Regler (NetworkPolicy).** Per app: nås av **alla i klustret**, **bara valda appar** eller **ingen app**. Med ett värdnamn släpps Ingressen också in. Reglerna gäller trafik in till appen, inte vart den själv får gå. En begränsad app går inte säkert att nå på NodePort. Fönstret Kubernetes visar vem som får nå vad, och **Prova** gör ett riktigt försök från en podd till en annan (`wget` i avbilden) och säger om det gick och vad ritningen säger. Samma sak med `sudo natlabb k8s-prova FIL k3s gast db`.
+- **Volymer (local-path).** En app kan få en volym med storlek och sökväg i containern. Filerna **finns kvar när appen eller podden startas om**, men **försvinner när nätet rivs** och när klustret byggs om: de ligger i nodens datakatalog. Storleken begränsar inte vad som skrivs, och en ändrad storlek ger en ny, tom volym. Med flera repliker hamnar alla på samma nod.
+
+Den **första** regeln eller volymen i ett byggt kluster slår på k3s policykontroll respektive local-path på servrarna, och då byggs klustret om (data försvinner). Därefter ändras regler, volymer och värdnamn utan omstart.
+
+**Det här går inte:** bara versionen i listan, inga egna manifest, ingen LoadBalancer eller TLS, ingen metrics-server, noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
 
 ## Ett labb över flera datorer
 

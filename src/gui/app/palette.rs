@@ -131,6 +131,7 @@ impl App {
             Cmd::ZeroTrust => self.zt.win.open = true,
             Cmd::Siem => self.siem.win.open = true,
             Cmd::Matvarden => self.matt.win.open = true,
+            Cmd::Iot => self.iot_open(),
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,
