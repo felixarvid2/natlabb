@@ -343,6 +343,12 @@ impl App {
         unbuilt
     }
 
+    /// Får AI:n ändra utan att fråga? Inte medan gästers ändringar är obyggda: det en gäst skrivit
+    /// kan styra AI:n.
+    pub(super) fn samtid_ai_unasked(&self) -> bool {
+        self.samtid_changed().is_empty()
+    }
+
     /// Får en gäst göra det här? Allt annat sköts av värden.
     pub(super) fn samtid_allows(&self, cmd: Cmd) -> bool {
         use Cmd::*;

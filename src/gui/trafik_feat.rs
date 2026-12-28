@@ -149,6 +149,9 @@ impl App {
         let intensity = intensity.unwrap_or(traffic.intensity);
         // Utan strömmar och utan val: kontor.
         let chosen = profile.or_else(|| traffic.streams.is_empty().then_some(Profile::Kontor));
+        if chosen.is_some() && self.samtid_unbuilt() {
+            return p.reply(reply(false, tr("Bygg nätet först.")));
+        }
         if let Some(profile) = chosen.filter(|p| *p != Profile::Eget) {
             match generate(&self.topo, profile, intensity) {
                 Ok(streams) => {

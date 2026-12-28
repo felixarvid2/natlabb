@@ -272,3 +272,38 @@ fn obyggda_gastandringar_nar_inga_rootkommandon() {
     assert!(lab.app.samtid_trusted(new).is_none());
     assert!(lab.app.samtid_unbuilt());
 }
+
+#[test]
+fn ai_fragar_om_allt_medan_gastandringar_ar_obyggda() {
+    let mut lab = Lab::new();
+    lab.app.mode = Mode::Manual;
+    lab.app.prefs.ai_enabled = true;
+    lab.app.prefs.ai_auto_apply = true;
+    lab.app.prefs.assistant_mode = crate::gui::assistant_panel::EditMode::Direct;
+    let edit = serde_json::json!({"op": "add_device", "kind": "pc", "name": "smyg"});
+    let request = Request::Edit {
+        edits: vec![serde_json::from_value(edit).unwrap()],
+    };
+    lab.app.samtid.changed.insert("r1".into());
+    for assistant in [false, true] {
+        let origin = if assistant {
+            Origin::Assistant(Default::default())
+        } else {
+            Origin::External(Default::default())
+        };
+        let (p, rx) = Pending::new(request.clone(), origin);
+        if assistant {
+            lab.app.asst_request(p);
+        } else {
+            lab.app.handle_request(p);
+        }
+        // Ingen ändring förrän värden har svarat.
+        assert!(lab.app.topo.nodes.is_empty(), "{assistant}");
+        assert!(rx.try_recv().is_err());
+    }
+    // Utan gäster gäller inställningen.
+    lab.app.samtid.changed.clear();
+    let (p, _rx) = Pending::new(request, Origin::External(Default::default()));
+    lab.app.handle_request(p);
+    assert_eq!(lab.app.topo.nodes.len(), 1);
+}
