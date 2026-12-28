@@ -124,6 +124,7 @@ pub mod update;
 pub mod uppdrag;
 pub mod validate;
 pub mod vm;
+pub mod vmsys;
 pub mod voip;
 pub mod vpn;
 pub mod vrf;

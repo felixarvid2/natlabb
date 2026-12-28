@@ -19,6 +19,7 @@
 - **NetBox:** rita ett nät efter ditt NetBox (3.7 och 4.x) eller uppdatera adresserna i en ritning, och lämna labbets prefix, VLAN och adresser dit efter en torrkörning (Arkiv, NetBox; `natlabb netbox`).
 - **Flera i samma ritning:** dela ritningen, släpp in andra som ansluter med ssh, och se varandras ändringar, markeringar och muspekare. Gäster ser inga lösenord och kan inte bygga.
 - **Uppspelning:** spela in ett byggt nät och dra i en tidslinje för att se hur länkar, trafik, grannar och rutter såg ut vid varje tidpunkt, med märken för händelser och egna bokmärken. `natlabb spela-in` och `natlabb inspelning`.
+- **MikroTik, OPNsense och VyOS** i virtuella maskiner, med en port per kabel. Nätlabb hämtar avbilden (MikroTik och OPNsense) när du ber om det och skriver adresser, standardrutt, värdnamn och lösenord vid första starten. Ny mall: `mikrotik`.
 - **Säkerhet för labbfiler från andra:** SQL-texten och lösenordet i en databasserver kan inte längre köra program på datorn, `natlabb script` vägrar labb med fel och håller texten i skriptet avskild, och gränssnittsnamn får bara innehålla bokstäver, siffror och `_ . @ -`. `psql`-kommandon som `\copy` i SQL-fältet fungerar inte längre.
 - Tjänster som startas om väntar tills den gamla processen har gått, så att porten är ledig.
 

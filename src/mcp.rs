@@ -403,6 +403,7 @@ fn edit_schema() -> Value {
                 "forward_ports": {"type": "array", "items": {"type": "string"}, "description": "Linux router only: port forwards as \"WAN-port:protocol:internal address:internal port\", e.g. \"8080:tcp:10.0.0.10:80\" or \"8080:tcp:[fd00:10::10]:80\"; replaces the list, empty list clears it. Protocol tcp or udp, an IPv4 address or an IPv6 address in brackets, and ports 1-65535"},
                 "firewall_zones": {"type": "array", "items": {"type": "string"}, "description": "Firewall only: zones as \"name:interfaces:policy\", e.g. \"inside:eth0:neka\"; interfaces comma-separated, policy tillåt, neka or avvisa; replaces the list, empty list clears it"},
                 "firewall_rules": {"type": "array", "items": {"type": "string"}, "description": "Firewall only: rules as \"in:out:protocol:port:action[:logga]\", e.g. \"inside:outside:tcp:443:tillåt:logga\"; protocol alla/tcp/udp/icmp, port 0 = all; replaces the list, empty list clears it"},
+                "vm_system": {"type": "string", "enum": ["mikrotik", "opnsense", "vyos", "none"], "description": "VM only: run a real network operating system instead of a plain VM. Every cable is a port (set addresses on the interface), vm_gateway is its default route"},
                 "vm_image": {"type": "string", "description": "VM only: image id from natlabb_list_vm_images"},
                 "vm_addrs": {"type": "array", "items": {"type": "string"}, "description": "VM only: guest addresses with prefix"},
                 "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"},
@@ -1022,7 +1023,7 @@ fn kind_help(k: NodeKind) -> &'static str {
             "Host (hypervisor): a namespace with its own bridge (br0) and optional VXLAN tunnels; cables to machines are attached to the bridge."
         }
         NodeKind::Vm => {
-            "Virtual machine: a real QEMU VM attached by a TAP interface; one cable only; no namespace (config lives on the other end)."
+            "Virtual machine: a real QEMU VM attached by a TAP interface; one cable only; no namespace (config lives on the other end). With set_device vm_system (mikrotik, opnsense, vyos) it is a real network operating system instead: one port per cable, addresses set with set_interface on the VM, vm_gateway as default route."
         }
         NodeKind::Azure => {
             "Azure VM: an existing Linux VM in Microsoft Azure, reached through a WireGuard tunnel with VXLAN inside; one cable only (to a switch or computer); its lab addresses are set inside the Azure VM. Needs az login in Nätlabb."
@@ -1060,6 +1061,7 @@ fn local_text(name: &str) -> Option<String> {
         "natlabb_list_vm_images" => Some(
             crate::vm::catalog()
                 .iter()
+                .chain(crate::vmsys::images())
                 .map(|i| {
                     format!(
                         "{}: {} (~{} MB, cloud-init: {}, login: {}, min memory {} MB) - {}",

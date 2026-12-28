@@ -522,6 +522,12 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("trafikgeneratorn tar inga argument".into())
             };
         }
+        // En VM med ett nätverkssystem (se `crate::vmsys`): QEMU med samma
+        // kontroll som annars, och dessutom bara TAP-nätverk och serieporten
+        // till övervakaren.
+        if argv.get(1).is_some_and(|c| c == crate::vmsys::COMMAND) {
+            return vmsys(&argv[2..]);
+        }
         // SIEM:ets insamlare och loggkällor (se `crate::siem`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -5374,6 +5380,31 @@ fn engine_run(prog: &str, args: &[&str]) -> R {
 
 // ---------------------------------------------------------------- QEMU
 
+/// `vmsys-kor SYSTEM -- qemu-system-x86_64 ...`.
+fn vmsys(args: &[String]) -> R {
+    let (_, q) =
+        crate::vmsys::agent::parse_args(args).ok_or("vmsys-kor tar ett system, -- och ett QEMU-kommando")?;
+    qemu(&q[1..])?;
+    let has = |a: &str, v: &str| q.windows(2).any(|w| w[0] == a && w[1] == v);
+    if !has("-serial", "stdio") || !has("-monitor", "none") || !q.iter().any(|a| a == "-nodefaults") {
+        return Err("vmsys-kor kräver -nodefaults, -serial stdio och -monitor none".into());
+    }
+    for w in q.windows(2) {
+        match w[0].as_str() {
+            "-netdev" if !w[1].starts_with("tap,") => {
+                return Err("vmsys-kor tillåter bara TAP-nätverk".into());
+            }
+            "-serial" if w[1] != "stdio" => return Err("vmsys-kor har bara en serieport".into()),
+            "-monitor" if w[1] != "none" => return Err("vmsys-kor har ingen monitor".into()),
+            _ => {}
+        }
+    }
+    if q.iter().any(|a| a == "-nographic") {
+        return Err("vmsys-kor har ingen -nographic".into());
+    }
+    Ok(())
+}
+
 fn kv_list(s: &str) -> Vec<(&str, &str)> {
     s.split(',')
         .map(|p| p.split_once('=').unwrap_or((p, "")))
@@ -6238,6 +6269,27 @@ mod tests {
         // Fångst i fliken (bottom.rs): tcpdump -l -nn [-e] -i IF FILTER.
         cmds.push(in_ns("pc1", v("tcpdump -l -nn -e -i eth0 icmp")));
         all_ok("producenter", &cmds);
+    }
+
+    #[test]
+    fn vmsys_kommandon() {
+        let exe = crate::rstpd::exe();
+        let good = "qemu-system-x86_64 -name ros1 -m 256 -accel kvm -accel tcg -cpu max -nodefaults -display none -serial stdio -monitor none -drive file=/home/u/.local/share/natlabb/vms/ros1/disk-mikrotik.qcow2,if=virtio,format=qcow2 -netdev tap,id=n0,ifname=tap-ros1,script=no,downscript=no -device virtio-net-pci,netdev=n0,mac=52:54:00:4e:00:01";
+        ok(&format!("{exe} vmsys-kor mikrotik -- {good}"));
+        ok(&format!("ip netns exec pc1 {exe} vmsys-kor opnsense -- {good}"));
+        let no = |q: String| deny(&format!("{exe} vmsys-kor mikrotik -- {q}"));
+        no(good.replace("-nodefaults ", ""));
+        no(good.replace("-monitor none", "-monitor stdio"));
+        no(good.replace("-serial stdio", "-serial pty"));
+        no(format!("{good} -netdev user,id=u0"));
+        no(format!("{good} -nic user"));
+        no(format!("{good} -nographic"));
+        no(format!("{good} -drive file=/etc/shadow,if=virtio"));
+        no(format!("{good} -serial stdio -serial mon:stdio"));
+        deny(&format!("{exe} vmsys-kor cisco -- {good}"));
+        deny(&format!("{exe} vmsys-kor mikrotik {good}"));
+        deny(&format!("{exe} vmsys-kor mikrotik -- sh -c id"));
+        deny(&format!("{exe} vmsys-kor mikrotik --"));
     }
 
     #[test]

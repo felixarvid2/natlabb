@@ -130,6 +130,7 @@ catalog![
     "rpki",
     "netbox",
     "raguard",
+    "vmsys",
     "styrning",
     "hjalp",
     "gui",

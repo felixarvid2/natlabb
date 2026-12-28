@@ -1445,7 +1445,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: Ingress med värdnamn, regler för vem som når en app med **Prova**, volymer, och kluster med tre eller fem
   servrar (etcd), mallarna `kubernetes-appar` och `kubernetes-ha`. Riktiga testet `tests/real_kubernetes_mer.rs`
   (en server och tre servrar där en stannar) är godkänt i CI. Gränser: volymens filer försvinner när noden byggs om.
-- [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
+- [x] Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
+  Klart: en VM kan köra MikroTik RouterOS CHR 7.16, OPNsense 26.7 eller VyOS (egen fil) med en port per kabel. Avbilderna hämtas
+  med kontrollerad SHA-256, grundinställningen skrivs genom serieporten av `natlabb vmsys-kor`, mallen `mikrotik`. Det riktiga
+  testet `real_vm_system` (CHR) går på 6.8 och 7.0. OPNsense provad för hand i QEMU (utan nät), inte av något test. VyOS inte provad.
+  Kvar: hämta inställningen från enheten; OPNsense bara LAN och WAN med IPv4; liveinfon syns inte i ögonblicksbilden.
 - [x] NetBox: hämta och lämna adressplanen.
       Klart: fönstret Arkiv, NetBox, `natlabb netbox testa|hamta|lamna|glom` och MCP-verktyget `natlabb_netbox` (bara läsning
       och torrkörning). Prövat mot riktiga NetBox 3.7.8, 4.2.9 och 4.7.8 (tests/real_netbox.rs, i containern på 127.0.0.1,

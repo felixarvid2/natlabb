@@ -454,7 +454,7 @@ fn mask(len: u8) -> u32 {
 fn end_addrs(t: &Topology, link: LinkId, node: NodeId) -> Vec<String> {
     let Some(n) = t.node(node) else { return Vec::new() };
     match n.kind {
-        NodeKind::Vm => return n.vm.addrs.clone(),
+        NodeKind::Vm if n.system().is_none() => return n.vm.addrs.clone(),
         NodeKind::Azure => return n.azure.addrs.clone(),
         _ => {}
     }
@@ -485,6 +485,11 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
     }
     crate::evpn_gw::addresses(t).iter().for_each(&mut add);
     set
+}
+
+/// En router, även en VM med ett nätverkssystem.
+fn routes(n: &crate::model::Node) -> bool {
+    n.kind == NodeKind::Router || n.system().is_some()
 }
 
 pub fn segments(t: &Topology) -> Vec<Segment> {
@@ -587,7 +592,7 @@ fn end_dhcp(t: &Topology, link: LinkId, node: NodeId) -> bool {
 pub fn suggest(t: &Topology, link: LinkId, node: NodeId) -> Option<String> {
     let segs = segments(t);
     let seg = segs.iter().find(|s| s.ends.contains(&(link, node)))?;
-    let router = t.node(node)?.kind == NodeKind::Router;
+    let router = routes(t.node(node)?);
     let used = used_v4(t);
     match &seg.subnet {
         Some(s) => next_in_subnet(s, &used, router, &dhcp_pools(t)),
@@ -632,7 +637,9 @@ fn next_in_subnet(
 }
 
 fn set_addr(t: &mut Topology, link: LinkId, node: NodeId, addr: String) {
-    if t.node(node).is_some_and(|n| n.kind == NodeKind::Vm) {
+    if t.node(node)
+        .is_some_and(|n| n.kind == NodeKind::Vm && n.system().is_none())
+    {
         t.node_mut(node).unwrap().vm.addrs = vec![addr];
     } else if t.node(node).is_some_and(|n| n.kind == NodeKind::Azure) {
         t.node_mut(node).unwrap().azure.addrs = vec![addr];
@@ -659,11 +666,11 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
                 && !end_dhcp(t, *l, *n)
         })
         .collect();
-    todo.sort_by_key(|(_, n)| t.node(*n).map(|x| x.kind != NodeKind::Router));
+    todo.sort_by_key(|(_, n)| t.node(*n).map(|x| !routes(x)));
     for (l, n) in todo {
         let Some(addr) = suggest(t, l, n) else { continue };
         let node = t.node(n).unwrap();
-        let what = if matches!(node.kind, NodeKind::Vm | NodeKind::Azure) {
+        let what = if matches!(node.kind, NodeKind::Vm | NodeKind::Azure) && node.system().is_none() {
             node.name.clone()
         } else {
             let ifname = t
@@ -686,7 +693,7 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
         let in_net = |ip: Ipv4Addr| u32::from(ip) & mask(slen) == u32::from(snet);
         let mut routers: Vec<(NodeId, Ipv4Addr)> = Vec::new();
         for (l, n) in &seg.ends {
-            if t.node(*n).is_some_and(|x| x.kind == NodeKind::Router)
+            if t.node(*n).is_some_and(routes)
                 && let Some(ip) = end_addrs(t, *l, *n)
                     .iter()
                     .filter_map(|a| parse_v4(a))
@@ -702,7 +709,7 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
             let Some(node) = t.node(*n) else { continue };
             let has_gw = match node.kind {
                 NodeKind::Pc | NodeKind::Container => !node.ns.gateway.trim().is_empty(),
-                NodeKind::Vm => !node.vm.gateway.trim().is_empty(),
+                NodeKind::Vm if node.system().is_none() => !node.vm.gateway.trim().is_empty(),
                 _ => continue,
             };
             let has_addr = end_addrs(t, *l, *n)

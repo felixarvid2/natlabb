@@ -43,6 +43,12 @@ pub fn all() -> Vec<Template> {
             build: lab_vm,
         },
         Template {
+            id: "mikrotik",
+            title: "Labb: MikroTik mellan två nät",
+            description: "En riktig RouterOS i en virtuell maskin routar mellan en dator och en vanlig router med en dator bakom. Kräver QEMU och den hämtade CHR-avbilden.",
+            build: lab_mikrotik,
+        },
+        Template {
             id: "dhcp",
             title: "Labb: DHCP och relä",
             description: "Routern delar ut adresser i VLAN 10, och en separat DHCP-server når VLAN 20 genom ett relä.",
@@ -3587,6 +3593,43 @@ fn lab_vm() -> Topology {
     t
 }
 
+/// pc1 - sw1 - (ether1) ros1 (ether2) - sw2 - r1 - pc2
+fn lab_mikrotik() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [80.0, 340.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "br-ros1", [220.0, 200.0]);
+    let ros = t.add_appliance(Appliance::Mikrotik, [360.0, 200.0]);
+    t.node_mut(ros).unwrap().name = "ros1".into();
+    let sw2 = node(&mut t, NodeKind::Switch, "br-ros2", [500.0, 200.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [620.0, 200.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [720.0, 340.0]);
+    let l1 = t.add_link(sw1, pc1);
+    let l2 = t.add_link(sw1, ros);
+    let l3 = t.add_link(sw2, ros);
+    let l4 = t.add_link(sw2, r1);
+    let l5 = t.add_link(r1, pc2);
+    set(&mut t, l1, sw1, "v-pc1", None);
+    set(&mut t, l1, pc1, "eth0", Some("10.1.0.10/24"));
+    set(&mut t, l2, sw1, "v-ros1", None);
+    set(&mut t, l2, ros, "tap-ros1", Some("10.1.0.1/24"));
+    set(&mut t, l3, sw2, "v-ros2", None);
+    set(&mut t, l3, ros, "tap1-ros1", Some("10.2.0.1/24"));
+    set(&mut t, l4, sw2, "v-r1", None);
+    set(&mut t, l4, r1, "eth0", Some("10.2.0.2/24"));
+    set(&mut t, l5, r1, "eth1", Some("10.3.0.1/24"));
+    set(&mut t, l5, pc2, "eth0", Some("10.3.0.10/24"));
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(ros).unwrap().vm.gateway = "10.2.0.2".into();
+    t.node_mut(r1).unwrap().ns.gateway = "10.2.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.3.0.1".into();
+    t.name = "Labb: MikroTik mellan två nät".into();
+    t.notes = "Hämta CHR-avbilden i panelen för ros1, bygg nätet och tryck på Starta VM. \
+               Grundinställningen skrivs av sig själv. När konsolen säger att den är klar: \
+               kör ping 10.3.0.10 på pc1."
+        .into();
+    t
+}
+
 const NORDVIK_NFT: &str = r#"table inet nordvik {
   chain forward {
     type filter hook forward priority 0; policy drop;
@@ -3962,6 +4005,7 @@ mod tests {
                 "01b",
                 "02a",
                 "vm",
+                "mikrotik",
                 "dhcp",
                 "nordvik",
                 "containrar",
@@ -4042,9 +4086,27 @@ mod tests {
                 .filter(|p| !p.message.contains("Kärnan saknar"))
                 // Och för en dator med lite ledigt minne.
                 .filter(|p| !p.message.contains("MB minne, men bara"))
+                // Och för en dator utan KVM eller utan den hämtade VM-avbilden.
+                .filter(|p| !p.message.contains("KVM saknas"))
+                .filter(|p| !p.message.contains("är inte nedladdad"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }
+    }
+
+    #[test]
+    fn mikrotik_mallen_gar_att_folja() {
+        let t = lab_mikrotik();
+        let ros = t.nodes.iter().find(|n| n.name == "ros1").unwrap();
+        assert!(ros.system().is_some());
+        let spec = crate::vmsys::spec_ports(&t, ros.id);
+        assert_eq!(spec, [["10.1.0.1/24"], ["10.2.0.1/24"]]);
+        let pc1 = t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+        let trace = crate::pathtrace::trace(&t, pc1, "10.3.0.10", None).unwrap();
+        let pc2 = t.nodes.iter().find(|n| n.name == "pc2").unwrap().id;
+        assert_eq!(trace.to_node, Some(pc2));
+        assert!(trace.hops.iter().any(|h| h.node == ros.id), "{trace:?}");
+        assert!(trace.findings.is_empty(), "{:?}", trace.findings);
     }
 
     #[test]
