@@ -1375,7 +1375,11 @@ fn segmentet_mot_vardens_nat_ar_last_for_gaster() {
         Box::new(|t| node(t, "br1").switch.stp = true),
         Box::new(|t| node(t, "r1").ns.gateway = "10.0.0.9".into()),
         Box::new(move |t| {
-            let l = t.links.iter_mut().find(|l| l.a.node == pc1 || l.b.node == pc1).unwrap();
+            let l = t
+                .links
+                .iter_mut()
+                .find(|l| l.a.node == pc1 || l.b.node == pc1)
+                .unwrap();
             let end = if l.a.node == pc1 { &mut l.a } else { &mut l.b };
             end.iface.addrs = vec!["10.0.0.1/24".into()];
         }),
@@ -1697,7 +1701,11 @@ fn ett_meddelande_far_inte_ha_hur_manga_operationer_som_helst() {
     let mut s = Server::new(lab());
     let mut c = Client::join(&mut s, "Eve", Role::Edit);
     let pc = node(&mut c.t, "pc1").id;
-    let ops = |n: usize| (0..n).map(|i| set(pc, &["pos"], serde_json::json!([i, 0]))).collect();
+    let ops = |n: usize| {
+        (0..n)
+            .map(|i| set(pc, &["pos"], serde_json::json!([i, 0])))
+            .collect()
+    };
     assert!(raw(&mut s, &mut c, 1, ops(201)).contains("för stor"));
     assert_eq!(raw(&mut s, &mut c, 2, ops(200)), "");
     assert_eq!(node(&mut s.t, "pc1").pos, [199.0, 0.0]);
@@ -1712,15 +1720,7 @@ fn tecken_som_avslutar_ett_varde_i_en_konfiguration_nekas() {
     });
     let mut s = Server::new(t);
     let mut c = Client::join(&mut s, "Eve", Role::Edit);
-    for bad in [
-        "a\"b",
-        "a'b",
-        "a`b",
-        "a\\b",
-        "a;include x",
-        "a{",
-        "a}",
-    ] {
+    for bad in ["a\"b", "a'b", "a`b", "a\\b", "a;include x", "a{", "a}"] {
         let edits: [Edit; 3] = [
             Box::new(move |t| node(t, "r1").ns.nat_list = bad.into()),
             Box::new(move |t| node(t, "r1").ns.domain_name = bad.into()),

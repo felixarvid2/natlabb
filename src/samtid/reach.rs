@@ -297,9 +297,10 @@ pub fn check(old: &Topology, new: &Topology) -> Result<(), String> {
             return Err(DENIED.into());
         }
         // Kabeln går till en låst enhet: bara den andra änden får ändras.
-        let touches = [a, b].iter().flatten().any(|l| {
-            locked.contains(&l.a.node) || locked.contains(&l.b.node)
-        });
+        let touches = [a, b]
+            .iter()
+            .flatten()
+            .any(|l| locked.contains(&l.a.node) || locked.contains(&l.b.node));
         if touches {
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(DENIED.into());

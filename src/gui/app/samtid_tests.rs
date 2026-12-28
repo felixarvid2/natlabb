@@ -265,7 +265,10 @@ fn obyggda_gastandringar_nar_inga_rootkommandon() {
     let new = lab.app.topo.add_node(NodeKind::Pc, [90.0, 0.0]);
     lab.app.topo.node_mut(pc).unwrap().name = "annan".into();
     // Utan gäster gäller ritningen.
-    assert_eq!(lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name, "annan");
+    assert_eq!(
+        lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name,
+        "annan"
+    );
     assert!(!lab.app.samtid_unbuilt());
     lab.app.samtid.changed.insert("annan".into());
     assert_eq!(lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name, "pc1");
