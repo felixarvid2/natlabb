@@ -75,6 +75,7 @@ pub mod mpls;
 pub mod mstp;
 pub mod nat;
 pub mod nat64;
+pub mod netbox;
 pub mod netem;
 pub mod ntp;
 pub mod overview;

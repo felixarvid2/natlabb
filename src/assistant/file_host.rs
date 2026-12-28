@@ -115,6 +115,13 @@ impl Lab {
                     Value::Array(f.iter().map(|x| control::finding_json(&self.topo, x)).collect()),
                 )
             }
+            Request::Netbox { action, site, prefix } => crate::netbox::ai_reply(
+                &crate::netbox::Store::default(),
+                &self.topo,
+                &action,
+                site.as_deref(),
+                prefix.as_deref(),
+            ),
             _ => resp(
                 false,
                 "Det går inte här: kommandot arbetar bara med ritningen i filen. Bygg med `sudo natlabb apply FIL`.",

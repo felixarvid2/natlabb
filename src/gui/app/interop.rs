@@ -269,6 +269,11 @@ impl App {
         }
     }
 
+    /// NetBox hämtning tas i bruk på samma sätt som en import.
+    pub(super) fn queue_netbox(&mut self, i: import::Import) {
+        self.queue_import(i);
+    }
+
     /// Lägger en import i kö: frågar om att spara och visar rapporten.
     fn queue_import(&mut self, i: import::Import) {
         self.interop.pending = Some(clab::Import {
