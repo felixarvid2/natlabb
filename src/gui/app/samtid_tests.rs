@@ -110,7 +110,15 @@ fn varden_delar_och_gasten_ritar_utan_att_nagot_byggs() {
         let mut line = String::new();
         r.read_line(&mut line).unwrap();
         if let Ok(ServerMsg::Change { ops, .. }) = serde_json::from_str(&line)
-            && ops.iter().any(|o| matches!(o, Op::Add { coll: Coll::Nodes, .. }))
+            && ops.iter().any(|o| {
+                matches!(
+                    o,
+                    Op::Add {
+                        coll: Coll::Nodes,
+                        ..
+                    }
+                )
+            })
         {
             saw = true;
             break;
@@ -136,8 +144,16 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
     lab.app.topo.name = "mitt".into();
     lab.app.dirty = true;
     let mine = lab.app.topo.clone();
-    // `cat` svarar aldrig som en värd; gästläget gäller ändå från början.
-    let guest = Guest::with_command("test", "Gunnar", Box::new(|| Ok(std::process::Command::new("cat"))));
+    // `sleep` svarar aldrig, som en värd som dröjer; gästläget gäller ändå från början.
+    let guest = Guest::with_command(
+        "test",
+        "Gunnar",
+        Box::new(|| {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            Ok(c)
+        }),
+    );
     lab.app.samtid_join(guest);
     lab.frame();
     for cmd in [

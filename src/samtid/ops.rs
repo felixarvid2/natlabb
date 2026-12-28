@@ -134,7 +134,10 @@ pub fn diff(old: &Value, new: &Value) -> Vec<Change> {
         for o in items(old, c) {
             if item(new, c, id_of(o)).is_none() {
                 out.push(Change {
-                    op: Op::Remove { coll: c, id: id_of(o) },
+                    op: Op::Remove {
+                        coll: c,
+                        id: id_of(o),
+                    },
                     before: Some(o.clone()),
                 });
             }
@@ -173,7 +176,11 @@ pub fn diff(old: &Value, new: &Value) -> Vec<Change> {
 fn target(doc: &mut Value, obj: Obj) -> Option<&mut Value> {
     match obj {
         Obj::Lab => Some(doc),
-        Obj::Item(c, id) => doc.get_mut(c.key())?.as_array_mut()?.iter_mut().find(|v| id_of(v) == id),
+        Obj::Item(c, id) => doc
+            .get_mut(c.key())?
+            .as_array_mut()?
+            .iter_mut()
+            .find(|v| id_of(v) == id),
     }
 }
 
@@ -324,7 +331,10 @@ pub fn invert(doc: &Value, c: &Change) -> Option<Change> {
                 return None;
             }
             Some(Change {
-                op: Op::Add { coll: *coll, value: v },
+                op: Op::Add {
+                    coll: *coll,
+                    value: v,
+                },
                 before: None,
             })
         }

@@ -200,7 +200,11 @@ fn skillnad_och_tillampning() {
     b.name = "nytt".into();
     let mut d = ops::doc(&a);
     for c in ops::diff(&ops::doc(&a), &ops::doc(&b)) {
-        assert!(ops::apply(&mut d, &c.op) || matches!(c.op, Op::Remove { .. }), "{:?}", c.op);
+        assert!(
+            ops::apply(&mut d, &c.op) || matches!(c.op, Op::Remove { .. }),
+            "{:?}",
+            c.op
+        );
     }
     let mut got = ops::topology(&d).unwrap();
     got.next_id = b.next_id;
@@ -227,7 +231,11 @@ fn olika_falt_slas_ihop_och_samma_falt_sista_vinner() {
     c[1].flush();
     settle(&mut s, &mut c);
     assert_eq!(node(&mut s.t, "r1").ns.gateway, "10.0.0.8");
-    assert!(c[0].notices.iter().any(|n| n.contains("Bo ändrade samma sak")), "{:?}", c[0].notices);
+    assert!(
+        c[0].notices.iter().any(|n| n.contains("Bo ändrade samma sak")),
+        "{:?}",
+        c[0].notices
+    );
     assert!(c[1].notices.is_empty(), "{:?}", c[1].notices);
     assert_same(&s, &c);
 }
@@ -245,7 +253,11 @@ fn borttagning_vinner_och_namn_och_id_krockar_inte() {
     c[1].flush();
     settle(&mut s, &mut c);
     assert!(s.t.node(pc).is_none());
-    assert!(c[1].notices.iter().any(|n| n.contains("pc1 togs bort av Anna")), "{:?}", c[1].notices);
+    assert!(
+        c[1].notices.iter().any(|n| n.contains("pc1 togs bort av Anna")),
+        "{:?}",
+        c[1].notices
+    );
     assert_same(&s, &c);
     // Båda lägger till en dator och en kabel till samma switch samtidigt.
     for c in &mut c {
@@ -259,14 +271,13 @@ fn borttagning_vinner_och_namn_och_id_krockar_inte() {
     assert_eq!(names.len(), s.t.nodes.len(), "{names:?}");
     assert_eq!(s.t.nodes.len(), 4);
     assert_eq!(s.t.links.len(), 3);
-    let sw_ports: std::collections::HashSet<_> = s
-        .t
-        .links
-        .iter()
-        .flat_map(|l| [&l.a, &l.b])
-        .filter(|e| e.node == 2)
-        .map(|e| e.iface.name.clone())
-        .collect();
+    let sw_ports: std::collections::HashSet<_> =
+        s.t.links
+            .iter()
+            .flat_map(|l| [&l.a, &l.b])
+            .filter(|e| e.node == 2)
+            .map(|e| e.iface.name.clone())
+            .collect();
     assert_eq!(sw_ports.len(), 3, "{sw_ports:?}");
     assert_same(&s, &c);
     // Värdens nya enheter krockar inte heller.
@@ -282,7 +293,9 @@ fn slumpade_operationer_slutar_lika() {
     for seed in [1u64, 7, 4711, 90210] {
         let mut x = seed;
         let mut rnd = move |n: usize| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (x >> 33) as usize % n.max(1)
         };
         let mut s = Server::new(lab());
@@ -310,7 +323,11 @@ fn slumpade_operationer_slutar_lika() {
         }
         settle(&mut s, &mut c);
         assert_same(&s, &c);
-        assert!(s.t.links.iter().all(|l| s.t.node(l.a.node).is_some() && s.t.node(l.b.node).is_some()));
+        assert!(
+            s.t.links
+                .iter()
+                .all(|l| s.t.node(l.a.node).is_some() && s.t.node(l.b.node).is_some())
+        );
     }
 }
 
@@ -391,63 +408,110 @@ fn gasten_far_inte_det_som_nar_varddatorn() {
     };
     assert!(refused(&mut s, &mut c, privileged).contains("containrar"));
     for kind in [NodeKind::Container, NodeKind::External, NodeKind::Azure] {
-        assert!(!refused(&mut s, &mut c, |t| {
-            t.add_node(kind, [1.0, 1.0]);
-        })
-        .is_empty());
+        assert!(
+            !refused(&mut s, &mut c, |t| {
+                t.add_node(kind, [1.0, 1.0]);
+            })
+            .is_empty()
+        );
     }
     let cases: Vec<(&str, Box<dyn FnOnce(&mut Topology)>)> = vec![
-        ("sql", Box::new(move |t| {
-            t.node_mut(db).unwrap().ns.services[0].sql = "COPY x TO PROGRAM 'id'".into();
-        })),
-        ("data_id", Box::new(move |t| {
-            t.node_mut(db).unwrap().ns.services[0].data_id = "annan".into();
-        })),
-        ("ns.nft", Box::new(|t| node(t, "r1").ns.nft = "include \"x\"".into())),
+        (
+            "sql",
+            Box::new(move |t| {
+                t.node_mut(db).unwrap().ns.services[0].sql = "COPY x TO PROGRAM 'id'".into();
+            }),
+        ),
+        (
+            "data_id",
+            Box::new(move |t| {
+                t.node_mut(db).unwrap().ns.services[0].data_id = "annan".into();
+            }),
+        ),
+        (
+            "ns.nft",
+            Box::new(|t| node(t, "r1").ns.nft = "include \"x\"".into()),
+        ),
         ("in_root", Box::new(|t| node(t, "r1").ns.in_root = true)),
-        ("vm", Box::new(|t| {
-            let id = t.add_node(NodeKind::Vm, [1.0, 1.0]);
-            t.node_mut(id).unwrap().vm.extra_args = "-drive file=x".into();
-        })),
-        ("vm", Box::new(|t| {
-            let id = t.add_node(NodeKind::Vm, [1.0, 1.0]);
-            t.node_mut(id).unwrap().vm.disk = "/dev/sda".into();
-        })),
-        ("switch.vxlans", Box::new(|t| {
-            node(t, "br1").switch.vxlans.push(Default::default());
-        })),
-        ("befintliga kort", Box::new(move |t| {
-            t.add_link(ext, 2);
-        })),
-        ("når värddatorn", Box::new(move |t| {
-            t.node_mut(ext).unwrap().name = "wlan0".into();
-        })),
-        ("egna gränssnitt", Box::new(|t| node(t, "br1").name = "eth0".into())),
-        ("egna gränssnitt", Box::new(|t| t.links[0].b.iface.name = "enp3s0".into())),
+        (
+            "vm",
+            Box::new(|t| {
+                let id = t.add_node(NodeKind::Vm, [1.0, 1.0]);
+                t.node_mut(id).unwrap().vm.extra_args = "-drive file=x".into();
+            }),
+        ),
+        (
+            "vm",
+            Box::new(|t| {
+                let id = t.add_node(NodeKind::Vm, [1.0, 1.0]);
+                t.node_mut(id).unwrap().vm.disk = "/dev/sda".into();
+            }),
+        ),
+        (
+            "switch.vxlans",
+            Box::new(|t| {
+                node(t, "br1").switch.vxlans.push(Default::default());
+            }),
+        ),
+        (
+            "befintliga kort",
+            Box::new(move |t| {
+                t.add_link(ext, 2);
+            }),
+        ),
+        (
+            "når värddatorn",
+            Box::new(move |t| {
+                t.node_mut(ext).unwrap().name = "wlan0".into();
+            }),
+        ),
+        (
+            "egna gränssnitt",
+            Box::new(|t| node(t, "br1").name = "eth0".into()),
+        ),
+        (
+            "egna gränssnitt",
+            Box::new(|t| t.links[0].b.iface.name = "enp3s0".into()),
+        ),
         ("Ogiltigt namn", Box::new(|t| node(t, "pc1").name = "../x".into())),
-        ("radbrytningar", Box::new(|t| node(t, "r1").ns.gateway = "1.1.1.1\nhostname x".into())),
-        ("sökvägar", Box::new(|t| node(t, "r1").ns.domain_name = "/etc/shadow".into())),
-        ("PXE", Box::new(|t| {
-            node(t, "r1").ns.dhcp_servers.push(crate::model::DhcpServer {
-                pxe: Some(crate::model::PxeBoot {
-                    kernel: "vmlinuz".into(),
+        (
+            "radbrytningar",
+            Box::new(|t| node(t, "r1").ns.gateway = "1.1.1.1\nhostname x".into()),
+        ),
+        (
+            "sökvägar",
+            Box::new(|t| node(t, "r1").ns.domain_name = "/etc/shadow".into()),
+        ),
+        (
+            "PXE",
+            Box::new(|t| {
+                node(t, "r1").ns.dhcp_servers.push(crate::model::DhcpServer {
+                    pxe: Some(crate::model::PxeBoot {
+                        kernel: "vmlinuz".into(),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            });
-        })),
+                });
+            }),
+        ),
         ("\"name\"", Box::new(|t| t.name = "annat".into())),
-        ("\"machines\"", Box::new(|t| {
-            t.machines.push(crate::machines::Machine {
-                id: 1,
-                name: "x".into(),
-                ssh: "x@y".into(),
-                address: "10.0.0.1".into(),
-            });
-        })),
-        ("\"clusters\"", Box::new(|t| {
-            crate::k8s::cluster_mut(t, "k");
-        })),
+        (
+            "\"machines\"",
+            Box::new(|t| {
+                t.machines.push(crate::machines::Machine {
+                    id: 1,
+                    name: "x".into(),
+                    ssh: "x@y".into(),
+                    address: "10.0.0.1".into(),
+                });
+            }),
+        ),
+        (
+            "\"clusters\"",
+            Box::new(|t| {
+                crate::k8s::cluster_mut(t, "k");
+            }),
+        ),
     ];
     for (why, change) in cases {
         let said = refused(&mut s, &mut c, change);
@@ -480,7 +544,11 @@ fn hemligheter_stannar_hos_varden() {
     }
     // Ändring intill en hemlighet behåller värdens värde.
     let real = s.t.clone();
-    let db = c.t.nodes.iter().position(|n| n.appliance == Appliance::Databasserver).unwrap();
+    let db =
+        c.t.nodes
+            .iter()
+            .position(|n| n.appliance == Appliance::Databasserver)
+            .unwrap();
     c.t.nodes[db].ns.services[0].port = 5433;
     c.settle(&mut s);
     let id = c.t.nodes[db].id;
@@ -512,7 +580,11 @@ fn bara_titta_och_fel_version_och_block() {
     node(&mut c.t, "pc1").pos = [1.0, 2.0];
     c.settle(&mut s);
     assert_eq!(s.t.nodes, before);
-    assert!(c.notices.iter().any(|n| n.contains("bara titta")), "{:?}", c.notices);
+    assert!(
+        c.notices.iter().any(|n| n.contains("bara titta")),
+        "{:?}",
+        c.notices
+    );
     assert_same(&s, std::slice::from_ref(&c));
     // Fel version.
     let rx = s.host.fake_join(99, PROTO + 1, "Gammal", &"x".repeat(32));
@@ -624,7 +696,8 @@ fn trasiga_och_jattestora_meddelanden_i_uttaget() {
     );
     let join = |host: &mut Host, t: &mut Topology, token: &str| {
         let mut s = UnixStream::connect(&path).unwrap();
-        s.write_all(hello.replace(&"t".repeat(32), token).as_bytes()).unwrap();
+        s.write_all(hello.replace(&"t".repeat(32), token).as_bytes())
+            .unwrap();
         let r = BufReader::new(s.try_clone().unwrap());
         for _ in 0..500 {
             host.tick(t);
@@ -653,7 +726,8 @@ fn trasiga_och_jattestora_meddelanden_i_uttaget() {
     assert!(said.contains("för stort"), "{said}");
     // Listan lämnas inte ut genom bron.
     let mut s = UnixStream::connect(&path).unwrap();
-    s.write_all(b"{\"bridge\":{\"ssh\":\"x\"}}\n{\"t\":\"list\"}\n").unwrap();
+    s.write_all(b"{\"bridge\":{\"ssh\":\"x\"}}\n{\"t\":\"list\"}\n")
+        .unwrap();
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).unwrap();
     assert!(line.contains("Ogiltig"), "{line}");

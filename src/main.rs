@@ -1821,7 +1821,9 @@ mod natlabb_cli {
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
             Command::Machines { cmd } => machines_cmd(cmd),
             Command::SamtidBro => natlabb::samtid::bridge(),
-            Command::Samtid { cmd: SamtidCmd::Lista } => {
+            Command::Samtid {
+                cmd: SamtidCmd::Lista,
+            } => {
                 for p in natlabb::samtid::list()? {
                     println!("{}\t{}", p.name, natlabb::i18n::tr(p.role.label()));
                 }

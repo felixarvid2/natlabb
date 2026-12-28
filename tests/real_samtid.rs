@@ -189,7 +189,9 @@ fn it_samtid_genom_bron() {
     ]);
     assert!(!o.ok && o.text().contains("Ingen ritning delas"), "{}", o.text());
     side.host.stop();
-    side.until("att gästen kopplas bort", |s| matches!(s.guest.state, State::Ended(_)));
+    side.until("att gästen kopplas bort", |s| {
+        matches!(s.guest.state, State::Ended(_))
+    });
     unsafe { std::env::remove_var("NATLABB_SSH") };
 }
 
@@ -262,7 +264,13 @@ fn it_samtid_genom_riktig_sshd_med_last_nyckel() {
         0o755,
     );
     let end = Instant::now() + Duration::from_secs(60);
-    while !run(&["sh", "-c", "ssh-keyscan -p 2233 127.0.0.1 2>/dev/null | grep -q ed25519"]).ok {
+    while !run(&[
+        "sh",
+        "-c",
+        "ssh-keyscan -p 2233 127.0.0.1 2>/dev/null | grep -q ed25519",
+    ])
+    .ok
+    {
         let why = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(Instant::now() < end, "sshd svarar inte: {why}");
         std::thread::sleep(Duration::from_millis(200));

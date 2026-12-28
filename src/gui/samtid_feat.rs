@@ -321,7 +321,10 @@ impl App {
         }
         let s = &mut self.samtid;
         match s.undo.last_mut() {
-            Some(group) if s.last_edit.is_some_and(|t| t.elapsed() < Duration::from_millis(800)) => {
+            Some(group)
+                if s.last_edit
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(800)) =>
+            {
                 group.extend(changes);
             }
             _ => s.undo.push(changes),
@@ -359,7 +362,9 @@ impl App {
             Err(e) => return self.message(tr("Kunde inte ångra"), e),
         }
         if skipped > 0 {
-            self.toast(tr("Något har ändrats av någon annan sedan dess, och ligger kvar."));
+            self.toast(tr(
+                "Något har ändrats av någon annan sedan dess, och ligger kvar.",
+            ));
         }
         if !done.is_empty() {
             if redo {
@@ -421,9 +426,10 @@ impl App {
                     }
                 }
                 Some(Sel::Link(l)) => {
-                    let ends = self.topo.link(l).and_then(|l| {
-                        Some((self.topo.node(l.a.node)?.pos, self.topo.node(l.b.node)?.pos))
-                    });
+                    let ends = self
+                        .topo
+                        .link(l)
+                        .and_then(|l| Some((self.topo.node(l.a.node)?.pos, self.topo.node(l.b.node)?.pos)));
                     if let Some((a, b)) = ends {
                         let (a, b) = (to_screen(a), to_screen(b));
                         painter.line_segment([a, b], egui::Stroke::new(4.0, col.gamma_multiply(0.5)));
@@ -436,8 +442,18 @@ impl App {
             if let Some(at) = p.cursor {
                 let at = to_screen(at);
                 let tip = vec![at, at + Vec2::new(0.0, 16.0), at + Vec2::new(11.0, 11.0)];
-                painter.add(egui::Shape::convex_polygon(tip, col, egui::Stroke::new(1.0, Color32::WHITE)));
-                painter.text(at + Vec2::new(12.0, 14.0), Align2::LEFT_TOP, &p.name, font.clone(), col);
+                painter.add(egui::Shape::convex_polygon(
+                    tip,
+                    col,
+                    egui::Stroke::new(1.0, Color32::WHITE),
+                ));
+                painter.text(
+                    at + Vec2::new(12.0, 14.0),
+                    Align2::LEFT_TOP,
+                    &p.name,
+                    font.clone(),
+                    col,
+                );
             }
         }
     }
@@ -645,7 +661,9 @@ impl App {
     }
 
     fn samtid_dialogs(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.samtid.dialog.take() else { return };
+        let Some(mut d) = self.samtid.dialog.take() else {
+            return;
+        };
         let mut done = None;
         let title = match d {
             Dialog::Share { .. } => tr("Dela ritningen"),

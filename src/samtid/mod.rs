@@ -252,7 +252,8 @@ pub fn list() -> anyhow::Result<Vec<Person>> {
     sock.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     writeln!(sock, "{}", serde_json::to_string(&ClientMsg::List)?)?;
     let mut reader = std::io::BufReader::new(sock);
-    let line = read_line(&mut reader, MAX_TO_GUEST)?.ok_or_else(|| anyhow::anyhow!("Värden svarade inte."))?;
+    let line =
+        read_line(&mut reader, MAX_TO_GUEST)?.ok_or_else(|| anyhow::anyhow!("Värden svarade inte."))?;
     match serde_json::from_slice(&line)? {
         ServerMsg::People { people } => Ok(people),
         ServerMsg::Error { message } => anyhow::bail!(message),

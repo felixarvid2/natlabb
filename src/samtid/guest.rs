@@ -143,7 +143,9 @@ struct Link {
 
 impl Link {
     fn send(&self, m: &ClientMsg) -> bool {
-        let Ok(s) = serde_json::to_string(m) else { return false };
+        let Ok(s) = serde_json::to_string(m) else {
+            return false;
+        };
         fits(&s) && self.tx.try_send(s).is_ok()
     }
 }
@@ -201,7 +203,12 @@ fn start(mut command: Command) -> std::io::Result<Link> {
             }
         }
     });
-    Ok(Link { child, tx, rx, errors })
+    Ok(Link {
+        child,
+        tx,
+        rx,
+        errors,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -479,11 +486,17 @@ impl Guest {
             ServerMsg::Change { rev, by, ops, ack } => {
                 self.rev = rev;
                 for op in &ops {
-                    if let Op::Remove { coll: Coll::Nodes, id } = op
+                    if let Op::Remove {
+                        coll: Coll::Nodes,
+                        id,
+                    } = op
                         && let Some(name) = ops::item(self.doc.server(), Coll::Nodes, *id)
                             .and_then(|n| n.get("name"))
                             .and_then(Value::as_str)
-                        && self.people.iter().any(|p| p.id == self.you && p.selected == Some(Sel::Node(*id)))
+                        && self
+                            .people
+                            .iter()
+                            .any(|p| p.id == self.you && p.selected == Some(Sel::Node(*id)))
                     {
                         notes.push(format!("{name} togs bort av {by}."));
                     }

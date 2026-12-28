@@ -59,7 +59,9 @@ struct Conn {
 
 impl Conn {
     fn send(&self, m: &ServerMsg) -> bool {
-        let Ok(s) = serde_json::to_string(m) else { return false };
+        let Ok(s) = serde_json::to_string(m) else {
+            return false;
+        };
         let ok = self.tx.try_send(s).is_ok();
         if !ok {
             let _ = self.stream.shutdown(std::net::Shutdown::Both);
@@ -84,7 +86,11 @@ struct Guest {
 /// Något värdens fönster ska visa.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
-    Asks { id: u32, name: String, ssh: String },
+    Asks {
+        id: u32,
+        name: String,
+        ssh: String,
+    },
     Joined(String),
     Left(String),
     /// En gäst föreslår bygge.
@@ -144,7 +150,10 @@ fn own_dir(dir: &Path) -> anyhow::Result<()> {
     let md = std::fs::symlink_metadata(dir)?;
     // SAFETY: geteuid har inga förutsättningar.
     if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
-        anyhow::bail!("{} ägs inte av dig eller är inte en vanlig katalog.", dir.display());
+        anyhow::bail!(
+            "{} ägs inte av dig eller är inte en vanlig katalog.",
+            dir.display()
+        );
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
@@ -392,7 +401,10 @@ impl Host {
                             selected,
                         };
                         for (other, g) in &self.guests {
-                            if *other != id && g.role.is_some() && let Some(c) = &g.conn {
+                            if *other != id
+                                && g.role.is_some()
+                                && let Some(c) = &g.conn
+                            {
                                 c.send(&m);
                             }
                         }
@@ -433,7 +445,11 @@ impl Host {
             return;
         }
         // Samma nyckel igen: en återanslutning.
-        let known = self.guests.iter().find(|(_, g)| g.token == token).map(|(id, _)| *id);
+        let known = self
+            .guests
+            .iter()
+            .find(|(_, g)| g.token == token)
+            .map(|(id, _)| *id);
         let connected = |g: &Guest| g.conn.is_some();
         if let Some(id) = known {
             let others = self
@@ -540,8 +556,9 @@ impl Host {
             return;
         }
         if admitted >= MAX_GUESTS {
-            self.notes
-                .push(Note::Text("Ritningen har redan så många gäster den kan ha.".into()));
+            self.notes.push(Note::Text(
+                "Ritningen har redan så många gäster den kan ha.".into(),
+            ));
             return;
         }
         g.role = Some(role);
@@ -619,7 +636,9 @@ impl Host {
             people: self.people(),
         };
         for g in self.guests.values() {
-            if g.role.is_some() && let Some(c) = &g.conn {
+            if g.role.is_some()
+                && let Some(c) = &g.conn
+            {
                 c.send(&m);
             }
         }
@@ -638,7 +657,9 @@ impl Host {
             selected: now.1,
         };
         for g in self.guests.values() {
-            if g.role.is_some() && let Some(c) = &g.conn {
+            if g.role.is_some()
+                && let Some(c) = &g.conn
+            {
                 c.send(&m);
             }
         }
@@ -829,7 +850,7 @@ impl Drop for Host {
 impl Host {
     pub(super) fn fake_join(&mut self, conn: u64, proto: u32, name: &str, token: &str) -> Receiver<String> {
         let (tx, rx) = sync_channel(QUEUE * 64);
-        let (stream, _) = UnixStream::pair().expect("par");
+        let (stream, _) = UnixStream::pair().unwrap();
         let e = Event::Join {
             conn,
             tx,
@@ -839,16 +860,16 @@ impl Host {
             name: name.into(),
             token: token.into(),
         };
-        self.inject.send(e).expect("kö");
+        self.inject.send(e).unwrap();
         rx
     }
 
     pub(super) fn fake_msg(&mut self, conn: u64, m: ClientMsg) {
-        self.inject.send(Event::Msg(conn, m)).expect("kö");
+        self.inject.send(Event::Msg(conn, m)).unwrap();
     }
 
     pub(super) fn fake_gone(&mut self, conn: u64) {
-        self.inject.send(Event::Gone(conn)).expect("kö");
+        self.inject.send(Event::Gone(conn)).unwrap();
     }
 }
 
@@ -888,7 +909,10 @@ fn rename(doc: &Value, coll: Coll, value: &mut Value) {
                 let Some(node) = value.pointer(&format!("/{end}/node")).and_then(Value::as_u64) else {
                     continue;
                 };
-                let Some(name) = value.pointer(&format!("/{end}/iface/name")).and_then(Value::as_str) else {
+                let Some(name) = value
+                    .pointer(&format!("/{end}/iface/name"))
+                    .and_then(Value::as_str)
+                else {
                     continue;
                 };
                 let mut used = HashSet::new();
@@ -957,7 +981,8 @@ fn refuse(mut s: &UnixStream, message: &str) {
 fn serve(stream: UnixStream, conn: u64, tx: &SyncSender<Event>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let (Ok(mut out), Ok(shut), Ok(reading)) = (stream.try_clone(), stream.try_clone(), stream.try_clone()) else {
+    let (Ok(mut out), Ok(shut), Ok(reading)) = (stream.try_clone(), stream.try_clone(), stream.try_clone())
+    else {
         return;
     };
     let mut reader = BufReader::new(reading);
@@ -1002,7 +1027,11 @@ fn serve(stream: UnixStream, conn: u64, tx: &SyncSender<Event>) {
     }
     let writer = std::thread::spawn(move || {
         while let Ok(s) = out_rx.recv() {
-            if out.write_all(s.as_bytes()).and_then(|_| out.write_all(b"\n")).is_err() {
+            if out
+                .write_all(s.as_bytes())
+                .and_then(|_| out.write_all(b"\n"))
+                .is_err()
+            {
                 break;
             }
         }
