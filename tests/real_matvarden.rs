@@ -370,9 +370,20 @@ fn grafana_i_containern() {
     let port: u16 = line.trim().strip_prefix("port ").unwrap().parse().unwrap();
 
     // Grafana tar en stund på sig första gången.
-    wait("Grafana svarar", 600, || {
-        get(port, "/api/health", None).map(|_| ())
-    });
+    let name = t
+        .nodes
+        .iter()
+        .find(|n| n.container.grafana)
+        .map(|n| n.container_name().to_string())
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(600);
+    while let Err(e) = get(port, "/api/health", None) {
+        if Instant::now() > end {
+            let logs = run(&[&program, "logs", "--tail", "30", &name]);
+            panic!("Grafana svarar inte: {e}\n{}", logs.text());
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
     // Lyssnar bara på den egna datorn, och är inte root.
     let listening = run(&["ss", "-ltnp"]).stdout;
     let ours: Vec<&str> = listening
