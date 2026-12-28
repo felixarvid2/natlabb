@@ -16,6 +16,8 @@
 - **IPv6 i fler funktioner:** access-listor för IPv6 (`ipv6 access-list` och `ipv6 traffic-filter`), IPv6 genom GRE- och DMVPN-tunnlar, och IPv6 över MPLS (6VPE) och Segment Routing.
 - **IoT-nät med MQTT:** en mäklare (Mosquitto) med TLS, användare och ACL, sensorer som skickar mätvärden, styrdon (lampa, fläkt, lås, ventil), regler, fönstret IoT och `natlabb iot`.
 - **Mer Kubernetes:** Ingress med värdnamn, åtkomstregler mellan appar (NetworkPolicy) med en knapp som provar dem, volymer som finns kvar när en app startas om, och kluster med tre eller fem servrar.
+- **Säkerhet för labbfiler från andra:** SQL-texten och lösenordet i en databasserver kan inte längre köra program på datorn, `natlabb script` vägrar labb med fel och håller texten i skriptet avskild, och gränssnittsnamn får bara innehålla bokstäver, siffror och `_ . @ -`. `psql`-kommandon som `\copy` i SQL-fältet fungerar inte längre.
+- Tjänster som startas om väntar tills den gamla processen har gått, så att porten är ledig.
 
 ## 0.12.0
 

@@ -280,7 +280,10 @@ fn suricata_conf(n: &Node, s: &Service, dir: &str) -> String {
          reference-config-file: /etc/suricata/reference.config\n",
         mode = mode_word(s),
         node = n.name,
-        iface = iface(s),
+        // Ett namn som inte är ett namn (validate varnar) får inte bli egna rader i filen.
+        iface = Some(iface(s))
+            .filter(|i| iface_ok(i))
+            .unwrap_or(DEFAULT_IFACE.into()),
     )
 }
 
@@ -713,6 +716,14 @@ mod tests {
         let t = rules_text(&n.ns.services[0]);
         assert!(!t.contains("drop "));
         assert_eq!(t.matches("alert ").count(), 3);
+    }
+
+    #[test]
+    fn ett_ogiltigt_granssnitt_skrivs_inte_i_suricatas_fil() {
+        let mut n = node(ServiceEngine::Suricata, IdsMode::Ips);
+        n.ns.services[0].ids_iface = "eth0\nplugins: [x]".into();
+        let c = suricata_conf(&n, &n.ns.services[0], "/run/x");
+        assert!(!c.contains("plugins") && c.contains("- interface: eth0\n"), "{c}");
     }
 
     #[test]

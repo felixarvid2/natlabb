@@ -4746,6 +4746,16 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
 }
 
+/// Avslutaren för en heredoc: `base`, förlängd tills ingen rad i `body` är likadan. Annars skulle
+/// raderna efter den köras av skalet.
+fn heredoc_end(base: &str, body: &str) -> String {
+    let mut end = base.to_string();
+    while body.lines().any(|l| l.trim_end() == end) {
+        end.push('_');
+    }
+    end
+}
+
 /// En rad (eller en heredoc) för ett kommando. `quiet` lägger till
 /// `2>/dev/null || true`; annars ger `ignore_error` bara `|| true`.
 fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
@@ -4755,9 +4765,10 @@ fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
     }
     // `sh -c <flera rader>` skrivs som en heredoc till sh.
     if c.argv.len() == 3 && c.argv[0] == "sh" && c.argv[1] == "-c" && c.argv[2].contains('\n') {
-        s.push_str("sh <<'NATLABB_SH'\n");
+        let end = heredoc_end("NATLABB_SH", &c.argv[2]);
+        s.push_str(&format!("sh <<'{end}'\n"));
         s.push_str(c.argv[2].trim_end());
-        s.push_str("\nNATLABB_SH");
+        s.push_str(&format!("\n{end}"));
         return s;
     }
     // `... nft <regelverk>` skrivs som en heredoc så att det går att läsa.
@@ -4765,8 +4776,12 @@ fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
         c.argv.len() >= 2 && c.argv[c.argv.len() - 2] == "nft" && c.argv[c.argv.len() - 1].contains('\n');
     let n = c.argv.len();
     s.push_str(&cmd_line_raw(if heredoc { &c.argv[..n - 1] } else { &c.argv }));
+    let end = c
+        .argv
+        .last()
+        .map_or("EOF".into(), |body| heredoc_end("EOF", body));
     if heredoc {
-        s.push_str(" -f - <<'EOF'");
+        s.push_str(&format!(" -f - <<'{end}'"));
     }
     if quiet {
         s.push_str(" 2>/dev/null || true");
@@ -4776,7 +4791,7 @@ fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
     if heredoc {
         s.push('\n');
         s.push_str(c.argv[n - 1].trim_end());
-        s.push_str("\nEOF");
+        s.push_str(&format!("\n{end}"));
     }
     s
 }
@@ -4787,7 +4802,12 @@ pub fn to_shell_script(plan: &Plan, sudo: bool) -> String {
         "#!/usr/bin/env bash\n# Skapat av natlabb. Bygger nätverket med riktiga Linuxkommandon.\nset -e\n",
     );
     for st in &plan.steps {
-        s.push_str(&format!("\n# {}\n", st.title));
+        let title: String = st
+            .title
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        s.push_str(&format!("\n# {title}\n"));
         for c in &st.cmds {
             s.push_str(&render_cmd(c, sudo, false));
             s.push('\n');
@@ -5034,6 +5054,25 @@ mod tests {
         let id = t.add_node(k, [0.0, 0.0]);
         t.node_mut(id).unwrap().name = name.into();
         id
+    }
+
+    #[test]
+    fn text_i_skriptet_kan_inte_avsluta_sin_heredoc() {
+        let c = |argv: &[&str]| cmd(argv);
+        // Avslutaren finns i texten: en annan väljs, så att resten inte körs av skalet.
+        let s = render_cmd(&c(&["nft", "table ip t {}\nEOF\necho hej\nEOF_ "]), false, false);
+        assert!(s.contains("<<'EOF__'\n") && s.ends_with("\nEOF__"), "{s}");
+        let s = render_cmd(&c(&["sh", "-c", "true\nNATLABB_SH\ntrue"]), false, false);
+        assert!(
+            s.starts_with("sh <<'NATLABB_SH_'\n") && s.ends_with("\nNATLABB_SH_"),
+            "{s}"
+        );
+        // En rubrik är alltid en enda kommentarrad.
+        let p = Plan {
+            steps: step("Hej\necho hej", vec![cmd(&["true"])]).into_iter().collect(),
+            restore: Vec::new(),
+        };
+        assert!(to_shell_script(&p, false).contains("\n# Hej echo hej\ntrue\n"));
     }
 
     #[test]
