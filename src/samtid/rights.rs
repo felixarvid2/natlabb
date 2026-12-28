@@ -803,7 +803,11 @@ fn check_services(a: Option<&Value>, b: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Nya och ändrade texter får inte se ut som sökvägar eller innehålla styrtecken.
+/// Tecken som kan avsluta ett värde eller öppna ett block i en konfigurationsfil eller en
+/// nftables-regel.
+const BREAKS: [char; 7] = ['"', '\'', '`', '\\', ';', '{', '}'];
+
+/// Nya och ändrade texter får inte se ut som sökvägar eller innehålla styrtecken eller [`BREAKS`].
 fn strings(old: Option<&Value>, new: Option<&Value>, key: &str) -> Result<(), String> {
     if old == new || FREE_TEXT.contains(&key) {
         return Ok(());
@@ -811,12 +815,13 @@ fn strings(old: Option<&Value>, new: Option<&Value>, key: &str) -> Result<(), St
     match new {
         Some(Value::String(s)) => {
             if s.len() > 4096
-                || s.chars().any(char::is_control)
+                || s.chars().any(|c| c.is_control() || BREAKS.contains(&c))
                 || s.starts_with(['/', '~'])
                 || s.contains("..")
             {
                 return Err(format!(
-                    "Gäster får inte skriva sökvägar, radbrytningar eller mycket lång text i \"{key}\"."
+                    "Gäster får inte skriva sökvägar, radbrytningar, citattecken, semikolon, klammerparenteser \
+                     eller mycket lång text i \"{key}\"."
                 ));
             }
         }
@@ -830,8 +835,9 @@ fn strings(old: Option<&Value>, new: Option<&Value>, key: &str) -> Result<(), St
         }
         Some(Value::Array(a)) => {
             let old = old.and_then(Value::as_array);
-            for v in a {
-                let same = old.and_then(|o| o.iter().find(|x| *x == v));
+            for (i, v) in a.iter().enumerate() {
+                // Samma element, annars det på samma plats: det värden skrivit prövas inte om.
+                let same = old.and_then(|o| o.iter().find(|x| *x == v).or_else(|| o.get(i)));
                 strings(same, Some(v), key)?;
             }
         }

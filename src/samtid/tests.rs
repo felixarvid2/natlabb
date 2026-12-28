@@ -1702,3 +1702,45 @@ fn ett_meddelande_far_inte_ha_hur_manga_operationer_som_helst() {
     assert_eq!(raw(&mut s, &mut c, 2, ops(200)), "");
     assert_eq!(node(&mut s.t, "pc1").pos, [199.0, 0.0]);
 }
+
+#[test]
+fn tecken_som_avslutar_ett_varde_i_en_konfiguration_nekas() {
+    let mut t = lab();
+    node(&mut t, "pc1").ns.services.push(crate::model::Service {
+        database: "gammal;databas".into(),
+        ..Default::default()
+    });
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    for bad in [
+        "a\"b",
+        "a'b",
+        "a`b",
+        "a\\b",
+        "a;include x",
+        "a{",
+        "a}",
+    ] {
+        let edits: [Edit; 3] = [
+            Box::new(move |t| node(t, "r1").ns.nat_list = bad.into()),
+            Box::new(move |t| node(t, "r1").ns.domain_name = bad.into()),
+            Box::new(move |t| {
+                node(t, "r1").ns.firewall_zones.push(crate::model::FirewallZone {
+                    name: bad.into(),
+                    ifaces: Vec::new(),
+                    policy: Default::default(),
+                })
+            }),
+        ];
+        for edit in edits {
+            let said = refused(&mut s, &mut c, edit);
+            assert!(said.contains("får inte"), "{bad}: {said}");
+        }
+    }
+    // Vanliga värden går igenom, även det värden redan hade i samma tjänst.
+    node(&mut c.t, "r1").ns.domain_name = "^65001$ sensor/+/# dc=a,dc=se".into();
+    node(&mut c.t, "pc1").ns.services[0].port = 8080;
+    c.settle(&mut s);
+    assert_eq!(node(&mut s.t, "pc1").ns.services[0].port, 8080, "{:?}", c.notices);
+    assert!(node(&mut s.t, "r1").ns.domain_name.starts_with("^65001$"));
+}
