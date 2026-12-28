@@ -974,15 +974,17 @@ mend() {
     until [ -s "$d/nhrpd.pid" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
     pid=$(cat "$d/nhrpd.pid")
     while kill -0 "$pid" 2>/dev/null; do
-        ip -4 neigh show | while read -r addr _ dev state nbma _; do
-            case "$state $nbma" in
-                "lladdr 0.0.0.0"|INCOMPLETE*|FAILED*) ;;
-                *) continue ;;
-            esac
-            VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip nhrp cache" | while read -r i _ proto real _; do
-                if [ "$proto $i" = "$addr $dev" ]; then
-                    ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
-                fi
+        for f in "-4 ip" "-6 ipv6"; do
+            ip ${f% *} neigh show | while read -r addr _ dev state nbma _; do
+                case "$state $nbma" in
+                    "lladdr 0.0.0.0"|INCOMPLETE*|FAILED*) ;;
+                    *) continue ;;
+                esac
+                VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ${f#* } nhrp cache" | while read -r i _ proto real _; do
+                    if [ "$proto $i" = "$addr $dev" ]; then
+                        ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
+                    fi
+                done
             done
         done
         sleep 2
@@ -997,6 +999,16 @@ srwatch() {
     ticks=0
     while sleep 2; do
         pkill -0 -F "$d/pathd.pid" pathd 2>/dev/null || exit 0
+        # zebra kan krascha när en policys första etikett försvinner medan en
+        # färgad rutt räknas om. Då startas allt om, som FRR:s watchfrr gör.
+        if ! pkill -0 -F "$d/zebra.pid" zebra 2>/dev/null; then
+            echo "Nätlabb: zebra avslutades oväntat, FRR startas om i enheten" >>"$d/error.log"
+            revive
+            applied=
+            prev=
+            ticks=0
+            continue
+        fi
         now=$(ip -f mpls route show proto ospf; ip -f mpls route show proto isis)
         # Även ett avbrott som slutar med samma etiketter räknas.
         if [ "$now" != "$prev" ]; then applied=; fi
@@ -1032,7 +1044,7 @@ srwatch() {
                 if [ "$ticks" = 5 ]; then
                     state=$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show sr-te policy detail")
                 fi
-                state="$state $(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip route vrf all bgp")"
+                state="$state $(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip route vrf all bgp" -c "show ipv6 route vrf all bgp")"
                 case "$state" in
                     *"Status: Inactive"*|*" inactive"*) vtysh --vty_socket "$d" -c "clear bgp *" || true ;;
                 esac
@@ -1062,10 +1074,12 @@ rpkiwatch() {
         fi
     done
 }
-# En gammal pid-fil får inte lura vakten.
-rm -f "$d/nhrpd.pid"
-for x in "$@"; do
+# Startar en demon med dess konfiguration.
+launch() {
+    x="$1"
     conf="-f $d/$x.conf"
+    # En gammal pid-fil får inte lura vakten.
+    if [ "$x" = nhrpd ]; then rm -f "$d/nhrpd.pid"; fi
     if ! "$bin/$x" --help 2>&1 | grep -q -e --config_file; then
         # ripd och ripngd tar ingen egen fil längre.
         conf=
@@ -1084,6 +1098,23 @@ for x in "$@"; do
         (exec </dev/null >/dev/null 2>&1; rpkiwatch) &
         echo $! > "$d/rpkiwatch.pid"
     fi
+}
+# Stoppar det som är kvar när zebra har dött och startar alla demoner igen.
+revive() {
+    for y in $daemons; do
+        i=0
+        while [ "$y" != zebra ] && [ "$i" -lt 50 ] && pkill -0 -F "$d/$y.pid" "$y" 2>/dev/null; do
+            if [ "$i" = 0 ]; then pkill -F "$d/$y.pid" "$y" || true; fi
+            if [ "$i" = 49 ]; then pkill -9 -F "$d/$y.pid" "$y" || true; fi
+            i=$((i + 1))
+            sleep 0.1
+        done
+    done
+    for y in $daemons; do launch "$y" || true; done
+}
+daemons="$*"
+for x in "$@"; do
+    launch "$x"
     if [ "$x" = pathd ]; then
         [ -f "$d/srwatch.pid" ] && pkill -F "$d/srwatch.pid" sh 2>/dev/null
         # exec, så att inget skalet sparar håller anroparens rör öppna.
@@ -1100,17 +1131,22 @@ done
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar nodens FRR-demoner.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 d="$1"
 [ -d "$d" ] || exit 0
 stop() {
     f="$d/$1.pid"
     [ -f "$f" ] || return 0
+    p=$(head -n 1 "$f" | tr -dc 0-9)
+    b=$(born "$p")
     pkill -F "$f" "$1" || return 0
     i=0
-    while pkill -0 -F "$f" "$1" 2>/dev/null; do
+    while [ -n "$b" ] && [ "$(born "$p")" = "$b" ]; do
         i=$((i + 1))
         if [ "$i" -ge 100 ]; then
-            pkill -9 -F "$f" "$1" || true
+            kill -KILL "$p" 2>/dev/null || true
             break
         fi
         sleep 0.1

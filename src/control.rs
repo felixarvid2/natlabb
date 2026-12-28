@@ -15,9 +15,9 @@ use std::time::Duration;
 use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
-    Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
-    IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer,
-    Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    Account, Appliance, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode,
+    IdsRule, IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction,
+    RaServer, Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::model::{Mirror, Snooping};
 use crate::netem;
@@ -527,6 +527,32 @@ pub enum Edit {
         /// Bara för en RPKI-server: true ersätter ROA:erna med förslag ur
         /// ritningens BGP-routrar.
         suggest_roas: Option<bool>,
+        /// Gör en dator (Pc) till en IoT-enhet: `temperatur`, `fukt`,
+        /// `rorelse`, `effekt`, `lampa`, `flakt`, `las` eller `ventil`
+        /// (tom = ingen IoT-enhet).
+        #[serde(default)]
+        iot_kind: Option<String>,
+        /// Mäklarens namn eller adress (tomt = ritningens mäklare).
+        #[serde(default)]
+        iot_broker: Option<String>,
+        #[serde(default)]
+        iot_user: Option<String>,
+        /// Lösenordet hos mäklaren (tomt = `natlabb`).
+        #[serde(default)]
+        iot_password: Option<String>,
+        /// Grundämnet (tomt = `iot/<namn>`).
+        #[serde(default)]
+        iot_topic: Option<String>,
+        /// Sekunder mellan sensorns mätningar (0 = 5).
+        #[serde(default)]
+        iot_interval: Option<u32>,
+        /// Bara för en MQTT-mäklare: tillåt anonyma anslutningar.
+        #[serde(default)]
+        mqtt_anonymous: Option<bool>,
+        #[serde(default)]
+        mqtt_acl: Option<Vec<crate::iot::MqttAcl>>,
+        #[serde(default)]
+        mqtt_rules: Option<Vec<crate::iot::MqttRule>>,
         /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
@@ -726,6 +752,9 @@ pub enum Edit {
         extended: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entries: Option<Vec<String>>,
+        /// IPv6-lista (`ipv6 access-list`): alltid namngiven.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ipv6: bool,
     },
     /// `ip access-group`: listan på ett gränssnitt i riktningen `in` eller
     /// `out`. Tom `acl` tar bort den.
@@ -734,6 +763,9 @@ pub enum Edit {
         iface: String,
         direction: String,
         acl: String,
+        /// `ipv6 traffic-filter` i stället för `ip access-group`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ipv6: bool,
     },
     /// `ip nat inside source list`: listan som säger vad NAT översätter.
     /// Tom = allt.
@@ -956,6 +988,10 @@ pub enum Request {
     },
     /// Stoppa trafiken.
     TrafficStop,
+    /// IoT-enheternas läge, värden och meddelanden (`data` = `iot::state::Report`).
+    Iot,
+    /// Skicka ett kommando till ett styrdon.
+    IotCommand { device: String, command: String },
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
     /// Händelser och larm ur SIEM:et i det byggda nätet (`data` = `siem::view::Report`).
@@ -1062,6 +1098,11 @@ pub enum Request {
     Kubernetes {
         #[serde(default)]
         cluster: Option<String>,
+        /// Med `to`: prova på riktigt från appen `from` till appen `to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
     },
     /// Spara ritningen (och det byggda nätets läge) som en ögonblicksbild.
     SnapshotSave { name: String },
@@ -1641,8 +1682,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetAcl {
             device,
             name,
+            entries,
+            ipv6: true,
+            ..
+        } => set_acl6(t, device, name, entries.as_deref()),
+        Edit::SetAcl {
+            device,
+            name,
             extended,
             entries,
+            ipv6: false,
         } => {
             let id = find_ns_node(t, device)?;
             let name = name.trim();
@@ -1692,6 +1741,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             iface,
             direction,
             acl,
+            ipv6,
         } => {
             let id = find_ns_node(t, device)?;
             let out = match direction.as_str() {
@@ -1707,16 +1757,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
             }
             let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
-            n.ns.acl_bind.retain(|b| !(b.iface == iface && b.out == out));
+            let (binds, what) = if *ipv6 {
+                (&mut n.ns.acl6_bind, "IPv6-access-listan")
+            } else {
+                (&mut n.ns.acl_bind, "access-listan")
+            };
+            binds.retain(|b| !(b.iface == iface && b.out == out));
             if acl.is_empty() {
-                return Ok(format!("access-listan {direction} på {iface} borttagen"));
+                return Ok(format!("{what} {direction} på {iface} borttagen"));
             }
-            n.ns.acl_bind.push(crate::acl::AclBind {
+            binds.push(crate::acl::AclBind {
                 iface: iface.to_string(),
                 out,
                 acl: acl.to_string(),
             });
-            Ok(format!("access-listan {acl} {direction} på {iface}"))
+            Ok(format!("{what} {acl} {direction} på {iface}"))
         }
         Edit::SetNatList { device, acl } => {
             let id = find_ns_node(t, device)?;
@@ -2282,6 +2337,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             phone_pbx,
             service_roas,
             suggest_roas,
+            iot_kind,
+            iot_broker,
+            iot_user,
+            iot_password,
+            iot_topic,
+            iot_interval,
+            mqtt_anonymous,
+            mqtt_acl,
+            mqtt_rules,
             dot1x_address,
             dot1x_server,
             dot1x_secret,
@@ -2477,8 +2541,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let ldap_fields = service_base_dn.is_some()
                 || service_groups.is_some()
                 || (service_accounts.is_some() && ldap_service);
+            let mqtt_service = mqtt_anonymous.is_some()
+                || mqtt_acl.is_some()
+                || mqtt_rules.is_some()
+                || match service_engine {
+                    Some(e) => e.kind() == ServiceKind::Mqtt,
+                    None => existing_kind == Some(ServiceKind::Mqtt),
+                };
             let mail_fields = service_mail_domain.is_some()
-                || (service_accounts.is_some() && !ldap_fields && !files_fields && !radius_fields);
+                || (service_accounts.is_some()
+                    && !ldap_fields
+                    && !files_fields
+                    && !radius_fields
+                    && !mqtt_service);
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -2898,6 +2973,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(g) = list.iter().find(|g| !crate::gre::name_ok(g.name.trim())) {
                     bail!("Tunnelnamnet \"{}\" går inte att använda.", g.name.trim());
                 }
+                if list
+                    .iter()
+                    .any(|g| !g.address6.is_empty() && crate::gre::parse_cidr6(&g.address6).is_none())
+                {
+                    bail!("En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.");
+                }
                 if list.iter().any(|g| g.ipsec && !crate::ipsec::psk_ok(&g.psk)) {
                     bail!("IPsec kräver en förhandsdelad nyckel med 8-64 tecken (a-z, 0-9, . _ -).");
                 }
@@ -2911,6 +2992,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 if !crate::gre::name_ok(d.tunnel.trim()) {
                     bail!("Tunnelnamnet \"{}\" går inte att använda.", d.tunnel.trim());
+                }
+                if !d.address6.is_empty() && crate::gre::parse_cidr6(&d.address6).is_none() {
+                    bail!("En tunnels address6 ska vara en IPv6-adress med prefix, t.ex. fd00:ff::1/64.");
                 }
                 if !crate::dmvpn::password_ok(&d.password) {
                     bail!("NHRP-lösenordet får ha högst 8 tecken (a-z, 0-9, . _ -).");
@@ -3018,6 +3102,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 if crate::mpls::loopback(m).is_none() {
                     bail!("mpls.loopback ska vara en IPv4-adress.");
+                }
+                if !m.loopback6.is_empty() && crate::mpls::loopback6_text(&m.loopback6).is_none() {
+                    bail!("mpls.loopback6 ska vara en IPv6-adress.");
                 }
                 if m.peers.iter().any(|p| p.parse::<std::net::Ipv4Addr>().is_err()) {
                     bail!("mpls.peers ska vara IPv4-adresser.");
@@ -4776,6 +4863,110 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                 }
             }
+            if let Some(n) = t.node_mut(id) {
+                if mqtt_service {
+                    if !n.creates_netns() {
+                        bail!("En MQTT-mäklare är en dator med egen namnrymd.");
+                    }
+                    if crate::iot::broker_service(n).is_none() {
+                        n.ns.services.insert(
+                            0,
+                            Service {
+                                kind: ServiceKind::Mqtt,
+                                engine: ServiceEngine::Mosquitto,
+                                https: service_https.unwrap_or(true),
+                                ..Service::default()
+                            },
+                        );
+                        parts.push("tjänsten blir en MQTT-mäklare".into());
+                    }
+                    if let Some(s) = n.ns.services.iter_mut().find(|s| s.kind == ServiceKind::Mqtt) {
+                        if let Some(a) = service_accounts {
+                            if let Some(x) = a.iter().find(|x| !crate::iot::user_ok(x.name.trim())) {
+                                bail!("\"{}\" är inget giltigt användarnamn.", x.name.trim());
+                            }
+                            s.accounts = a.clone();
+                            parts.push("mäklarens användare".into());
+                        }
+                        if let Some(v) = mqtt_anonymous {
+                            s.mqtt_anonymous = *v;
+                            parts.push("anonyma anslutningar".into());
+                        }
+                        if let Some(v) = mqtt_acl {
+                            s.mqtt_acl = v.clone();
+                            parts.push("ACL".into());
+                        }
+                        if let Some(v) = mqtt_rules {
+                            s.mqtt_rules = v.clone();
+                            parts.push("reglerna".into());
+                        }
+                    }
+                }
+                if let Some(word) = iot_kind.as_deref().map(str::trim) {
+                    if word.is_empty() {
+                        n.ns.iot = None;
+                        if matches!(n.appliance, Appliance::Sensor | Appliance::Styrdon) {
+                            n.appliance = Appliance::None;
+                        }
+                        parts.push("ingen IoT-enhet".into());
+                    } else {
+                        let Some(kind) = crate::iot::IotKind::from_word(word) else {
+                            bail!("Okänt slag av IoT-enhet: {word}.");
+                        };
+                        if n.kind != NodeKind::Pc {
+                            bail!("En IoT-enhet är en dator (Pc), inte {}.", n.kind.label());
+                        }
+                        n.ns.iot.get_or_insert_default().kind = kind;
+                        if n.appliance.is_none()
+                            || matches!(n.appliance, Appliance::Sensor | Appliance::Styrdon)
+                        {
+                            n.appliance = if kind.is_sensor() {
+                                Appliance::Sensor
+                            } else {
+                                Appliance::Styrdon
+                            };
+                        }
+                        parts.push(format!("IoT-enheten {}", kind.label()));
+                    }
+                }
+                if iot_broker.is_some()
+                    || iot_user.is_some()
+                    || iot_password.is_some()
+                    || iot_topic.is_some()
+                    || iot_interval.is_some()
+                {
+                    let Some(c) = &mut n.ns.iot else {
+                        bail!("Enheten är ingen IoT-enhet. Sätt iot_kind först.");
+                    };
+                    if let Some(v) = iot_broker {
+                        c.broker = v.trim().to_string();
+                        parts.push("mäklaren".into());
+                    }
+                    if let Some(v) = iot_user {
+                        let v = v.trim();
+                        if !(v.is_empty() || crate::iot::user_ok(v)) {
+                            bail!("\"{v}\" är inget giltigt användarnamn.");
+                        }
+                        c.user = v.to_string();
+                        parts.push("användaren".into());
+                    }
+                    if let Some(v) = iot_password {
+                        if !crate::iot::password_ok(v) {
+                            bail!("Lösenordet får vara högst 64 tecken utan styrtecken.");
+                        }
+                        c.password = v.clone();
+                        parts.push("MQTT-lösenordet".into());
+                    }
+                    if let Some(v) = iot_topic {
+                        c.topic = v.trim().to_string();
+                        parts.push("ämnet".into());
+                    }
+                    if let Some(v) = iot_interval {
+                        c.interval = (*v).min(crate::iot::INTERVAL_MAX);
+                        parts.push("intervallet".into());
+                    }
+                }
+            }
             Ok(format!(
                 "Ändrade \"{name}\": {}.",
                 if parts.is_empty() {
@@ -5087,6 +5278,46 @@ fn check_cidr(s: &str) -> anyhow::Result<()> {
         return Err(bad());
     }
     Ok(())
+}
+
+/// `set_acl` med `ipv6`: en IPv6-lista.
+fn set_acl6(
+    t: &mut Topology,
+    device: &str,
+    name: &str,
+    entries: Option<&[String]>,
+) -> anyhow::Result<String> {
+    use anyhow::{anyhow, bail};
+    let id = find_ns_node(t, device)?;
+    let name = name.trim();
+    if !crate::acl::name_ok(name) || crate::acl::number_kind(name).is_some() {
+        bail!(
+            "\"{name}\" är inget giltigt namn på en IPv6-access-lista (bokstäver, siffror, _ - ., inte bara siffror)."
+        );
+    }
+    let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+    let at = n.ns.acls6.iter().position(|a| a.name == name);
+    let Some(lines) = entries else {
+        let Some(at) = at else {
+            bail!("Det finns ingen IPv6-access-lista som heter {name}.");
+        };
+        n.ns.acls6.remove(at);
+        return Ok(format!("IPv6-access-listan {name} borttagen"));
+    };
+    let mut list = crate::acl::v6::Acl6 {
+        name: name.to_string(),
+        entries: Vec::new(),
+    };
+    for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+        let entry = crate::acl::v6::parse_entry(line).map_err(|e| anyhow!("{}: {e}", line.trim()))?;
+        list.insert(entry).map_err(anyhow::Error::msg)?;
+    }
+    let rows = list.entries.len();
+    match at {
+        Some(at) => n.ns.acls6[at] = list,
+        None => n.ns.acls6.push(list),
+    }
+    Ok(format!("IPv6-access-listan {name} har {rows} rader"))
 }
 
 /// En nod som har en egen namnrymd (och därmed rutter och tjänster).

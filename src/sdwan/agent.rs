@@ -510,7 +510,7 @@ fn measure(c: &Config, out: &mut impl Write) -> anyhow::Result<()> {
                 )?;
             }
         }
-        if evals % 2 == 0 {
+        if evals.is_multiple_of(2) {
             for (v, m) in links.iter_mut().zip(&metrics) {
                 for (l, m) in v.iter_mut().zip(m) {
                     l.history.push_back((m.loss as f32, m.latency as f32));

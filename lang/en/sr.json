@@ -1,6 +1,7 @@
 {
  "mpls.sr.policies behöver namn med bokstäver, siffror, - eller _.": "mpls.sr.policies need names with letters, digits, - or _.",
  "egna vägar (SR-policyer) med Segment Routing, i FRR": "explicit paths (SR policies) with Segment Routing, in FRR",
+ "zebra avslutades oväntat, FRR startas om i enheten": "zebra exited unexpectedly, FRR is restarted in the device",
  "pathd saknas, ingen SR-policy startas": "pathd is missing, no SR policy is started",
  "Gränssnitt mot kärnnätet": "Interfaces towards the core",
  "Segment Routing": "Segment Routing",
@@ -62,7 +63,6 @@
  "SR-policyn {pn} i `{name}` slutar inte med målets nod-SID, så paketen kan hamna fel.": "SR policy {pn} in `{name}` does not end with the destination's node SID, so packets may go wrong.",
  "Binding-SID {} i `{name}` ska ligga inom 16-{MAX_LABEL}, utanför SRGB och {}-{}.": "Binding SID {} in `{name}` must be within 16-{MAX_LABEL}, outside the SRGB and {}-{}.",
  "`{name}` har binding-SID {} i två policyer.": "`{name}` has binding SID {} in two policies.",
- "SR-policyn {pn} i `{name}`: \"{x}\" är inget IPv4-nät som 10.9.0.0/24.": "SR policy {pn} in `{name}`: \"{x}\" is not an IPv4 prefix like 10.9.0.0/24.",
  "`{name}` har både en statisk rutt och en SR-policy för {x}.": "`{name}` has both a static route and an SR policy for {x}.",
  "SR-policyn {pn} i `{name}`: VRF:en `{v}` har ingen VPN i MPLS.": "SR policy {pn} in `{name}`: VRF `{v}` has no VPN in MPLS.",
  "`{name}` ger VRF:en `{v}` två färger mot {}: en rutt kan bara ha en.": "`{name}` gives VRF `{v}` two colors towards {}: a route can only have one.",

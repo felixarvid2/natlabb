@@ -157,9 +157,12 @@ fn used<'a>(t: &Topology, n: &Node, i: &'a Isis) -> Vec<(&'a IsisIface, bool, bo
             let (_, addrs) = have.iter().find(|h| h.0 == x.iface.trim())?;
             let v4 = addrs.iter().any(|a| frr::prefix_of(a).is_some());
             let v6 = !n.ns.disable_ipv6
-                && addrs
+                && (addrs
                     .iter()
-                    .any(|a| frr::prefix6_of(a).is_some_and(|(ip, len)| !frr::is_link_local(ip) && len > 0));
+                    .any(|a| frr::prefix6_of(a).is_some_and(|(ip, len)| !frr::is_link_local(ip) && len > 0))
+                    // Kärnnätet för IPv6 med etiketter klarar sig med länklokala adresser.
+                    || crate::mpls::loopback6(n).is_some()
+                        && crate::mpls::core_ifaces(t, n).iter().any(|c| c == x.iface.trim()));
             (v4 || v6).then_some((x, v4, v6))
         })
         .collect()
@@ -231,8 +234,12 @@ pub fn conf(t: &Topology, n: &Node) -> Option<String> {
     if crate::evpn::of(n).and_then(crate::evpn::loopback).is_some()
         || crate::mpls::underlay_loopback(n).is_some()
     {
+        let six = match crate::mpls::loopback6(n) {
+            Some(_) => format!(" ipv6 router isis {TAG}\n"),
+            None => String::new(),
+        };
         out.push_str(&format!(
-            "interface lo\n ip router isis {TAG}\n isis passive\nexit\n"
+            "interface lo\n ip router isis {TAG}\n{six} isis passive\nexit\n"
         ));
     }
     let (l1, l2) = router_levels(i);

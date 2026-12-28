@@ -261,3 +261,86 @@ fn policyernas_lage_tolkas() {
     assert_eq!(live.policies.len(), 2);
     assert!(live.routes.is_empty());
 }
+
+/// Mallen med IS-IS och IPv6-loopbackar överallt.
+fn lab6() -> Topology {
+    let mut t = lab();
+    let ids: Vec<NodeId> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::mpls::of(n).is_some())
+        .map(|n| n.id)
+        .collect();
+    for (k, id) in ids.into_iter().enumerate() {
+        let isis = crate::isis::defaults(&t, t.node(id).unwrap());
+        let n = t.node_mut(id).unwrap();
+        n.ns.disable_ipv6 = false;
+        n.ns.routing.ospf = None;
+        n.ns.routing.isis = Some(isis);
+        let m = n.ns.routing.mpls.as_mut().unwrap();
+        m.loopback6 = format!("2001:db8:ff::{}", k + 1);
+    }
+    t
+}
+
+#[test]
+fn ipv6_far_egna_sid_och_vpnv6() {
+    let t = lab6();
+    assert_eq!(messages(&t, Severity::Error), "");
+    let isis = conf_of(&t, "pe1", "isisd");
+    let index = indices(&t)[&node(&t, "pe1").id];
+    for line in [
+        format!(
+            " segment-routing prefix 2001:db8:ff::1/128 index {}\n",
+            index + INDEX6
+        ),
+        "interface lo\n ip router isis".to_string(),
+        " ipv6 router isis".to_string(),
+    ] {
+        assert!(isis.contains(&line), "{line}\n{isis}");
+    }
+    let bgp = conf_of(&t, "pe1", "bgpd");
+    for line in [
+        " address-family ipv6 vpn\n",
+        " address-family ipv6 unicast\n",
+        "  redistribute kernel route-map NL-",
+    ] {
+        assert!(bgp.contains(line), "{line}\n{bgp}");
+    }
+    // IPv6-målets policy har ett eget namn (pathd kräver det).
+    let pathd = conf_of(&t, "pe1", "pathd");
+    assert!(
+        pathd.contains("endpoint 2001:db8:ff::5\n   name bakvagen-v6\n"),
+        "{pathd}"
+    );
+    assert!(
+        pathd.contains("endpoint 10.255.0.5\n   name bakvagen\n"),
+        "{pathd}"
+    );
+    // Utan IPv6-loopback: som förut.
+    let bgp = conf_of(&lab(), "pe1", "bgpd");
+    assert!(!bgp.contains("ipv6"), "{bgp}");
+}
+
+#[test]
+fn ipv6_loopbacken_kraver_isis_och_en_riktig_adress() {
+    let mut t = lab();
+    let id = node(&t, "pe1").id;
+    let n = t.node_mut(id).unwrap();
+    n.ns.disable_ipv6 = false;
+    n.ns.routing.mpls.as_mut().unwrap().loopback6 = "2001:db8:ff::1".into();
+    assert!(
+        messages(&t, Severity::Error).contains("kräver IS-IS"),
+        "{}",
+        messages(&t, Severity::Error)
+    );
+    t.node_mut(id)
+        .unwrap()
+        .ns
+        .routing
+        .mpls
+        .as_mut()
+        .unwrap()
+        .loopback6 = "fe80::1".into();
+    assert!(messages(&t, Severity::Error).contains("IPv6-loopbacken ska vara"));
+}

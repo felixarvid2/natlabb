@@ -49,7 +49,11 @@ fn list_edit(ui: &mut egui::Ui, salt: (&str, usize), list: &mut Vec<String>, wid
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| comma(list));
-    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
+    // I ett rutnät krymper fältet annars till rubrikens bredd.
+    let field = egui::TextEdit::singleline(&mut text)
+        .desired_width(width)
+        .min_size(egui::vec2(width, 0.0));
+    let r = ui.add(field);
     if r.changed() {
         *list = text
             .split(',')
@@ -378,7 +382,10 @@ fn users_tab(ui: &mut egui::Ui, topo: &Topology, c: &mut ZtConfig) {
         }
         ui.end_row();
         for (i, u) in c.users.iter_mut().enumerate() {
-            ui.add(egui::TextEdit::singleline(&mut u.name).desired_width(90.0));
+            let name = egui::TextEdit::singleline(&mut u.name)
+                .desired_width(90.0)
+                .min_size(egui::vec2(90.0, 0.0));
+            ui.add(name);
             list_edit(ui, ("zt_ug", i), &mut u.groups, 160.0);
             devices_edit(ui, ("zt_dev", i), &mut u.devices, topo);
             egui::ComboBox::from_id_salt(("zt_cert", i))

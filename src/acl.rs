@@ -3,6 +3,8 @@
 //! `established`, ICMP-typ, DSCP, `log`, anmärkningar, räknare per rad och det
 //! dolda `deny any` sist.
 //!
+//! IPv6-listorna finns i [`v6`].
+//!
 //! Listorna ligger i `NsConfig::acls` och bindningarna (en per gränssnitt och
 //! riktning) i `NsConfig::acl_bind`. Modulen skriver tabellen `natlabb_acl`
 //! (IPv4), som `plan` läser in med `nft` i routerns namnrymd:
@@ -22,6 +24,8 @@
 //!
 //! En bindning till en lista som inte finns, eller en lista utan regler,
 //! släpper igenom allt (som IOS).
+
+pub mod v6;
 
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
@@ -975,6 +979,11 @@ fn source_nat(t: &Topology, n: &Node, iface: &str) -> Option<Option<Ipv4Addr>> {
 /// Skriptet som `plan` läser in med `nft` i nodens namnrymd. Tomt = noden har
 /// ingen lista som filtrerar.
 pub fn script(t: &Topology, n: &Node) -> String {
+    script4(t, n) + &v6::script(t, n)
+}
+
+/// Skriptet för `ip natlabb_acl`.
+fn script4(t: &Topology, n: &Node) -> String {
     if !applies(n) || active(n).next().is_none() {
         return String::new();
     }
@@ -1084,9 +1093,11 @@ pub fn script(t: &Topology, n: &Node) -> String {
     s
 }
 
-/// Skriptet som tar bort tabellen (går även när den inte finns).
-pub fn delete_script() -> String {
-    format!("add table ip {TABLE}\ndelete table ip {TABLE}\n")
+/// Skriptet som tar bort tabellerna (går även när de inte finns). `v6`: även
+/// IPv6-tabellen, som en kärna utan IPv6 inte känner till.
+pub fn delete_script(v6: bool) -> String {
+    let one = |family: &str| format!("add table {family} {TABLE}\ndelete table {family} {TABLE}\n");
+    if v6 { one("ip") + &one("ip6") } else { one("ip") }
 }
 
 /// Kan noden ha access-listor?

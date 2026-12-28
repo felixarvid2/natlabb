@@ -191,6 +191,25 @@ fn andrad_telefon_startas_om() {
     assert!(lines.iter().any(|l| l.contains(pbx::SETUP_NAME)), "{lines:?}");
 }
 
+/// Telefonerna avanmäler sig hos växeln när de stoppas, så den stoppas sist.
+#[test]
+fn telefonerna_stoppas_fore_vaxeln() {
+    let t = (crate::templates::all()
+        .iter()
+        .find(|t| t.id == "telefoni")
+        .unwrap()
+        .build)();
+    let stops: Vec<String> = crate::plan::teardown_plan(&t)
+        .cmds()
+        .filter(|c| c.argv.iter().any(|a| a == crate::services::STOP_NAME))
+        .filter_map(|c| c.argv.last().cloned())
+        .collect();
+    let pbx = stops.iter().position(|s| s.contains("/s0/")).unwrap();
+    let phones: Vec<usize> = (0..stops.len()).filter(|i| stops[*i].contains("/tel/")).collect();
+    assert_eq!(phones.len(), 4, "{stops:?}");
+    assert!(phones.iter().all(|p| *p < pbx), "{stops:?}");
+}
+
 fn leg(sent: u64, lost_sent: u64, expected: u64, lost_received: u64) -> Leg {
     Leg {
         rtcp: true,

@@ -1,7 +1,4 @@
 {
- "Mätvärden ur Prometheus i det byggda nätet (kräver root). Utan --fraga visas larmen och de färdiga frågorna": "Metrics from Prometheus in the built network (needs root). Without --fraga the alerts and the ready-made queries are shown",
- "En fråga i PromQL, t.ex. natlabb_interface_up": "A PromQL query, e.g. natlabb_interface_up",
- "Tidsserie så många minuter bakåt (1-1440) i stället för värdet nu": "A time series this many minutes back (1-1440) instead of the current value",
  "Mätvärden…": "Metrics…",
  "mätvärdesprogrammen tar bara planens argument": "the metrics programs only take the plan's arguments",
  "Prometheus skript tar tjänstekatalogen och inställningarna": "the Prometheus script takes the service directory and the settings",
@@ -175,5 +172,8 @@
  "Mätt enhet": "Measured device",
  "Prober": "Probes",
  "Grafana på {} körs på en annan dator. Knappen Öppna Grafana når bara den här datorn.": "Grafana on {} runs on another computer. The Open Grafana button only reaches this computer.",
- "Grafana körs på en annan dator. Öppna den därifrån.": "Grafana runs on another computer. Open it from there."
+ "Grafana körs på en annan dator. Öppna den därifrån.": "Grafana runs on another computer. Open it from there.",
+ "Mätvärden ur Prometheus i det byggda nätet (kräver root). Utan --fraga visas larmen och de färdiga frågorna": "Metrics from Prometheus in the built network (needs root). Without --fraga the alerts and the ready-made questions are shown",
+ "En fråga i PromQL, t.ex. natlabb_interface_up": "A PromQL query, e.g. natlabb_interface_up",
+ "Tidsserie så många minuter bakåt (1-1440) i stället för värdet nu": "A time series this many minutes back (1-1440) instead of the current value"
 }

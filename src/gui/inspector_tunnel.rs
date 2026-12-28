@@ -41,6 +41,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                 ui.end_row();
                 text_row(ui, tr("Till (underlag)"), &mut g.remote, "203.0.113.2", false);
                 text_row(ui, tr("Inre adress"), &mut g.address, "10.255.0.1/30", false);
+                text_row(ui, tr("Inre IPv6"), &mut g.address6, "fd00:ff::1/64", false);
                 ui.label(tr("Nyckel"));
                 ui.add(routing::auto(&mut g.key, u32::MAX, "ingen").speed(1.0))
                     .on_hover_text(tr("0 = ingen nyckel. Samma i båda ändar."));
@@ -119,6 +120,7 @@ fn dmvpn_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]
             dev_combo(ui, ("dmvpn_src", id), &mut d.local, ifaces, 90.0);
             ui.end_row();
             text_row(ui, tr("Inre adress"), &mut d.address, "10.255.0.2/24", false);
+            text_row(ui, tr("Inre IPv6"), &mut d.address6, "fd00:ff::2/64", false);
             if d.role == Role::Spoke {
                 text_row(
                     ui,
@@ -212,6 +214,17 @@ pub(super) fn live_section(
                     dmvpn::nhrp_argv(&n.name),
                     "nhrpd svarade inte med något.",
                 );
+                if dmvpn::built(topo, n).is_some_and(|b| b.address6.is_some()) {
+                    ui.label(RichText::new("IPv6").strong());
+                    read(
+                        ui,
+                        info,
+                        actions,
+                        format!("nhrp6:{id:?}"),
+                        dmvpn::nhrp6_argv(&n.name),
+                        "nhrpd svarade inte med något.",
+                    );
+                }
                 if gre::uses_ipsec(n) {
                     ui.label(RichText::new(tr("IPsec (SA)")).strong());
                     read(

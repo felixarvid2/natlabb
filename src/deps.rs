@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 70] = [
+static TOOLS: [Tool; 71] = [
     tool(
         "ip",
         "iproute2",
@@ -343,6 +343,12 @@ static TOOLS: [Tool; 70] = [
         false,
     ),
     tool("baresip", "baresip", "kör IP-telefonerna i labben", false),
+    tool(
+        "mosquitto",
+        "mosquitto",
+        "kör MQTT-mäklaren för IoT-labbar",
+        false,
+    ),
     tool(
         "openssl",
         "openssl",

@@ -13,6 +13,7 @@ mod graphs;
 mod inspector;
 mod inspector_switch;
 mod inspector_vmsys;
+pub mod iot_win;
 mod kommandorad_win;
 mod machines_win;
 mod matvarden_win;

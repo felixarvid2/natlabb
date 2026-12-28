@@ -692,6 +692,15 @@ fn set_device(
         phone_pbx: None,
         service_roas: None,
         suggest_roas: None,
+        iot_kind: None,
+        iot_broker: None,
+        iot_user: None,
+        iot_password: None,
+        iot_topic: None,
+        iot_interval: None,
+        mqtt_anonymous: None,
+        mqtt_acl: None,
+        mqtt_rules: None,
         dot1x_address: None,
         dot1x_server: None,
         dot1x_secret: None,
@@ -2358,7 +2367,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Access-listan på `iface` i riktningen, när den stoppar pingen: (listan,
-    /// raden). IPv4 och tillståndslöst, så svaren prövas också.
+    /// raden). Tillståndslöst, så svaren prövas också.
     fn acl_stops(
         &self,
         n: NodeId,
@@ -2368,6 +2377,12 @@ impl<'a> Ctx<'a> {
         dst: IpAddr,
         reply: bool,
     ) -> Option<String> {
+        if let (IpAddr::V6(src), IpAddr::V6(dst)) = (src, dst) {
+            let list = crate::acl::v6::bound(self.t.node(n)?, iface, out)?;
+            let packet = crate::acl::v6::Packet6::icmp(src, dst, if reply { 129 } else { 128 });
+            let hit = list.check(&packet);
+            return (!hit.permit).then(|| crate::acl::v6::blocked(list, iface, out, hit));
+        }
         let (IpAddr::V4(src), IpAddr::V4(dst)) = (src, dst) else {
             return None;
         };
@@ -4680,6 +4695,16 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
                 vec![],
                 "Tillåt UDP 5060 och ljudportarna 10000-10099 och 16384-16483.",
+                vec![],
+            ),
+        );
+    }
+    // MQTT mellan IoT-enheterna och mäklaren.
+    for (node, message) in crate::iot::blocked(t) {
+        out.push(
+            finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
+                vec![],
+                "Tillåt TCP till mäklarens port (1883, eller 8883 med TLS).",
                 vec![],
             ),
         );
@@ -7157,6 +7182,58 @@ mod tests {
         assert!(find(&tr, Problem::Firewall).message.contains("101 out på"));
         let t = with_acl(&["permit ip any any"], &to_pc2, true);
         let tr = trace(&t, id(&t, "pc1"), to, None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{tr:?}");
+    }
+
+    #[test]
+    fn ipv6_listan_stoppar_pingen_och_namnges() {
+        let mut t = routed();
+        let r = id(&t, "r1");
+        let ifaces = crate::frr::interfaces(&t, t.node(r).unwrap());
+        let to_pc2 = ifaces[1].0.clone();
+        for l in &mut t.links {
+            for e in [&mut l.a, &mut l.b] {
+                let Some(v4) = e
+                    .iface
+                    .addrs
+                    .first()
+                    .map(|a| a.split('/').next().unwrap().to_string())
+                else {
+                    continue;
+                };
+                let w: Vec<&str> = v4.split('.').collect();
+                e.iface.addrs.push(format!("2001:db8:{}::{}/64", w[2], w[3]));
+            }
+        }
+        for n in &mut t.nodes {
+            n.ns.disable_ipv6 = false;
+            if let Some(g) = n.ns.gateway.split('.').nth(2).map(str::to_string) {
+                n.ns.gateway6 = format!("2001:db8:{g}::1");
+            }
+        }
+        let n = t.node_mut(r).unwrap();
+        let mut list = crate::acl::v6::Acl6 {
+            name: "SEX".into(),
+            entries: Vec::new(),
+        };
+        list.insert(crate::acl::v6::parse_entry("permit tcp any any eq 80").unwrap())
+            .unwrap();
+        n.ns.acls6 = vec![list];
+        n.ns.acl6_bind = vec![crate::acl::AclBind {
+            iface: to_pc2,
+            out: true,
+            acl: "SEX".into(),
+        }];
+        let tr = trace(&t, id(&t, "pc1"), "2001:db8:2::10", None).unwrap();
+        let f = find(&tr, Problem::Firewall);
+        assert!(
+            f.message.contains("IPv6-access-listan SEX out på")
+                && f.message.contains("det dolda deny ipv6 any any"),
+            "{}",
+            f.message
+        );
+        // IPv4 går fram.
+        let tr = trace(&t, id(&t, "pc1"), "10.0.2.10", None).unwrap();
         assert_eq!(tr.outcome, Outcome::Reached, "{tr:?}");
     }
 

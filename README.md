@@ -195,6 +195,28 @@ används inte, eftersom den visar datorns egna värden i varje namnrymd.
 Mallen **Mätvärden med Prometheus och Grafana** visar allt. Exporten till Ansible och containerlab tar inte med
 mätvärdena eller Grafanas paneler och säger det.
 
+## IoT-nät med MQTT
+
+Mallen **IoT-nät med MQTT** har en mäklare, två sensorer och två styrdon i ett eget VLAN bakom en brandvägg.
+
+- **Mäklaren** är Mosquitto i datorns namnrymd, körd som en vanlig användare med egna filer under tjänstens katalog. Port 1883, eller 8883 med ett certifikat från labbets CA (**TLS** på tjänsten). Användare med lösenord, ACL per användare (ämnesmönster, läsa eller skriva) och anonyma anslutningar av eller på. Lösenorden hashas hos mäklaren, filerna kan bara ägaren läsa och de visas inte i förhandsvisningen eller loggarna.
+- **Sensorer** (temperatur, fukt, rörelse, effekt) skickar påhittade mätvärden som JSON till `iot/<namn>/data`. **Styrdon** (lampa, fläkt, lås, ventil) tar kommandon på `iot/<namn>/cmd` och skickar sitt läge till `iot/<namn>/state`. Båda skickar `online` till `iot/<namn>/status`, och mäklaren skickar `offline` åt en enhet som försvinner (sista viljan). Klienten är en egen liten MQTT 3.1.1 i programmet (`natlabb iot-agent`), som lämnar root innan den tolkar något paket.
+- **Regler** ställs in på mäklaren: när en sensors värde är över, under eller lika med ett värde skickas ett kommando till ett styrdon. Kommandot skickas när villkoret blir sant, inte vid varje mätning.
+- Fönstret **IoT** (Ctrl+K) visar enheterna med läge, senaste värdet och en kurva, knappar för kommandon och meddelandeloggen med filter på ämnet.
+
+```
+sudo natlabb iot labb.json [--json]
+sudo natlabb iot labb.json --till las --kommando unlock
+```
+
+AI-klienter har `natlabb_iot` och `natlabb_iot_command`.
+
+I mallen får kontoret nå mäklaren och enheterna, medan IoT-nätet bara når mäklarens TCP-port 8883, varken kontoret eller Internet. Kontrollen av nätet varnar för enheter utan mäklare, okända användare, ACL som stoppar enhetens eget ämne, anonyma anslutningar, avsaknad av TLS, en brandvägg eller access-lista som stoppar porten och IoT-enheter i samma nät som kontorsdatorerna.
+
+Begränsningar: bara IPv4, en mäklare per dator och en dator (inte delade labb), bara QoS 0 och 1, inga bryggor mellan mäklare. Enheter i samma VLAN når varandra. Lösenorden skickas kodade (base64) till de fasta skripten och syns därför för den som kan läsa processlistan medan nätet byggs, precis som för andra tjänster. Ansible- och containerlab-exporten sätter inte upp IoT-nätet.
+
+Kräver paketet `mosquitto`. Paketet startar en egen tjänst på datorn; Nätlabb använder den inte (`sudo systemctl disable --now mosquitto` stänger av den).
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1229,7 +1251,27 @@ interface eth1
 - `ip nat inside source list X` översätter bara det listan X tillåter.
 - Vägspårningen, paketflödet och feltestet säger vilken lista och rad som stoppade paketet, också på vägen tillbaka. Cisco-importen tar med listorna. Mallen "Access-listor: bara webben släpps fram" visar ett exempel.
 
-Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Begränsningar: bara IPv4 (`ipv6 access-list` finns inte); om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Listorna för IPv6 ligger i tabellen `ip6 natlabb_acl`. Begränsningar: om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+
+### IPv6-access-listor
+
+Som på IOS är de alltid namngivna och läggs på med `ipv6 traffic-filter`. Ett gränssnitt kan ha en IPv4- och en IPv6-lista åt varje håll.
+
+```
+ipv6 access-list TILL-WEBB6
+ permit tcp any host 2001:db8:2::10 eq 80
+ permit icmp any any echo-request
+ deny ipv6 any any log
+interface Gi0/1
+ ipv6 traffic-filter TILL-WEBB6 out
+```
+
+- Före det dolda `deny ipv6 any any` släpps `nd-na` och `nd-ns`, så att grannfrågorna fungerar. En egen `deny ipv6 any any` går före dem, precis som på en router. Annonser och förfrågningar om routrar (RA/RS), MLD och OSPFv3 släpps inte av sig själva.
+- Adresser skrivs `any`, `host X` eller `PREFIX/LÄNGD`. Radnumret kan stå först eller som `sequence N`.
+- Protokollet känns igen även efter utökningshuvuden. Nekade paket får ICMPv6 "administratively prohibited".
+- `show ipv6 access-list` visar träffarna, `clear ipv6 access-list` nollställer dem.
+- Listorna följer med i vägspårningen, paketflödet, feltestet, rapporten, MCP (`set_acl` och `set_access_group` med `ipv6`) och Cisco-importen. Junos `family inet6 filter` importeras inte.
+- Med NAT66 på gränssnittet kastas paket som en `out`-lista nekar utan ICMP-svar.
 
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
@@ -1346,13 +1388,19 @@ Så här håller en operatör sina kunder isär. **P**-routrarna inne i nätet o
 
 Kryssa i **MPLS** i routerns routingdel och ange en loopback-adress och kärnnätets gränssnitt. I en PE anger du också de andra PE-routrarnas loopbackar och en rad per kund (VRF, RD och vid behov import och export). Sätt MTU 1508 på kärnnätets länkar, annars får kundens paket på 1500 byte inte plats. Paketflödet visar var etiketterna sätts på, byts och tas bort, och en observerad ping visar numren. Live-läget visar LDP-grannarna, etikettabellen (LFIB) och VPN-rutterna. Med `natlabb mcp`: fältet `mpls`. Mallen **MPLS L3VPN för två kunder** har två kunder med samma adresser.
 
-Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), bara IPv4, ingen RSVP-TE (se Segment Routing nedan), ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), kärnans BGP-sessioner och PE-grannar är IPv4 (IPv6 se nedan), ingen RSVP-TE (se Segment Routing nedan), ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+
+**IPv6 (6VPE).** Ge varje MPLS-router även en **Loopback IPv6** (t.ex. `2001:db8:ff::1`) och kör IS-IS som underlag: då får IPv6 egna etiketter i kärnan (LDP för IPv6, eller IPv6-SID med Segment Routing), PE-routrarna byter även kundernas IPv6-rutter med VPNv6 och kunderna kan ha IPv6-adresser. Kärnans länkar behöver inga egna IPv6-adresser. Med OSPF säger valideringen ifrån, för OSPFv3 delar inte ut etiketter i FRR, och med bara IPv4-kärna läggs VPNv6-rutterna inte in i kärnan (mätt med FRR 8.4 och 10.7). Vägspårningen visar stacken även för IPv6.
+
+SRv6 används inte: FRR 10.7 installerar SID:en i IS-IS (locator, End och End.X) men FRR 8.4, som CI har, kan det inte, och BGP-tjänster över SRv6 är inte provade.
 
 ### Segment Routing
 
 I stället för LDP kan OSPF eller IS-IS dela ut etiketterna själva. Välj **Segment Routing** vid **Etiketter** i routerns MPLS-del (i alla MPLS-routrar: en blandning med LDP-grannar är ett fel). Varje router får ett **nod-SID**: ett index i etikettblocket SRGB (16000-23999 om inget annat anges). Etiketten till routern med index 3 är då 16003 i hela nätet. Utan angivet index väljs det ur ritningen. L3VPN fungerar som med LDP, utan `ldpd`.
 
-En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den har ett namn, ett mål (en annan router), en färg, en segmentlista (routernamn eller etikettnummer, t.ex. `p2 p3 pe2`) och eventuellt en preferens: flera rader med samma mål och färg är kandidater, och den högsta vinner. Den används av VPN-rutterna i de VRF:er du anger, av statiska IPv4-nät och av ett **binding-SID**, en etikett som leder in i policyn. Går första steget inte att nå är policyn nere och trafiken går den vanliga vägen. FRR 8.4 räknar inte om en policy när vägen till första steget byts, så Nätlabb lägger om policyerna när IGP:ns etiketter har ändrats och sedan stått stilla några sekunder. Med FRR 10 startas då också routerns BGP-sessioner om, för annars kan en färgad VPN-rutt bli kvar utanför policyn. Ett kort avbrott i trafiken kan märkas.
+Med **Loopback IPv6** får routern dessutom ett IPv6-SID med index 1000 högre än IPv4-SID:et (index 3 ger 16003 för IPv4 och 17003 för IPv6 med SRGB från 16000). En SR-policy gäller då även IPv6-rutterna i sina VRF:er och statiska IPv6-nät.
+
+En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den har ett namn, ett mål (en annan router), en färg, en segmentlista (routernamn eller etikettnummer, t.ex. `p2 p3 pe2`) och eventuellt en preferens: flera rader med samma mål och färg är kandidater, och den högsta vinner. Den används av VPN-rutterna i de VRF:er du anger, av statiska nät och av ett **binding-SID**, en etikett som leder in i policyn. Går första steget inte att nå är policyn nere och trafiken går den vanliga vägen. FRR 8.4 räknar inte om en policy när vägen till första steget byts, så Nätlabb lägger om policyerna när IGP:ns etiketter har ändrats och sedan stått stilla några sekunder. Med FRR 10 startas då också routerns BGP-sessioner om, för annars kan en färgad VPN-rutt bli kvar utanför policyn. Ett kort avbrott i trafiken kan märkas.
 
 Vägspårningen och paketflödet visar etikettstacken hopp för hopp. Live-läget visar nod-SID:en, LFIB och policyerna med läge och orsak. Kommandoraden har `show segment-routing mpls`, `show segment-routing traffic-eng policy`, `show mpls forwarding-table` och `segment-routing mpls` under `router ospf`. Med `natlabb mcp`: fältet `mpls.sr`. Mallen **Segment Routing med L3VPN** har en kort och en lång väg, och en policy som skickar kunden bla den långa.
 
@@ -1481,7 +1529,9 @@ interface Tunnel0
 
 Tunneln får MTU 1476 (1472 med nyckel, 1400 med IPsec) och MSS kläms på TCP genom den. **Kryptera med IPsec** krypterar GRE-paketen mellan de två adresserna (strongSwan i transportläge); en nod kan inte samtidigt ha en IPsec-gateway. Spårningen och paketflödet visar det yttre och det inre huvudet, och säger till om vägen till tunnelns andra ände går genom tunneln själv (rekursiv routing, så att tunneln går upp och ner). Mallen **GRE-tunnel mellan två kontor** visar allt. Kräver kärnmodulen `ip_gre`.
 
-Gränser: ingen VRF för tunneln, bara IPv4, och Cisco-importen hoppar över tunnelgränssnitt.
+**IPv6 i tunneln.** Ange även **Inre IPv6** (t.ex. `fd00:1::1/64`, i kommandoraden `ipv6 address`) så går IPv6 i samma tunnel, med statiska rutter, OSPFv3 eller BGP.
+
+Gränser: ingen VRF för tunneln, underlaget är IPv4 (kärnan klarar `ip6gre`, men Nätlabb bygger det inte), och Cisco-importen hoppar över tunnelgränssnitt.
 
 ## DMVPN
 
@@ -1489,7 +1539,9 @@ DMVPN (fas 3) binder ihop många kontor utan att varje par behöver en egen tunn
 
 Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamma nätet, källa, navets adresser hos kontoren, nät-id, nyckel, NHRP-lösenord, giltighet och IPsec), med `set_device dmvpn` eller i kommandoraden (`interface Tunnel0`, `tunnel mode gre multipoint`, `ip nhrp ...`, `show ip nhrp`, `show dmvpn`). Kör OSPF på `dmvpn0` (punkt-till-multipunkt) eller statiska rutter via navet. Spårningen säger att första paketet går via navet och sedan direkt, och att nya genvägar inte kan bildas när navet är nere (de som finns lever tills giltigheten gått ut). Mallen **DMVPN med ett nav och tre kontor** visar allt. Kräver paketet `frr` och kärnmodulerna `ip_gre`, `nfnetlink_log` och `nft_log`.
 
-Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
+**IPv6 i tunneln.** Ge navet och kontoren en **Inre IPv6** i ett gemensamt nät (t.ex. `fd00:ff::1/64`): kontoren registrerar båda adresserna hos navet, och IPv6 går över samma IPv4-underlag. **IPv6 mellan två kontor går alltid via navet**: `nhrpd` i FRR 8.4 och 10.7 bildar inga genvägar för IPv6 (frågan når det andra kontoret men svaret kommer aldrig fram), så Nätlabb ber inte om dem. `show ipv6 nhrp` och panelen visar cachen. Ruttningen för IPv6 är statiska rutter via navet eller BGP: OSPFv3 får inga grannar, för tunneln har medvetet ingen länklokal adress (med en sådan registrerar `nhrpd` i FRR 8.4 inte den globala).
+
+Gränser: ett nav per nät, IPv4 som underlag (`nhrpd` skickar ingenting över `ip6gre`) och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
 
 ## SD-WAN
 
@@ -1984,7 +2036,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 45 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 47 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2037,6 +2089,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
 | `show dmvpn` | >, # | router | DMVPN-grannarna |
 | `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
+| `show ipv6 nhrp` | >, # | router | NHRP-cachen för IPv6 |
 | `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
 | `show sdwan` | >, # | router | SD-WAN: tunnlar och vald väg |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
@@ -2070,6 +2123,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
 | `show ip interface [<if>]` | >, # | båda | Gränssnitt med access-listor |
 | `clear access-list counters` | # | båda | Nollställ träffräknarna |
+| `show ipv6 access-list [<name>]` | >, # | båda | IPv6-access-listorna med träffar |
+| `clear ipv6 access-list [<name>]` | # | båda | Nollställ IPv6-räknarna |
 | `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
@@ -2137,6 +2192,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip access-list {standard\|extended} <name>` | config | båda | Gå in i en namngiven access-lista |
 | `no ip access-list {standard\|extended} <name>` | config | båda | Ta bort en access-lista |
 | `ip access-list resequence <name> <num> <num>` | config | båda | Numrera om raderna |
+| `ipv6 access-list <name>` | config | router | Gå in i en IPv6-access-lista |
+| `no ipv6 access-list <name>` | config | router | Ta bort en IPv6-access-lista |
+| `sequence <num> {permit\|deny\|remark} <line>` | config-nacl | båda | En rad med radnummer (IPv6) |
+| `no sequence <num>` | config-nacl | båda | Ta bort en rad (IPv6) |
+| `ipv6 traffic-filter <name> {in\|out}` | config-if, config-if (vlan) | båda | Lägg en IPv6-access-lista på gränssnittet |
+| `no ipv6 traffic-filter <name> {in\|out}` | config-if, config-if (vlan) | båda | Ta bort IPv6-access-listan |
 | `permit <line>` | config-nacl | båda | Tillåt det som matchar |
 | `deny <line>` | config-nacl | båda | Neka det som matchar |
 | `remark <line>` | config-nacl | båda | En anmärkning i listan |
@@ -2361,11 +2422,27 @@ En **Kubernetes-nod** (paletten) är en container som kör k3s: en nod per enhet
 
 - **Appar.** Namn, avbild, repliker, port och eventuellt NodePort. Nätlabb skriver manifestet själv; egen YAML går inte. Att lägga till, skala eller ta bort en app startar inte om klustret.
 - **Avbilder.** Saknade avbilder hämtas på datorn när nätet byggs (med ditt godkännande), sparas i `/var/lib/natlabb/k8s/avbilder` och läggs in i noderna. Själva labbet behöver inget internet. Poddar kan därför bara använda avbilder som står bland apparna.
-- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`.
+- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`. `natlabb_kubernetes` i AI-kopplingen läser samma sak och kan prova en app mot en annan.
 - **Fel.** Dra ur en nods kabel (eller kör ett feltest på den): efter någon minut är noden `NotReady`, och poddarna flyttas efter 300 sekunder (**Flytta poddar efter** ändrar det).
 - **Behov.** Räkna med 1 GB minne för servern och 0,5 GB per agent (uppmätt i tomgång: ungefär 450 MB för servern och 130 till 190 MB per agent), och 250 till 300 MB disk per nod. Kärnan behöver `overlay`, `br_netfilter`, `vxlan`, `nf_conntrack` och iptables eller nftables.
 
-**Det här går inte:** bara en server per kluster (ingen etcd-replikering), bara versionen i listan, inga egna manifest, ingen Ingress, LoadBalancer eller lagring (traefik, servicelb, local-storage och metrics-server är avstängda), noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
+### Flera servrar
+
+Ett kluster har en, tre eller fem servrar. Med flera startar den första i ritningen k3s inbyggda etcd (`--cluster-init`) och de andra ansluter till den. Mer än hälften av servrarna måste svara (**kvorum**), annars går klustret inte att ändra: tre servrar tål att en stannar, fem att två stannar. Två eller fyra servrar går att bygga men ger en varning, eftersom de inte tål fler fel än en och tre. Agenterna ansluter till den första servern och får sedan alla servrars adresser. Fönstret Kubernetes och panelen visar hur många servrar som är redo. Mallen **Kubernetes med tre servrar** har tre servrar och en agent och behöver ungefär 4 GB minne.
+
+Att lägga till eller ta bort en agent, eller gå från tre till fem servrar, lämnar klustret igång. Ändras en server som redan finns (till exempel dess adress), eller går klustret från en till flera servrar, byggs hela klustret om.
+
+### Ingress, regler och lagring
+
+Mallen **Kubernetes: Ingress, regler och lagring** har en server och tre appar.
+
+- **Ingress.** Ge en app ett **värdnamn** (och eventuellt en sökväg). Då startar Nätlabb traefik, samma avbild som k3s har med sig, som en egen DaemonSet på port 80 på varje nod. Den inbyggda traefik startas med Helm och kräver ytterligare två avbilder, därför används inte den. Från en dator utanför: `curl -H 'Host: web.lab' http://10.60.0.11/`. Sökvägen skickas vidare oförändrad till appen. Det finns ingen TLS.
+- **Regler (NetworkPolicy).** Per app: nås av **alla i klustret**, **bara valda appar** eller **ingen app**. Med ett värdnamn släpps Ingressen också in. Reglerna gäller trafik in till appen, inte vart den själv får gå. En begränsad app går inte säkert att nå på NodePort. Fönstret Kubernetes visar vem som får nå vad, och **Prova** gör ett riktigt försök från en podd till en annan (`wget` i avbilden) och säger om det gick och vad ritningen säger. Samma sak med `sudo natlabb k8s-prova FIL k3s gast db`.
+- **Volymer (local-path).** En app kan få en volym med storlek och sökväg i containern. Filerna **finns kvar när appen eller podden startas om**, men **försvinner när nätet rivs** och när klustret byggs om: de ligger i nodens datakatalog. Storleken begränsar inte vad som skrivs, och en ändrad storlek ger en ny, tom volym. Med flera repliker hamnar alla på samma nod.
+
+Den **första** regeln eller volymen i ett byggt kluster slår på k3s policykontroll respektive local-path på servrarna, och då byggs klustret om (data försvinner). Därefter ändras regler, volymer och värdnamn utan omstart.
+
+**Det här går inte:** bara versionen i listan, inga egna manifest, ingen LoadBalancer eller TLS, ingen metrics-server, noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
 
 ## Ett labb över flera datorer
 

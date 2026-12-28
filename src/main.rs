@@ -100,6 +100,18 @@ enum Command {
         #[arg(last = true, required = true)]
         args: Vec<String>,
     },
+    /// Provar på riktigt om en app i ett byggt Kubernetes-kluster når en annan,
+    /// och säger vad ritningen säger. Kräver root.
+    K8sProva {
+        /// Labbfilen.
+        file: PathBuf,
+        /// Klustrets namn (oftast `k3s`).
+        cluster: String,
+        /// Appen försöket görs från (avbilden behöver wget).
+        from: String,
+        /// Appen försöket går till.
+        to: String,
+    },
     /// Filer och brev som filservrar och e-postservrar har sparat (kräver root).
     Data {
         #[command(subcommand)]
@@ -509,6 +521,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// IoT: sensorer och styrdon i det byggda nätet, deras värden, eller ett
+    /// kommando till ett styrdon (kräver root för kommandon).
+    Iot {
+        file: PathBuf,
+        /// Styrdonet som får kommandot.
+        #[arg(long = "till", requires = "command")]
+        to: Option<String>,
+        /// Kommandot: on, off, lock, unlock, open eller close.
+        #[arg(long = "kommando", requires = "to")]
+        command: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Zero trust: vem får öppna vad genom åtkomstgatewayen, och vad den har
     /// beslutat i det byggda nätet (kräver root).
     Zerotrust {
@@ -582,6 +608,9 @@ enum Command {
     /// Intern: gör talet en IP-telefon skickar.
     #[command(hide = true, name = "telefon-ljud")]
     TelefonLjud { dir: String, number: String },
+    /// Intern: IoT-enheternas klient och regelmotor i en namnrymd.
+    #[command(hide = true, name = "iot-agent")]
+    IotAgent { args: Vec<String> },
     /// Intern: trafikgeneratorns klient i en enhets namnrymd.
     #[command(hide = true, name = "trafik-klient")]
     TrafikKlient,
@@ -1158,6 +1187,38 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn k8s_prova(file: &std::path::Path, cluster: &str, from: &str, to: &str) -> anyhow::Result<()> {
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb k8s-prova FIL KLUSTER FRÅN TILL");
+        }
+        let t = Topology::load(file)?;
+        let run = |argv: Vec<String>| {
+            if let Err(e) = natlabb::allow::check(&argv) {
+                return natlabb::exec::Output {
+                    code: None,
+                    stdout: String::new(),
+                    stderr: e,
+                };
+            }
+            match std::process::Command::new(&argv[0]).args(&argv[1..]).output() {
+                Ok(o) => natlabb::exec::Output {
+                    code: o.status.code(),
+                    stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                },
+                Err(e) => natlabb::exec::Output {
+                    code: None,
+                    stdout: String::new(),
+                    stderr: e.to_string(),
+                },
+            }
+        };
+        let p = natlabb::k8s::probe(&t, cluster, from, to, &run)
+            .map_err(|e| anyhow::anyhow!(trl(&e).into_owned()))?;
+        println!("{}", trl(&p.message));
+        Ok(())
+    }
+
     fn container(cmd: ContainerCmd) -> anyhow::Result<()> {
         use natlabb::model::Engine;
         match cmd {
@@ -1587,6 +1648,12 @@ mod natlabb_cli {
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
             Command::Kubectl { file, cluster, args } => kubectl(&file, &cluster, args),
+            Command::K8sProva {
+                file,
+                cluster,
+                from,
+                to,
+            } => k8s_prova(&file, &cluster, &from, &to),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
@@ -1920,6 +1987,13 @@ mod natlabb_cli {
                 device,
                 json,
             } => zerotrust(&file, &probe, device.as_deref(), json),
+            Command::IotAgent { args } => natlabb::iot::agent::main(&args),
+            Command::Iot {
+                file,
+                to,
+                command,
+                json,
+            } => iot(&file, to.as_deref(), command.as_deref(), json),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -2091,6 +2165,36 @@ mod natlabb_cli {
         } else {
             for line in view::lines(&answer) {
                 say!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+    fn iot(
+        file: &std::path::Path,
+        to: Option<&str>,
+        command: Option<&str>,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::iot::{self, state};
+        let t = load_checked(file)?;
+        only_here(&t, "IoT")?;
+        if !iot::used(&t) {
+            bail!("Ritningen har inga IoT-enheter.");
+        }
+        if let (Some(to), Some(command)) = (to, command) {
+            if !is_root() {
+                bail!("Kör med sudo: sudo natlabb iot FIL --till ENHET --kommando on");
+            }
+            state::send(&natlabb::speedtest::run_local, &t, to, command).map_err(anyhow::Error::msg)?;
+            say!("{}", trf(format!("Skickade {command} till {to}.")));
+            return Ok(());
+        }
+        let r = state::read(&natlabb::speedtest::run_local, &t);
+        if json {
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        } else {
+            for line in r.lines() {
+                println!("{}", trl(&line));
             }
         }
         Ok(())

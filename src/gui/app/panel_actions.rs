@@ -50,6 +50,7 @@ impl App {
                 InspectorAction::OpenZeroTrust => self.zt.win.open = true,
                 InspectorAction::Kommandorad(n) => self.term.win.open(n),
                 InspectorAction::Telefoni(n) => self.voip_open(Some(n)),
+                InspectorAction::OpenIot => self.iot_open(),
                 InspectorAction::StartVm(n) => self.vm_start(n, None),
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),
                 InspectorAction::StopVm(n) => self.vm_stop(n),

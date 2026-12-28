@@ -1832,6 +1832,39 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
                 painter.line_segment([pos2(x, c.y + s * 0.03), pos2(x, c.y + s * 0.09)], st);
             }
         }
+        Appliance::Mqttmaklare => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En punkt med tre ringar: den som tar emot och skickar vidare.
+            let c = rect.center() + vec2(0.0, -s * 0.07);
+            let st = Stroke::new((s * 0.03).max(1.0), color);
+            painter.circle_filled(c, s * 0.03, color);
+            painter.circle_stroke(c, s * 0.07, st);
+            painter.circle_stroke(c, s * 0.12, st);
+        }
+        Appliance::Sensor => {
+            let s = rect.width().min(rect.height());
+            let c = rect.center();
+            let st = Stroke::new((s * 0.04).max(1.0), color);
+            // En mätare: punkten och vågorna runt den.
+            painter.circle_filled(c, s * 0.07, color);
+            painter.circle_stroke(c, s * 0.2, st);
+            painter.circle_stroke(c, s * 0.32, st);
+        }
+        Appliance::Styrdon => {
+            let s = rect.width().min(rect.height());
+            let c = rect.center();
+            let st = Stroke::new((s * 0.04).max(1.0), color);
+            // En lampa: kula, sockel och strålar.
+            let top = c + vec2(0.0, -s * 0.08);
+            painter.circle_stroke(top, s * 0.18, st);
+            let base = Rect::from_center_size(c + vec2(0.0, s * 0.18), vec2(s * 0.16, s * 0.12));
+            painter.rect_stroke(base, 1.0, st, egui::StrokeKind::Middle);
+            for dx in [-1.0, 0.0, 1.0] {
+                let a = top + vec2(dx * s * 0.2, -s * if dx == 0.0 { 0.22 } else { 0.14 });
+                painter.line_segment([a, a + vec2(dx * s * 0.08, -s * 0.07)], st);
+            }
+        }
         Appliance::Iptelefon => {
             let s = rect.width().min(rect.height());
             let c = rect.center();

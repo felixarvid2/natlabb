@@ -47,6 +47,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(p) = &mut n.ns.phone {
             f(&mut p.password);
         }
+        if let Some(c) = &mut n.ns.iot {
+            f(&mut c.password);
+        }
         for s in &mut n.ns.services {
             for v in [
                 &mut s.db_password,
@@ -261,6 +264,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             dmvpn,
             ap,
             phone_password,
+            iot_password,
             ..
         } => {
             let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
@@ -286,6 +290,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 (dot1x_secret, n.switch.dot1x.as_ref().map(|d| d.secret.as_str())),
                 (nft, Some(n.ns.nft.as_str())),
                 (phone_password, n.ns.phone.as_ref().map(|p| p.password.as_str())),
+                (iot_password, n.ns.iot.as_ref().map(|c| c.password.as_str())),
             ] {
                 if let Some(f) = field {
                     back(f, stored);
@@ -620,6 +625,8 @@ pub(crate) mod tests {
         t.link_mut(l).unwrap().b.iface.wifi = Some(login);
         let phone = t.add_appliance(Appliance::Iptelefon, [500.0, 100.0]);
         plant(&mut t.node_mut(phone).unwrap().ns.phone.as_mut().unwrap().password);
+        let sensor = t.add_appliance(Appliance::Sensor, [700.0, 100.0]);
+        plant(&mut t.node_mut(sensor).unwrap().ns.iot.as_mut().unwrap().password);
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         plant(&mut t.node_mut(vm).unwrap().vm.password);
         plant(&mut t.node_mut(vm).unwrap().vm.extra_args);
@@ -656,7 +663,8 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 21] = [
+        const MASKED: [(&str, &str); 22] = [
+            ("IotConfig", "password"),
             ("PhoneConfig", "password"),
             ("Ssid", "password"),
             ("Cluster", "token"),
@@ -679,10 +687,13 @@ pub(crate) mod tests {
             ("Service", "radius_secret"),
             ("VmConfig", "password"),
         ];
-        // Publika nycklar och BGP:s communities är inga hemligheter. `Spec` är
-        // VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
-        const OPEN: [(&str, &str); 4] = [
+        // Publika nycklar och BGP:s communities är inga hemligheter.
+        // IoT-agentens inställningar byggs ur ritningen och sparas inte i den.
+        // `Spec` är VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
+        const OPEN: [(&str, &str); 6] = [
             ("Spec", "password"),
+            ("DeviceConfig", "password"),
+            ("EngineConfig", "password"),
             ("AzureConfig", "remote_pubkey"),
             ("Rule", "community"),
             ("VpnLive", "public_key"),
@@ -695,7 +706,8 @@ pub(crate) mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = BTreeSet::new();
         let voip = std::fs::read_dir(src.join("voip")).unwrap();
-        for file in std::fs::read_dir(&src).unwrap().chain(voip) {
+        let iot = std::fs::read_dir(src.join("iot")).unwrap();
+        for file in std::fs::read_dir(&src).unwrap().chain(voip).chain(iot) {
             let file = file.unwrap().path();
             if file.extension().is_none_or(|e| e != "rs") {
                 continue;
@@ -802,6 +814,9 @@ pub(crate) mod tests {
             }
             if let Some(p) = &m.ns.phone {
                 e["phone_password"] = p.password.clone().into();
+            }
+            if let Some(c) = &m.ns.iot {
+                e["iot_password"] = c.password.clone().into();
             }
             if let Some(b) = &m.ns.routing.bgp {
                 e["bgp_neighbors"] = serde_json::to_value(&b.neighbors).unwrap();

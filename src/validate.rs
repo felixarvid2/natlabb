@@ -106,6 +106,14 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         };
         push(&mut out, severity, Some(node), None, message);
     }
+    for (node, is_error, message) in crate::iot::problems(t) {
+        let severity = if is_error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        push(&mut out, severity, Some(node), None, message);
+    }
     out
 }
 
@@ -2104,7 +2112,7 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 Some(n.id),
                 None,
                 format!(
-                    "FRR:s modul för RPKI saknas, så {} kontrollerar inte rutterna. Installera paketet frr-rpki-rtrlib.",
+                    "Paketet frr-rpki-rtrlib är inte installerat, så {} kontrollerar inte rutterna med RPKI.",
                     n.name
                 ),
             );

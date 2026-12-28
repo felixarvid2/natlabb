@@ -131,6 +131,8 @@ pub enum Mode {
     Line,
     /// En access-listas namn, och om den är extended.
     Acl(String, bool),
+    /// `ipv6 access-list NAMN`.
+    Acl6(String),
 }
 
 impl Mode {
@@ -149,7 +151,7 @@ impl Mode {
             Mode::Dhcp(_) => mode::DHCP,
             Mode::Vrf(_) => mode::VRF,
             Mode::Line => mode::LINE,
-            Mode::Acl(..) => mode::ACL,
+            Mode::Acl(..) | Mode::Acl6(..) => mode::ACL,
         }
     }
 
@@ -174,6 +176,7 @@ impl Mode {
             Mode::Line => "(config-line)#",
             Mode::Acl(_, false) => "(config-std-nacl)#",
             Mode::Acl(_, true) => "(config-ext-nacl)#",
+            Mode::Acl6(_) => "(config-ipv6-acl)#",
         }
     }
 }

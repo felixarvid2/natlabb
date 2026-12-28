@@ -44,17 +44,27 @@ pub const STOP_NAME: &str = "natlabb-stop";
 /// Skriptet som stoppar tjänsten och väntar tills processen har gått.
 /// Nginx och Apache tar bort sin pid-fil när de stänger ner. Startas en ny
 /// process direkt kan den gamla därför ta bort den nya pid-filen, och då går
-/// den nya processen inte att stoppa. Väntan gör en omstart säker.
+/// den nya processen inte att stoppa. Väntan gör en omstart säker. En process
+/// som inte har gått efter fem sekunder avslutas hårt: annars lever den kvar,
+/// håller nodens namnrymd vid liv och nästa bygge stannar.
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar tjänsten och väntar tills processen har gått.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 f="$1"
 [ -f "$f" ] || exit 0
+p=$(head -n 1 "$f" | tr -dc 0-9)
+b=$(born "$p")
 pkill -F "$f" || true
 i=0
-while pkill -0 -F "$f" 2>/dev/null; do
+while [ -n "$b" ] && [ "$(born "$p")" = "$b" ]; do
     i=$((i + 1))
-    if [ "$i" -ge 100 ]; then
+    if [ "$i" -eq 100 ]; then
+        kill -KILL "$p" 2>/dev/null || true
+    fi
+    if [ "$i" -ge 140 ]; then
         break
     fi
     sleep 0.05
@@ -66,6 +76,9 @@ exit 0
 /// Tjänstens port, eller tjänsteslagets standardport (80 eller 53) om den är 0.
 /// En VPN-gateway använder motorns port (WireGuard 51820, OpenVPN 1194).
 pub fn port(s: &Service) -> u16 {
+    if s.kind == ServiceKind::Mqtt {
+        return crate::iot::broker::port(s);
+    }
     if s.kind == ServiceKind::Vpn {
         return crate::vpn::port(s);
     }
@@ -413,6 +426,7 @@ pub fn config(n: &Node, index: usize) -> String {
         || crate::fileserver::is_files(s)
         || crate::radius::is_radius(s)
         || s.kind == ServiceKind::Pbx
+        || s.kind == ServiceKind::Mqtt
     {
         return String::new();
     }
@@ -513,6 +527,7 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
         || crate::radius::is_radius(s)
         || crate::fileserver::is_files(s)
         || s.kind == ServiceKind::Pbx
+        || s.kind == ServiceKind::Mqtt
     {
         return Vec::new();
     }
@@ -566,6 +581,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         true
     } else if e == ServiceEngine::Asterisk {
         crate::voip::pbx::installed()
+    } else if e == ServiceEngine::Mosquitto {
+        crate::iot::broker::installed()
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -631,6 +648,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::rpki::is_server(s) {
         return crate::rpki::start_argv(n, index);
+    }
+    if s.kind == ServiceKind::Mqtt {
+        return crate::iot::broker::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -749,6 +769,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     }
     if s.kind == ServiceKind::Pbx {
         return crate::voip::pbx::log_paths(&p.dir);
+    }
+    if s.kind == ServiceKind::Mqtt {
+        return crate::iot::broker::log_paths(&p.dir);
     }
     // WireGuard skriver ingen loggfil; `wg-quick` skriver i byggloggen.
     if crate::vpn::is_wireguard(s) {
@@ -887,6 +910,22 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
         && *script == crate::voip::phone::start_script()
         && *name == crate::voip::phone::START_NAME
         && crate::voip::phone::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // MQTT-mäklarens startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::iot::broker::start_script()
+        && *name == crate::iot::broker::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // IoT-enheternas startskript också.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::iot::device::start_script()
+        && *name == crate::iot::device::START_NAME
+        && crate::iot::device::dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
     }
@@ -1090,6 +1129,21 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         let e = ServiceEngine::Stayrtr;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
+    // MQTT-mäklaren och IoT-enheterna startar med fasta skript.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::iot::broker::start_script()
+        && *name == crate::iot::broker::START_NAME
+    {
+        let kind = ServiceKind::Mqtt;
+        let e = ServiceEngine::Mosquitto;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::iot::device::start_script()
+        && *name == crate::iot::device::START_NAME
+    {
+        return Some(format!("startar IoT-enheten på {ns}"));
+    }
     // Filservern startar med ett fast skript per motor.
     if let ["sh", "-c", script, name, ..] = &a[4..]
         && let Some(e) = crate::fileserver::start_engine(script, name)
@@ -1227,6 +1281,30 @@ mod tests {
         n
     }
 
+    /// En process som struntar i stoppsignalen får inte leva kvar.
+    #[test]
+    fn stoppskriptet_avslutar_en_envis_process() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; echo klar; while :; do sleep 0.2; done"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Signalen skickas först när processen ignorerar den.
+        let mut ready = [0u8; 4];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        let pid = std::env::temp_dir().join(format!("natlabb-envis-{}.pid", std::process::id()));
+        std::fs::write(&pid, format!("{}\n", child.id())).unwrap();
+        let mut stop = std::process::Command::new("sh")
+            .args(["-c", stop_script(), STOP_NAME, pid.to_str().unwrap()])
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(stop.wait().unwrap().success());
+        let _ = std::fs::remove_file(&pid);
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
+
     #[test]
     fn base64_med_kanda_varden() {
         assert_eq!(base64(""), "");
@@ -1358,7 +1436,6 @@ mod tests {
         let stop = stop_argv(&n, 0);
         assert_eq!(&stop[..4], ["sh", "-c", stop_script(), "natlabb-stop"]);
         assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
-        assert!(stop_script().contains("pkill -0 -F"));
         let sv: Vec<&str> = a.iter().map(String::as_str).collect();
         assert_eq!(
             pid_in_argv(&sv).as_deref(),

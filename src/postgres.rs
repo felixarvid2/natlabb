@@ -342,12 +342,16 @@ fi
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar databasservern och väntar tills processen har gått.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 f="$1"
 [ -f "$f" ] || exit 0
-p=$(cat "$f" 2>/dev/null) || exit 0
-[ -n "$p" ] && kill -INT "$p" 2>/dev/null || true
+p=$(head -n 1 "$f" | tr -dc 0-9)
+b=$(born "$p")
+[ -n "$b" ] && kill -INT "$p" 2>/dev/null || true
 i=0
-while pkill -0 -F "$f" 2>/dev/null; do
+while [ -n "$b" ] && [ "$(born "$p")" = "$b" ]; do
     i=$((i + 1))
     if [ "$i" -ge 200 ]; then
         break
@@ -542,7 +546,6 @@ mod tests {
         assert!(start_script().contains("-f \"$d/init.sql\""));
         assert!(start_script().contains("-f \"$d/start.sql\""));
         assert!(stop_script().contains("kill -INT"));
-        assert!(stop_script().contains("pkill -0 -F"));
         let n = node();
         let a = setup_argv(&n, 0);
         // Utan PostgreSQL blir det inget kommando (validate varnar).

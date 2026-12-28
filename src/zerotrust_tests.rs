@@ -371,3 +371,23 @@ fn roten_skriver_inte_i_arbetarens_kataloger() {
     }
     assert!(!start_script().contains("tmp"));
 }
+
+#[test]
+fn provets_svar_upprepar_inte_sig() {
+    let mut p = Probe {
+        user: "anna".into(),
+        device: "pc".into(),
+        app: "Lön".into(),
+        allowed: true,
+        reason: "tillåten".into(),
+        status: 200,
+        expected: true,
+        expected_reason: "medlem i Personal".into(),
+    };
+    assert_eq!(
+        p.line(),
+        "anna på pc till Lön: tillåten. Ritningen säger tillåten (medlem i Personal)."
+    );
+    p.reason = "certifikatet är spärrat".into();
+    assert!(p.line().contains("tillåten (certifikatet är spärrat)."));
+}

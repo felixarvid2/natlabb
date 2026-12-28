@@ -11,7 +11,7 @@
 //! anslutning har en fälla (`trap`), så att den första trafiken tar upp den.
 
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,9 @@ pub struct Gre {
     /// Den inre adressen med prefix, t.ex. `10.255.0.1/30`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub address: String,
+    /// Inre IPv6-adress med prefix, t.ex. `fd00:ff::1/64`. Tom = bara IPv4.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address6: String,
     /// GRE-nyckel. 0 = ingen.
     #[serde(default, skip_serializing_if = "is_zero32")]
     pub key: u32,
@@ -90,6 +93,21 @@ pub fn parse_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
     let (a, l) = s.trim().split_once('/')?;
     let len: u8 = l.parse().ok()?;
     (len <= 32).then_some((a.parse().ok()?, len))
+}
+
+/// Adress och prefixlängd ur `x::y/n`, för en adress som går att lägga på en
+/// tunnel (inte länklokal, multicast eller ospecificerad).
+pub fn parse_cidr6(s: &str) -> Option<(Ipv6Addr, u8)> {
+    let (a, l) = s.trim().split_once('/')?;
+    let len: u8 = l.parse().ok()?;
+    let a: Ipv6Addr = a.parse().ok()?;
+    let usable = !a.is_unspecified() && !a.is_multicast() && !a.is_loopback() && !a.is_unicast_link_local();
+    (usable && (1..=128).contains(&len)).then_some((a, len))
+}
+
+/// IPv6-adressen på en tunnel i noden: bara när enheten har IPv6 påslaget.
+pub fn inner6(n: &Node, address6: &str) -> Option<(Ipv6Addr, u8)> {
+    parse_cidr6(address6).filter(|_| !n.ns.disable_ipv6)
 }
 
 /// Ligger `ip` i nätet `net/len`?
@@ -154,6 +172,7 @@ pub struct Built {
     pub local: Ipv4Addr,
     pub remote: Ipv4Addr,
     pub address: (Ipv4Addr, u8),
+    pub address6: Option<(Ipv6Addr, u8)>,
     pub key: u32,
     pub mtu: u16,
     pub ttl: u8,
@@ -180,6 +199,7 @@ pub fn built(t: &Topology, n: &Node) -> Vec<Built> {
                 local,
                 remote,
                 address,
+                address6: inner6(n, &g.address6),
                 key: g.key,
                 mtu: mtu(g).clamp(576, 9000),
                 ttl: if g.ttl == 0 { TTL } else { g.ttl },
@@ -198,7 +218,13 @@ pub fn tunnel_ifaces(n: &Node) -> Vec<(String, Vec<String>)> {
     n.ns.gre
         .iter()
         .filter(|g| name_ok(g.name.trim()) && parse_cidr(&g.address).is_some())
-        .map(|g| (g.name.trim().to_string(), vec![g.address.trim().to_string()]))
+        .map(|g| {
+            let mut addrs = vec![g.address.trim().to_string()];
+            if inner6(n, &g.address6).is_some() {
+                addrs.push(g.address6.trim().to_string());
+            }
+            (g.name.trim().to_string(), addrs)
+        })
         .chain(crate::dmvpn::tunnel_iface(n))
         .collect()
 }
@@ -262,6 +288,12 @@ pub fn plan_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
         out.push(add);
         let address = format!("{}/{}", g.address.0, g.address.1);
         out.push(strs(&["ip", "addr", "add", &address, "dev", &g.name]));
+        if let Some((a, len)) = g.address6 {
+            let address = format!("{a}/{len}");
+            out.push(strs(&[
+                "ip", "-6", "addr", "add", &address, "dev", &g.name, "nodad",
+            ]));
+        }
         out.push(strs(&[
             "ip",
             "link",
@@ -274,7 +306,16 @@ pub fn plan_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
     }
     if !tunnels.is_empty() {
         let names: Vec<&str> = tunnels.iter().map(|g| g.name.as_str()).collect();
-        out.push(vec!["nft".into(), mss_script(TABLE, &names)]);
+        let mut script = mss_script(TABLE, &names);
+        let six: Vec<&str> = tunnels
+            .iter()
+            .filter(|g| g.address6.is_some())
+            .map(|g| g.name.as_str())
+            .collect();
+        if !six.is_empty() {
+            script += &mss_script(TABLE, &six).replacen("table ip ", "table ip6 ", 1);
+        }
+        out.push(vec!["nft".into(), script]);
     }
     out
 }
@@ -478,6 +519,17 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String, bool)> {
         for g in &n.ns.gre {
             let tun = g.name.trim();
             let mut err = |m: String| out.push((n.id, m, true));
+            if !g.address6.trim().is_empty() {
+                if parse_cidr6(&g.address6).is_none() {
+                    err(format!(
+                        "Tunneln {tun} i {name}: den inre IPv6-adressen ska skrivas med prefix, t.ex. fd00:ff::1/64."
+                    ));
+                } else if n.ns.disable_ipv6 {
+                    err(format!(
+                        "Tunneln {tun} i {name} har en IPv6-adress men IPv6 är avstängt i enheten."
+                    ));
+                }
+            }
             if !name_ok(tun) {
                 err(format!(
                     "Tunneln \"{tun}\" i {name}: namnet går inte att använda."
@@ -765,5 +817,25 @@ pub(crate) mod tests {
         let json = serde_json::to_string(&t).unwrap();
         assert!(!json.contains("\"gre\""));
         assert!(plan_argv(&t, t.node(r1).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn inre_ipv6_far_adress_och_mss() {
+        let (mut t, r1, _) = lab();
+        for n in &mut t.nodes {
+            if let Some(g) = n.ns.gre.first_mut() {
+                g.address6 = "fd00:1::1/64".into();
+                n.ns.disable_ipv6 = false;
+            }
+        }
+        let n = t.node(r1).unwrap();
+        let plan: Vec<String> = plan_argv(&t, n).iter().map(|a| a.join(" ")).collect();
+        assert!(
+            plan.iter()
+                .any(|x| x == "ip -6 addr add fd00:1::1/64 dev tunnel0 nodad"),
+            "{plan:#?}"
+        );
+        assert!(plan.last().unwrap().contains("table ip6 natlabb_gre"));
+        assert_eq!(tunnel_ifaces(n)[0].1[1], "fd00:1::1/64");
     }
 }

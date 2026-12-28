@@ -63,6 +63,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     access_lists(&mut o, t);
     services(&mut o, t);
     telephony(&mut o, t);
+    iot_devices(&mut o, t);
     kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -697,7 +698,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&d.tunnel).unwrap_or_default(),
                 name(&d.local).unwrap_or_default(),
                 addr(&d.hub_underlay).unwrap_or_default(),
-                addr(&d.address).unwrap_or_default(),
+                [addr(&d.address), addr(&d.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 format!(
                     "DMVPN {}{}",
                     tr(d.role.label()),
@@ -711,7 +716,11 @@ fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
                 name(&g.name).unwrap_or_default(),
                 name(&g.local).unwrap_or_default(),
                 addr(&g.remote).unwrap_or_default(),
-                addr(&g.address).unwrap_or_default(),
+                [addr(&g.address), addr(&g.address6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if g.ipsec { "GRE + IPsec" } else { "GRE" }.into(),
             ]);
         }
@@ -1042,7 +1051,11 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
                 .collect();
             Some(vec![
                 n.name.clone(),
-                addr(&m.loopback).unwrap_or_default(),
+                [addr(&m.loopback), addr(&m.loopback6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 ifaces.join(", "),
                 m.peers
                     .iter()
@@ -1765,6 +1778,29 @@ fn access_lists(o: &mut String, t: &Topology) {
         }
         table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);
     }
+    for n in &t.nodes {
+        if n.ns.acls6.is_empty() {
+            continue;
+        }
+        let _ = writeln!(b, "<h3>{} (IPv6)</h3>", esc(&n.name));
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for a in n.ns.acls6.iter().filter(|a| crate::acl::name_ok(&a.name)) {
+            let on: Vec<String> =
+                n.ns.acl6_bind
+                    .iter()
+                    .filter(|x| x.acl == a.name)
+                    .map(|x| format!("{} {}", name(&x.iface).unwrap_or_default(), x.direction()))
+                    .collect();
+            for e in a
+                .entries
+                .iter()
+                .filter(|e| e.action != crate::acl::Action::Remark)
+            {
+                rows.push(vec![a.name.clone(), e.line(), on.join(", ")]);
+            }
+        }
+        table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);
+    }
     section(o, tr("Access-listor"), b);
 }
 
@@ -1959,17 +1995,36 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push(tr("ROA:er"), roas.join(", "));
         }
+        ServiceKind::Mqtt => {
+            push(tr("användare"), accounts(s));
+            push(
+                tr("anonyma"),
+                tr(if s.mqtt_anonymous { "tillåtna" } else { "nekas" }).to_string(),
+            );
+            push(tr("TLS"), tr(if s.https { "ja" } else { "nej" }).to_string());
+            push(tr("ACL-rader"), count(s.mqtt_acl.len()));
+            push(tr("regler"), count(s.mqtt_rules.len()));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
     d
 }
 
+/// Ett antal, tomt när det är noll.
+fn count(n: usize) -> String {
+    if n == 0 { String::new() } else { n.to_string() }
+}
+
 fn services(o: &mut String, t: &Topology) {
     let mut rows = Vec::new();
     for n in &t.nodes {
         for s in &n.ns.services {
-            let port = if s.port == 0 { s.engine.port() } else { s.port };
+            let port = match s.kind {
+                ServiceKind::Mqtt => crate::services::port(s),
+                _ if s.port == 0 => s.engine.port(),
+                _ => s.port,
+            };
             rows.push(vec![
                 n.name.clone(),
                 tr(s.kind.label()).to_string(),
@@ -2033,6 +2088,40 @@ fn telephony(o: &mut String, t: &Topology) {
     section(o, tr("IP-telefoner"), b);
 }
 
+/// IoT-enheterna. Lösenorden visas aldrig.
+fn iot_devices(o: &mut String, t: &Topology) {
+    let rows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let c = n.ns.iot.as_ref()?;
+            Some(vec![
+                n.name.clone(),
+                tr(c.kind.label()).to_string(),
+                name(&c.user).unwrap_or_default(),
+                name(&crate::iot::base_topic(n)).unwrap_or_default(),
+                crate::iot::broker_of(t, n).map_or(String::new(), |b| b.0.name.clone()),
+            ])
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Slag"),
+            tr("Användare"),
+            tr("Ämne"),
+            tr("Mäklare"),
+        ],
+        &rows,
+    );
+    section(o, tr("IoT-enheter"), b);
+}
+
 fn kubernetes(o: &mut String, t: &Topology) {
     let mut b = String::new();
     for name in crate::k8s::cluster_names(t) {
@@ -2073,12 +2162,30 @@ fn kubernetes(o: &mut String, t: &Topology) {
                     a.replicas.to_string(),
                     a.port.to_string(),
                     crate::k8s::node_port(&c, i).map_or(String::new(), |p| p.to_string()),
+                    if a.host.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", a.host, if a.path.is_empty() { "/" } else { &a.path })
+                    },
+                    crate::k8s::access_text(a),
+                    a.volume
+                        .as_ref()
+                        .map_or(String::new(), |v| format!("{} ({} MB)", v.path, v.size_mb)),
                 ]
             })
             .collect();
         table(
             &mut b,
-            &[tr("App"), tr("Avbild"), tr("Repliker"), tr("Port"), "NodePort"],
+            &[
+                tr("App"),
+                tr("Avbild"),
+                tr("Repliker"),
+                tr("Port"),
+                "NodePort",
+                "Ingress",
+                tr("Får nås av"),
+                tr("Volym"),
+            ],
             &apps,
         );
     }
@@ -2338,6 +2445,11 @@ mod tests {
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
         let phone = t.add_appliance(Appliance::Iptelefon, [300.0, 200.0]);
+        let sensor = t.add_appliance(Appliance::Sensor, [700.0, 200.0]);
+        plant(
+            &mut t.node_mut(sensor).unwrap().ns.iot.as_mut().unwrap().password,
+            secret(),
+        );
         plant(
             &mut t.node_mut(phone).unwrap().ns.phone.as_mut().unwrap().password,
             secret(),
