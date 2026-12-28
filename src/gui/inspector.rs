@@ -77,6 +77,8 @@ pub struct InspectorInfo<'a> {
     pub data_lab: &'a str,
     /// Kubernetes-klustrens status i det byggda nätet.
     pub k8s: &'a HashMap<String, Result<crate::k8s::Status, String>>,
+    /// Gäst i någon annans ritning: det bara värden får ändra är skrivskyddat.
+    pub guest: bool,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -754,6 +756,7 @@ fn nothing_view(
     ui.label(tr("Namn"));
     ui.add(
         egui::TextEdit::singleline(&mut topo.name)
+            .interactive(!info.guest)
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(8, 6))
             .hint_text(tr("Nätets namn")),
@@ -762,6 +765,7 @@ fn nothing_view(
     ui.label(tr("Anteckningar"));
     ui.add(
         egui::TextEdit::multiline(&mut topo.notes)
+            .interactive(!info.guest)
             .desired_width(f32::INFINITY)
             .desired_rows(6)
             .margin(egui::Margin::symmetric(8, 6))
@@ -2954,6 +2958,7 @@ mod tests {
             let links: Vec<_> = topo.links.iter().map(|l| Selection::Link(l.id)).collect();
             for selection in nodes.into_iter().chain(links) {
                 let info = InspectorInfo {
+                    guest: false,
                     applied: false,
                     status: &Default::default(),
                     stp: &stp,

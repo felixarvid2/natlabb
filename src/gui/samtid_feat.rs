@@ -45,10 +45,28 @@ enum Dialog {
     Join { target: String, name: String },
 }
 
+/// Datorns användarnamn, som förslag i dialogen.
 fn own_name() -> String {
     std::env::var("SUDO_USER")
         .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "Jag".into())
+        .ok()
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            // SAFETY: getuid har inga förutsättningar.
+            let uid = unsafe { libc::getuid() };
+            let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+            passwd.lines().find_map(|l| {
+                let f: Vec<&str> = l.split(':').collect();
+                (f.len() > 2 && f[2].parse() == Ok(uid)).then(|| f[0].to_string())
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// En fylld cirkel i deltagarens färg (tecknet saknas i typsnittet).
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), 4.5, color);
 }
 
 fn rgb(id: u32) -> Color32 {
@@ -207,8 +225,18 @@ impl App {
                 }
             }
         }
+        if let Some(why) = self.samtid.host.as_ref().and_then(|h| h.ended.clone()) {
+            self.samtid_stop();
+            self.message(tr("Delningen är slut"), trf(why));
+            return;
+        }
         if let Some(g) = &mut self.samtid.guest {
+            let joined = g.joined;
             let notes = g.tick(&mut self.topo);
+            // Första bilden av värdens ritning: visa allt (inte vid återanslutning).
+            if g.joined && !joined {
+                self.want_fit = true;
+            }
             let state = g.state.clone();
             for n in notes {
                 self.toast(n);
@@ -485,11 +513,11 @@ impl App {
         egui::Panel::top("samtid_rad").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if let Some(g) = &self.samtid.guest {
-                    let dot = match g.state {
+                    let col = match g.state {
                         guest::State::Active => Color32::from_rgb(70, 180, 90),
                         _ => Color32::from_rgb(230, 180, 80),
                     };
-                    ui.colored_label(dot, "●");
+                    dot(ui, col);
                     let text = match &g.state {
                         guest::State::Connecting => trf(format!("Ansluter till {}…", g.target)),
                         guest::State::Waiting => tr("Väntar på att värden släpper in dig…").to_string(),
@@ -540,6 +568,13 @@ impl App {
         let waiting = self.samtid.host.as_ref().map(Host::waiting).unwrap_or_default();
         let changed = self.samtid_changed();
         let hosting = self.samtid.host.is_some();
+        // Tills värden släppt in finns inga deltagare att visa.
+        let not_in = self
+            .samtid
+            .guest
+            .as_ref()
+            .filter(|g| !g.joined)
+            .map(|_| tr("Värden ska släppa in dig. Vänta."));
         let mut open = true;
         let mut approve = None;
         let mut deny = None;
@@ -552,6 +587,9 @@ impl App {
             .default_width(360.0)
             .anchor(Align2::RIGHT_TOP, Vec2::new(-340.0, 110.0))
             .show(ctx, |ui| {
+                if let Some(state) = not_in {
+                    ui.label(state);
+                }
                 for (id, name, ssh) in &waiting {
                     ui.separator();
                     ui.label(RichText::new(trf(format!("{name} vill vara med"))).strong());
@@ -588,7 +626,7 @@ impl App {
                 ui.separator();
                 for p in &people {
                     ui.horizontal(|ui| {
-                        ui.colored_label(rgb(p.id), "●");
+                        dot(ui, rgb(p.id));
                         let you = if p.id == me { tr(" (du)") } else { "" };
                         ui.label(format!("{}{you}", p.name));
                         if hosting && p.id != 0 {

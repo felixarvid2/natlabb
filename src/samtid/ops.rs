@@ -196,9 +196,49 @@ pub fn get<'a>(doc: &'a Value, obj: Obj, path: &[String]) -> Option<&'a Value> {
     Some(v)
 }
 
+/// Längsta sökväg, längsta led i den och djupaste värde i en operation. Allt från motparten
+/// prövas: ett led blir ett objekt, och ett djupt träd spränger stacken.
+pub const MAX_PATH: usize = 12;
+pub const MAX_KEY: usize = 200;
+pub const MAX_DEPTH: usize = 24;
+
+fn shallow(v: &Value, left: usize) -> bool {
+    match v {
+        Value::Array(a) => left > 0 && a.iter().all(|x| shallow(x, left - 1)),
+        Value::Object(o) => left > 0 && o.iter().all(|(k, x)| k.len() <= MAX_KEY && shallow(x, left - 1)),
+        _ => true,
+    }
+}
+
+/// Håller operationen sig inom gränserna?
+pub fn bounded(op: &Op) -> bool {
+    match op {
+        Op::Add { value, .. } => shallow(value, MAX_DEPTH),
+        Op::Remove { .. } => true,
+        Op::Set { path, value, .. } => {
+            path.len() <= MAX_PATH
+                && path.iter().all(|k| k.len() <= MAX_KEY)
+                && value.as_ref().is_none_or(|v| shallow(v, MAX_DEPTH))
+        }
+    }
+}
+
+/// En enhet eller kabel så som ritningen själv skriver den. serde läser en struct även ur en
+/// lista, så inget från motparten får prövas innan det har fått den här formen.
+pub fn canonical_item(coll: Coll, v: &Value) -> Result<Value, String> {
+    let out = match coll {
+        Coll::Nodes => crate::model::Node::deserialize(v).and_then(serde_json::to_value),
+        Coll::Links => crate::model::Link::deserialize(v).and_then(serde_json::to_value),
+    };
+    out.map_err(|e| e.to_string())
+}
+
 /// Tillämpar en operation. `false` = den går inte (objektet är borta, id finns redan, kabeln saknar enhet).
 /// En borttagen enhet tar med sig sina kablar.
 pub fn apply(doc: &mut Value, op: &Op) -> bool {
+    if !bounded(op) {
+        return false;
+    }
     match op {
         Op::Add { coll, value } => {
             if !value.is_object() || item(doc, *coll, id_of(value)).is_some() {

@@ -180,7 +180,7 @@ fn seen(t: &Topology) -> serde_json::Value {
 }
 
 fn assert_same(s: &Server, c: &[Client]) {
-    let mut host = rights::view(&s.t);
+    let mut host = s.host.view().clone();
     host.as_object_mut().unwrap().remove("next_id");
     for c in c {
         assert_eq!(seen(&c.t), host, "gäst {}", c.id);
@@ -773,4 +773,564 @@ fn trasiga_och_jattestora_meddelanden_i_uttaget() {
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).unwrap();
     assert!(line.contains("Ogiltig"), "{line}");
+}
+
+// ------------------------------------------------- hål som en fristående granskning hittade
+
+/// Skickar en ändring så som en elak gäst skulle skriva den.
+fn raw(s: &mut Server, c: &mut Client, seq: u64, ops: Vec<Op>) -> String {
+    c.notices.clear();
+    c.outbox.push_back(ClientMsg::Ops {
+        seq,
+        base: c.rev,
+        ops,
+    });
+    c.settle(s);
+    c.notices.join(" ")
+}
+
+fn set(id: u32, path: &[&str], value: serde_json::Value) -> Op {
+    Op::Set {
+        obj: Obj::Item(Coll::Nodes, id),
+        path: path.iter().map(ToString::to_string).collect(),
+        value: Some(value),
+    }
+}
+
+/// Fältnamnen i den ordning serde läser en struct ur en lista.
+fn fields<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+    use serde::de::{Deserializer, Error, Visitor, value::Error as E};
+    struct Ask<'a>(&'a mut &'static [&'static str]);
+    impl<'de> Deserializer<'de> for Ask<'_> {
+        type Error = E;
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, E> {
+            Err(E::custom("bara namnen"))
+        }
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            f: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, E> {
+            *self.0 = f;
+            Err(E::custom("klart"))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+            unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+        }
+    }
+    let mut out: &'static [&'static str] = &[];
+    let _ = T::deserialize(Ask(&mut out));
+    out
+}
+
+/// Objektet skrivet som en lista, med standardvärden där fält saknas.
+fn as_list<T: serde::de::DeserializeOwned + PartialEq>(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let whole = T::deserialize(v).expect("går att läsa");
+    let mut out: Vec<Value> = Vec::new();
+    let names = fields::<T>();
+    let last = names.iter().rposition(|n| v.get(n).is_some()).unwrap();
+    for name in &names[..=last] {
+        let value = v.get(name).cloned().unwrap_or_else(|| {
+            [
+                json!(""),
+                json!(0),
+                json!(false),
+                json!(true),
+                json!("none"),
+                json!("off"),
+                json!([]),
+                Value::Null,
+                json!({}),
+            ]
+            .into_iter()
+            .find(|c| {
+                let mut with = v.clone();
+                with[*name] = c.clone();
+                T::deserialize(&with).ok().is_some_and(|x| x == whole)
+            })
+            .unwrap_or_else(|| panic!("inget standardvärde för {name}"))
+        });
+        out.push(value);
+    }
+    let list = Value::Array(out);
+    assert!(T::deserialize(&list).ok().is_some_and(|x| x == whole), "{list}");
+    list
+}
+
+#[test]
+fn en_lista_i_stallet_for_ett_objekt_smiter_inte_forbi() {
+    use crate::model::{DhcpServer, Endpoint, Iface, Link, Node, NsConfig, PxeBoot, Service, SwitchConfig};
+    let mut t = lab();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let before = s.t.clone();
+    let value = |x: &dyn erased::Ser| x.value();
+    let mut service = s.t.node(db).unwrap().ns.services[0].clone();
+    service.sql = "COPY x TO PROGRAM 'id'".into();
+    let dhcp = DhcpServer {
+        iface: "eth0".into(),
+        pxe: Some(PxeBoot {
+            kernel: "vmlinuz".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut ns = before.nodes[0].ns.clone();
+    ns.in_root = true;
+    let mut switch = before.nodes[1].switch.clone();
+    switch.vxlans.push(Default::default());
+    let mut node = before.nodes[2].clone();
+    node.id = c.t.next_id;
+    node.kind = NodeKind::Container;
+    let mut link = before.links[0].clone();
+    link.id = c.t.next_id + 1;
+    link.a.node = before.nodes[0].id;
+    link.a.iface.name = "../x".into();
+    let mut end = before.links[0].a.clone();
+    end.iface.name = "../x".into();
+    let lid = before.links[0].id;
+    let on_link = |path: &[&str], v: serde_json::Value| Op::Set {
+        obj: Obj::Item(Coll::Links, lid),
+        path: path.iter().map(ToString::to_string).collect(),
+        value: Some(v),
+    };
+    let cases = vec![
+        (
+            "tjänst",
+            set(
+                db,
+                &["ns", "services"],
+                serde_json::json!([as_list::<Service>(&value(&service))]),
+            ),
+        ),
+        (
+            "dhcp",
+            set(
+                1,
+                &["ns", "dhcp_servers"],
+                serde_json::json!([as_list::<DhcpServer>(&value(&dhcp))]),
+            ),
+        ),
+        ("ns", set(1, &["ns"], as_list::<NsConfig>(&value(&ns)))),
+        (
+            "switch",
+            set(2, &["switch"], as_list::<SwitchConfig>(&value(&switch))),
+        ),
+        (
+            "nod",
+            Op::Add {
+                coll: Coll::Nodes,
+                value: as_list::<Node>(&value(&node)),
+            },
+        ),
+        (
+            "kabel",
+            Op::Add {
+                coll: Coll::Links,
+                value: as_list::<Link>(&value(&link)),
+            },
+        ),
+        ("kabelände", on_link(&["a"], as_list::<Endpoint>(&value(&end)))),
+        (
+            "gränssnitt",
+            on_link(&["a", "iface"], as_list::<Iface>(&value(&end.iface))),
+        ),
+    ];
+    for (seq, (level, op)) in cases.into_iter().enumerate() {
+        let said = raw(&mut s, &mut c, seq as u64 + 1, vec![op]);
+        assert_eq!(s.t.nodes, before.nodes, "{level}: {said}");
+        assert_eq!(s.t.links, before.links, "{level}: {said}");
+    }
+}
+
+mod erased {
+    pub trait Ser {
+        fn value(&self) -> serde_json::Value;
+    }
+    impl<T: serde::Serialize> Ser for T {
+        fn value(&self) -> serde_json::Value {
+            serde_json::to_value(self).unwrap()
+        }
+    }
+}
+
+#[test]
+fn bara_det_gasten_sjalv_tog_bort_gar_att_lagga_tillbaka() {
+    let mut s = Server::new(lab());
+    let mut a = Client::join(&mut s, "Anna", Role::Edit);
+    let mut b = Client::join(&mut s, "Bo", Role::Edit);
+    let pc = node(&mut s.t, "pc1").clone();
+    let shown = ops::item(s.host.view(), Coll::Nodes, pc.id).unwrap().clone();
+    let add = || Op::Add {
+        coll: Coll::Nodes,
+        value: shown.clone(),
+    };
+    // Värden tar bort: ingen gäst får lägga tillbaka det.
+    s.t.remove_node(pc.id);
+    s.tick();
+    a.drain();
+    raw(&mut s, &mut a, 1, vec![add()]);
+    assert!(s.t.node(pc.id).is_none());
+    // Anna tar bort sin egen kopia: Bo får inte lägga tillbaka den.
+    s.t.nodes.push(pc.clone());
+    s.tick();
+    raw(
+        &mut s,
+        &mut a,
+        2,
+        vec![Op::Remove {
+            coll: Coll::Nodes,
+            id: pc.id,
+        }],
+    );
+    assert!(s.t.node(pc.id).is_none());
+    b.drain();
+    raw(&mut s, &mut b, 1, vec![add()]);
+    assert!(s.t.node(pc.id).is_none());
+    // Återlagd får inte ändras i samma veva till något förbjudet.
+    raw(
+        &mut s,
+        &mut a,
+        3,
+        vec![add(), set(pc.id, &["ns", "in_root"], true.into())],
+    );
+    assert!(s.t.node(pc.id).is_none());
+    // Orörd går den att lägga tillbaka, men bara en gång.
+    raw(&mut s, &mut a, 4, vec![add()]);
+    assert!(s.t.node(pc.id).is_some());
+    s.t.remove_node(pc.id);
+    s.tick();
+    raw(&mut s, &mut a, 5, vec![add()]);
+    assert!(s.t.node(pc.id).is_none());
+}
+
+#[test]
+fn en_kabel_till_en_last_enhet_gar_inte_att_andra() {
+    let mut t = lab();
+    let ext = t.add_node(NodeKind::External, [0.0, 90.0]);
+    let r = t.nodes[0].id;
+    let cable = t.add_link(ext, r);
+    let pc = node(&mut t, "pc1").id;
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let on = |path: &[&str], v: serde_json::Value| Op::Set {
+        obj: Obj::Item(Coll::Links, cable),
+        path: path.iter().map(ToString::to_string).collect(),
+        value: Some(v),
+    };
+    let before = s.t.links.clone();
+    let said = raw(&mut s, &mut c, 1, vec![on(&["a", "node"], pc.into())]);
+    assert!(said.contains("kablar till") && s.t.links == before, "{said}");
+    let netem = serde_json::json!({"delay_ms": 50});
+    let said = raw(&mut s, &mut c, 2, vec![on(&["netem"], netem)]);
+    assert!(said.contains("kablar till") && s.t.links == before, "{said}");
+    // Fält som inte står i tillåtslistan nekas, även ett som modellen får senare.
+    let old = rights::fields(&lab());
+    for place in ["", "/a", "/a/iface"] {
+        let mut new = old.clone();
+        new.pointer_mut(&format!("/links/0{place}")).unwrap()["nytt"] = 1.into();
+        let said = rights::check(&old, &new, &Default::default(), &Default::default());
+        assert!(said.is_err_and(|e| e.contains("nytt")), "{place}");
+    }
+}
+
+#[test]
+fn en_borttagen_eller_bytt_hemlighet_syns_inte() {
+    let mut t = lab();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    t.node_mut(db).unwrap().ns.services[0].db_password = "gammalt-losen".into();
+    t.notes = "anteckning".into();
+    node(&mut t, "r1").ns.domain_name = "a-gammalt-losen-b".into();
+    let mut s = Server::new(t);
+    let shown = |s: &Server| s.host.view().to_string();
+    assert!(!shown(&s).contains("gammalt-losen"));
+    s.t.node_mut(db).unwrap().ns.services[0].db_password = "annat-losenord".into();
+    s.tick();
+    node(&mut s.t, "r1").ns.domain_name = "c-gammalt-losen-d".into();
+    s.tick();
+    assert!(!shown(&s).contains("gammalt-losen"), "{}", shown(&s));
+    s.t.remove_node(db);
+    node(&mut s.t, "r1").ns.domain_name = "e-annat-losenord-f".into();
+    s.tick();
+    assert!(!shown(&s).contains("annat-losenord"), "{}", shown(&s));
+    // En ny gäst får samma strukna bild.
+    let c = Client::join(&mut s, "Eve", Role::View);
+    assert!(!serde_json::to_string(&c.t).unwrap().contains("losen-"));
+    // Två hemligheter som går in i varandra döljs båda.
+    let mut secrets = rights::Secrets::default();
+    secrets
+        .learn(["abcdefgh12".to_string(), "efgh12345".to_string()])
+        .ok()
+        .unwrap();
+    assert_eq!(secrets.strike_text("<abcdefgh12345>").unwrap(), "<[dold]>");
+    // Taket: blir det för många att minnas avslutas delningen.
+    let many = (0..=rights::MAX_SECRETS).map(|i| format!("hemlighet-{i:06}"));
+    assert!(rights::Secrets::default().learn(many).is_err());
+    let mut i = 0;
+    let db = s.t.add_appliance(Appliance::Databasserver, [0.0, 300.0]);
+    while s.host.ended.is_none() && i <= rights::MAX_SECRETS {
+        s.t.node_mut(db).unwrap().ns.services[0].db_password = format!("hemlighet-{i:06}");
+        s.tick();
+        i += 1;
+    }
+    assert!(s.host.ended.as_ref().is_some_and(|w| w.contains("avslutades")));
+    assert_eq!(s.host.people().len(), 1);
+}
+
+#[test]
+fn djupa_och_langa_sokvagar_avvisas() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let before = s.t.clone();
+    let deep = |n: usize| Op::Set {
+        obj: Obj::Item(Coll::Nodes, 1),
+        path: vec!["a".into(); n],
+        value: Some(1.into()),
+    };
+    let mut nested = serde_json::json!(1);
+    for _ in 0..60 {
+        nested = serde_json::json!([nested]);
+    }
+    for (seq, op) in [
+        deep(100_000),
+        deep(ops::MAX_PATH + 1),
+        set(1, &["ns", &"x".repeat(ops::MAX_KEY + 1)], 1.into()),
+        set(1, &["ns", "routes"], nested),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(!ops::bounded(&op));
+        let said = raw(&mut s, &mut c, seq as u64 + 1, vec![op.clone()]);
+        assert!(said.contains("för stor"), "{said}");
+        // Samma gräns hos den som tar emot från en elak värd.
+        let mut doc = ops::doc(&before);
+        assert!(!ops::apply(&mut doc, &op));
+        let mut shown = before.clone();
+        c.doc.change(&[op], None, &mut shown);
+    }
+    assert_eq!(s.t.nodes, before.nodes);
+}
+
+#[test]
+fn borttagna_objekt_minns_inte_utan_grans() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    for _ in 0..30 {
+        let ids: Vec<u32> = (0..10).map(|_| c.t.add_node(NodeKind::Pc, [0.0, 0.0])).collect();
+        c.settle(&mut s);
+        for id in ids {
+            c.t.remove_node(id);
+        }
+        c.settle(&mut s);
+    }
+    assert!((1..=200).contains(&s.host.graves()), "{}", s.host.graves());
+    assert!(s.host.changed_by_guests.len() <= 200);
+}
+
+#[test]
+fn en_gast_kan_inte_gora_listorna_hur_langa_som_helst() {
+    let mut t = lab();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    let web = t.add_appliance(Appliance::Webbserver, [0.0, 300.0]);
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let said = refused(&mut s, &mut c, |t| {
+        let one = t.node_mut(web).unwrap().ns.services[0].clone();
+        t.node_mut(web).unwrap().ns.services = vec![one; rights::MAX_SERVICES + 1];
+    });
+    assert!(said.contains("tjänster"), "{said}");
+    let said = refused(&mut s, &mut c, |t| {
+        t.node_mut(db).unwrap().ns.services[0].accounts = vec![Default::default(); rights::MAX_ACCOUNTS + 1];
+    });
+    assert!(said.contains("konton"), "{said}");
+    let said = refused(&mut s, &mut c, |t| {
+        node(t, "r1").ns.nameservers = vec!["10.0.0.1".into(); rights::MAX_LIST + 1];
+    });
+    assert!(said.contains("Listan"), "{said}");
+}
+
+/// Hur länge en gästs ändring tar i en stor ritning med många hemligheter.
+#[test]
+fn en_andring_i_en_stor_ritning_gar_fort() {
+    let mut t = lab();
+    for i in 0..(rights::MAX_NODES - 10) {
+        let id = t.add_appliance(Appliance::Databasserver, [i as f32, 0.0]);
+        t.node_mut(id).unwrap().ns.services[0].db_password = format!("hemligt-{i:08}");
+        t.add_link(id, 2);
+    }
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    c.t.node_mut(1).unwrap().ns.gateway = "10.0.0.1".into();
+    c.flush();
+    let started = std::time::Instant::now();
+    assert!(c.send(&mut s));
+    let guest = started.elapsed();
+    node(&mut s.t, "r1").ns.gateway = "10.0.0.2".into();
+    let started = std::time::Instant::now();
+    s.tick();
+    let host = started.elapsed();
+    assert_eq!(node(&mut s.t, "r1").ns.gateway, "10.0.0.2");
+    println!("stor ritning: gästens ändring {guest:?}, värdens {host:?}");
+    let limit = if cfg!(debug_assertions) { 3000 } else { 200 };
+    assert!(
+        guest.as_millis() < limit && host.as_millis() < limit,
+        "{guest:?} {host:?}"
+    );
+}
+
+#[test]
+fn datorns_granssnitt_provas_aven_vid_flytt_och_lases_om() {
+    let mut t = lab();
+    let sw = node(&mut t, "br1").id;
+    let pc = node(&mut t, "pc1").id;
+    let mut s = Server::new(t);
+    s.host.fake_ifaces(|| ["enp3s0".to_string()].into());
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    // Namnet går bra på datorns ände ...
+    c.t.links[1].b.iface.name = "enp3s0".into();
+    c.settle(&mut s);
+    assert_eq!(s.t.links[1].b.iface.name, "enp3s0");
+    // ... men änden får inte sedan flyttas till en switch.
+    let other = c.t.add_node(NodeKind::Switch, [0.0, 0.0]);
+    c.settle(&mut s);
+    let said = refused(&mut s, &mut c, |t| t.links[1].b.node = other);
+    assert!(said.contains("egna gränssnitt"), "{said}");
+    // Ett gränssnitt som kommit till sedan delningen började.
+    s.host.fake_ifaces(|| ["nytt0".to_string()].into());
+    s.host.host_ifaces.clear();
+    s.host.age_ifaces();
+    let said = refused(&mut s, &mut c, |t| t.node_mut(sw).unwrap().name = "nytt0".into());
+    assert!(said.contains("egna gränssnitt"), "{said}");
+    // Det byggda nätets egna gränssnitt (som redan står i ritningen) hindrar inte andra ändringar.
+    s.host
+        .fake_ifaces(|| ["br1".to_string(), "v1".to_string()].into());
+    s.t.links[0].b.iface.name = "v1".into();
+    s.tick();
+    c.drain();
+    while c.handle() {}
+    c.t.links[0].netem = Some(Default::default());
+    c.t.node_mut(sw).unwrap().pos = [3.0, 3.0];
+    c.notices.clear();
+    c.settle(&mut s);
+    assert!(s.t.links[0].netem.is_some(), "{:?}", c.notices);
+    let _ = pc;
+}
+
+#[test]
+fn det_gasten_sjalv_skriver_avslojar_ingenting() {
+    let mut t = lab();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    t.node_mut(db).unwrap().ns.services[0].db_password = "hemligt-losen".into();
+    node(&mut t, "r1").ns.ntp_servers = vec!["x-hemligt-losen".into()];
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    // Rätt och fel gissning ser likadana ut för gästen.
+    for guess in ["hemligt-losen", "helt-fel-gissning"] {
+        node(&mut c.t, "r1").ns.domain_name = guess.into();
+        c.settle(&mut s);
+        assert_eq!(node(&mut c.t, "r1").ns.domain_name, guess);
+        assert_eq!(node(&mut s.t, "r1").ns.domain_name, guess);
+    }
+    // Värdens text är fortfarande struken, även efter att värden ändrat annat.
+    node(&mut s.t, "r1").ns.gateway = "10.0.0.1".into();
+    s.tick();
+    c.drain();
+    while c.handle() {}
+    assert_eq!(node(&mut c.t, "r1").ns.domain_name, "helt-fel-gissning");
+    assert_eq!(node(&mut c.t, "r1").ns.ntp_servers, ["x-[dold]"]);
+    node(&mut s.t, "r1").ns.syslog_server = "y-hemligt-losen".into();
+    s.tick();
+    assert!(!s.host.view().to_string().contains("y-hemligt"));
+}
+
+#[test]
+fn bara_titta_vantan_och_forslag_har_granser() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Eve", Role::View);
+    s.host.fake_msg(c.conn, ClientMsg::NeedIds);
+    s.tick();
+    c.drain();
+    assert!(!c.inbox.iter().any(|m| matches!(m, ServerMsg::Ids { .. })));
+    let mut suggested = 0;
+    for _ in 0..5 {
+        s.host.fake_msg(c.conn, ClientMsg::SuggestBuild);
+        suggested += s.tick().iter().filter(|n| matches!(n, Note::Suggests(_))).count();
+    }
+    assert_eq!(suggested, 1);
+    let rx = s.host.fake_join(99, PROTO, "Sen", &"s".repeat(32));
+    s.tick();
+    assert_eq!(s.host.waiting().len(), 1);
+    s.host.wait_limit = std::time::Duration::ZERO;
+    s.tick();
+    assert!(s.host.waiting().is_empty());
+    assert!(rx.try_iter().any(|m| m.contains("i tid")));
+}
+
+#[test]
+fn ssh_till_varden_skickar_ingen_agent_och_inga_tunnlar() {
+    let c = super::guest::ssh_bridge("vera@vardator").unwrap();
+    let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let end = args.iter().position(|a| a == "--").unwrap();
+    for want in ["ForwardAgent=no", "ClearAllForwardings=yes"] {
+        assert!(args[..end].iter().any(|a| a == want), "{args:?}");
+    }
+}
+
+/// Null, okända fält, dubbla id och id utanför gränserna.
+#[test]
+fn konstiga_varden_och_id_gor_ingenting_forbjudet() {
+    let mut t = lab();
+    let root = t.add_node(NodeKind::Pc, [0.0, 90.0]);
+    t.node_mut(root).unwrap().ns.in_root = true;
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let before = s.t.clone();
+    let value = serde_json::to_value(&before.nodes[2]).unwrap();
+    let add = |id: serde_json::Value| {
+        let mut v = value.clone();
+        v["id"] = id;
+        v["name"] = "smyg".into();
+        v["ns"]["in_root"] = true.into();
+        Op::Add {
+            coll: Coll::Nodes,
+            value: v,
+        }
+    };
+    let lab_set = |key: &str| Op::Set {
+        obj: Obj::Lab,
+        path: vec![key.into()],
+        value: Some(serde_json::Value::Null),
+    };
+    let null = serde_json::Value::Null;
+    let cases = [
+        set(root, &["ns", "in_root"], null.clone()),
+        set(root, &["ns"], null.clone()),
+        Op::Set {
+            obj: Obj::Item(Coll::Nodes, root),
+            path: vec!["ns".into(), "in_root".into()],
+            value: None,
+        },
+        set(1, &["kind"], null.clone()),
+        set(1, &["name"], null.clone()),
+        set(1, &["okant"], "rm -rf".into()),
+        set(1, &["ns", "okant"], "rm -rf".into()),
+        set(1, &["id"], 3.into()),
+        add(0.into()),
+        add(1.into()),
+        add(u64::MAX.into()),
+        add(4_294_967_297u64.into()),
+        lab_set("nodes"),
+        lab_set("links"),
+        lab_set("next_id"),
+    ];
+    for (seq, op) in cases.into_iter().enumerate() {
+        let said = raw(&mut s, &mut c, seq as u64 + 1, vec![op.clone()]);
+        assert_eq!(s.t.nodes, before.nodes, "{op:?}: {said}");
+        assert_eq!(s.t.links, before.links, "{op:?}: {said}");
+    }
 }

@@ -722,6 +722,8 @@ pub fn ssh_to(target: &str, remote: &[&str]) -> Result<Command, String> {
     let mut c = as_user(Command::new(ssh_program()));
     let mut args = ssh_args(target);
     args.truncate(args.len() - 4);
+    // Bron behöver ingen agent och inga tunnlar, vad `~/.ssh/config` än säger.
+    c.args(["-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]);
     c.args(args).args(remote);
     Ok(c)
 }

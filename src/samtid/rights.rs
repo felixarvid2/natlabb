@@ -4,8 +4,9 @@
 //! Regeln är en tillåtslista: ett fält som inte står här (även ett nytt i modellen) får en gäst
 //! inte ändra. Allt som kan bli ett kommando, en fil på värddatorn eller en väg ut ur labbet nekas.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use regex::Regex;
 use serde_json::Value;
 
 use super::ops::{self, Coll};
@@ -77,39 +78,199 @@ const SWITCH_MORE: [&str; 1] = ["multicast"];
 /// Fält i en tjänst som en gäst inte får ändra: SQL som körs, mappar på datorn och IDS-regler.
 const SERVICE_DENIED: [&str; 3] = ["sql", "data_id", "ids_rules"];
 /// Fri text som får innehålla radbrytningar och snedstreck (den blir aldrig kommando eller sökväg).
-const FREE_TEXT: [&str; 3] = ["page", "description", "siem_cases"];
+const FREE_TEXT: [&str; 2] = ["page", "siem_cases"];
 
-/// Ritningen utan hemligheter, så som gästerna ser den.
-pub fn view(t: &Topology) -> Value {
-    let secrets: Vec<String> = {
-        let mut s: Vec<String> = mask::secrets(t)
-            .into_iter()
-            .filter(|s| s.chars().count() >= MIN_TEXT_SECRET)
-            .collect();
-        s.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        s
-    };
-    let mut t = t.clone();
-    mask::topology(&mut t);
-    let mut v = ops::doc(&t);
-    if !secrets.is_empty() {
-        strike(&mut v, &secrets);
-    }
-    v
+/// Flest hemligheter, och flest byte av dem, som minns under en delning.
+pub const MAX_SECRETS: usize = 2000;
+pub const MAX_SECRET_BYTES: usize = 256 * 1024;
+
+/// Värdens hemligheter som ska strykas ur fri text (bara de tillräckligt långa).
+pub fn text_secrets(t: &Topology) -> BTreeSet<String> {
+    mask::secrets(t)
+        .into_iter()
+        .filter(|s| s.chars().count() >= MIN_TEXT_SECRET)
+        .collect()
 }
 
-fn strike(v: &mut Value, secrets: &[String]) {
+/// Fler hemligheter än vad som går att minnas.
+#[derive(Debug)]
+pub struct TooMany;
+
+/// Allt som har varit hemligt under delningen: en borttagen eller utbytt hemlighet får inte bli
+/// synlig i fri text. Sökningen är sammansatt, så att varje text gås igenom en gång.
+#[derive(Default)]
+pub struct Secrets {
+    seen: BTreeSet<String>,
+    bytes: usize,
+    search: Option<Regex>,
+}
+
+impl Secrets {
+    /// Lägger till. Ger de nya, eller fel när det blivit för många att minnas.
+    pub fn learn(&mut self, found: impl IntoIterator<Item = String>) -> Result<Secrets, TooMany> {
+        let new: Vec<String> = found.into_iter().filter(|s| !self.seen.contains(s)).collect();
+        if new.is_empty() {
+            return Ok(Secrets::default());
+        }
+        for k in &new {
+            self.bytes += k.len();
+            self.seen.insert(k.clone());
+        }
+        if self.seen.len() > MAX_SECRETS || self.bytes > MAX_SECRET_BYTES {
+            return Err(TooMany);
+        }
+        self.search = search(&self.seen)?;
+        let seen: BTreeSet<String> = new.into_iter().collect();
+        Ok(Secrets {
+            search: search(&seen)?,
+            seen,
+            bytes: 0,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+
+    /// Byter varje hemlighet mot `[dold]`, även där två går in i varandra.
+    pub fn strike_text(&self, s: &str) -> Option<String> {
+        let re = self.search.as_ref()?;
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        while at <= s.len()
+            && let Some(m) = re.find_at(s, at)
+        {
+            match found.last_mut() {
+                Some(last) if m.start() <= last.1 => last.1 = last.1.max(m.end()),
+                _ => found.push((m.start(), m.end())),
+            }
+            at = m.start() + s[m.start()..].chars().next().map_or(1, char::len_utf8);
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut done = 0;
+        for (a, b) in found {
+            out.push_str(&s[done..a]);
+            out.push_str(HIDDEN);
+            done = b;
+        }
+        out.push_str(&s[done..]);
+        Some(out)
+    }
+
+    pub fn strike(&self, v: &mut Value) {
+        match v {
+            Value::String(s) => {
+                if let Some(x) = self.strike_text(s) {
+                    *s = x;
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| self.strike(x)),
+            Value::Object(o) => o.values_mut().for_each(|x| self.strike(x)),
+            _ => {}
+        }
+    }
+}
+
+fn search(secrets: &BTreeSet<String>) -> Result<Option<Regex>, TooMany> {
+    if secrets.is_empty() {
+        return Ok(None);
+    }
+    let mut all: Vec<&String> = secrets.iter().collect();
+    // Längst först: den längsta vinner där flera börjar på samma ställe.
+    all.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let pattern: Vec<String> = all.iter().map(|s| regex::escape(s)).collect();
+    regex::RegexBuilder::new(&pattern.join("|"))
+        .size_limit(64 * 1024 * 1024)
+        .build()
+        .map(Some)
+        .map_err(|_| TooMany)
+}
+
+/// Ritningen med de hemliga fälten dolda, men fri text orörd.
+pub fn fields(t: &Topology) -> Value {
+    let mut t = t.clone();
+    mask::topology(&mut t);
+    ops::doc(&t)
+}
+
+/// Gästernas vy efter en ändring av värden: det värden inte rört ser ut som förut (även det en
+/// gäst själv skrivit), och allt som värden skrivit stryks mot alla kända hemligheter.
+pub fn host_view(t: &Topology, truth: &Value, old_view: &Value, seen: &Secrets) -> Value {
+    let mut new = fields(t);
+    let now = ops::doc(t);
+    follow(&mut new, Some(&now), Some(truth), Some(old_view), seen);
+    new
+}
+
+fn follow(v: &mut Value, now: Option<&Value>, was: Option<&Value>, shown: Option<&Value>, seen: &Secrets) {
+    if now.is_some()
+        && now == was
+        && let Some(shown) = shown
+    {
+        v.clone_from(shown);
+        return;
+    }
     match v {
-        Value::String(s) => {
-            for k in secrets {
-                if s.contains(k.as_str()) {
-                    *s = s.replace(k.as_str(), HIDDEN);
+        Value::Object(o) => {
+            for (k, x) in o {
+                let get = |d: Option<&'_ Value>| d.and_then(|d| d.get(k)).cloned();
+                if k == "nodes" || k == "links" {
+                    follow_items(x, now.and_then(|d| d.get(k)), was, shown, k, seen);
+                } else {
+                    let (n, w, s) = (get(now), get(was), get(shown));
+                    follow(x, n.as_ref(), w.as_ref(), s.as_ref(), seen);
                 }
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| strike(x, secrets)),
-        Value::Object(o) => o.values_mut().for_each(|x| strike(x, secrets)),
+        Value::Array(a) => {
+            for (i, x) in a.iter_mut().enumerate() {
+                follow(
+                    x,
+                    now.and_then(|d| d.get(i)),
+                    was.and_then(|d| d.get(i)),
+                    shown.and_then(|d| d.get(i)),
+                    seen,
+                );
+            }
+        }
+        Value::String(_) => seen.strike(v),
         _ => {}
+    }
+}
+
+/// Enheter och kablar paras på id.
+fn follow_items(
+    v: &mut Value,
+    now: Option<&Value>,
+    was: Option<&Value>,
+    shown: Option<&Value>,
+    key: &str,
+    seen: &Secrets,
+) {
+    fn by_id(d: Option<&Value>) -> HashMap<u32, &Value> {
+        d.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|x| (ops::id_of(x), x))
+            .collect()
+    }
+    let (now, was, shown) = (
+        by_id(now),
+        by_id(was.and_then(|d| d.get(key))),
+        by_id(shown.and_then(|d| d.get(key))),
+    );
+    for x in v.as_array_mut().into_iter().flatten() {
+        let id = ops::id_of(x);
+        follow(
+            x,
+            now.get(&id).copied(),
+            was.get(&id).copied(),
+            shown.get(&id).copied(),
+            seen,
+        );
     }
 }
 
@@ -135,14 +296,21 @@ pub fn restore(new: &Value, old_view: Option<&Value>, truth: Option<&Value>) -> 
         Value::Array(a) => {
             let old = old_view.and_then(Value::as_array);
             let real = truth.and_then(Value::as_array);
+            let ids: Vec<Option<String>> = old.into_iter().flatten().map(identity).collect();
+            let mut first: HashMap<&str, usize> = HashMap::new();
+            for (i, id) in ids.iter().enumerate() {
+                if let Some(id) = id {
+                    first.entry(id).or_insert(i);
+                }
+            }
             let at = |i: usize, x: &Value| -> Option<usize> {
                 let old = old?;
                 match identity(x) {
                     // Samma plats först: två tjänster av samma slag byter inte lösenord.
-                    Some(id) if old.get(i).and_then(identity).as_ref() == Some(&id) => Some(i),
-                    Some(id) => old
-                        .iter()
-                        .position(|o| identity(o).as_ref() == Some(&id))
+                    Some(id) if ids.get(i).and_then(Option::as_ref) == Some(&id) => Some(i),
+                    Some(id) => first
+                        .get(id.as_str())
+                        .copied()
                         .or_else(|| (old.len() == a.len()).then_some(i)),
                     None => (old.len() == a.len()).then_some(i),
                 }
@@ -171,6 +339,10 @@ pub fn restore(new: &Value, old_view: Option<&Value>, truth: Option<&Value>) -> 
 /// Vad som känner igen ett element i en lista.
 fn identity(v: &Value) -> Option<String> {
     let o = v.as_object()?;
+    // En tjänst känns igen på slag och motor.
+    if let (Some(k), Some(e)) = (o.get("kind"), o.get("engine")) {
+        return Some(format!("kind={k} engine={e}"));
+    }
     ["id", "name", "address", "ssid", "username", "vrf", "kind"]
         .iter()
         .find_map(|k| o.get(*k).map(|x| format!("{k}={x}")))
@@ -180,12 +352,13 @@ fn denied(what: impl std::fmt::Display) -> String {
     format!("Gäster får inte ändra {what}. Be värden göra det.")
 }
 
-/// Får gästen gå från vyn `old` till vyn `new`? `exempt` är objekt som gästen själv tog bort och
-/// nu lägger tillbaka oförändrade. `host_ifaces` är värddatorns egna gränssnitt.
+/// Får gästen gå från vyn `old` till vyn `new`? Båda har ritningens kanoniska form. `back` är
+/// objekt som gästen själv tog bort och nu lägger tillbaka; de jämförs med hur de såg ut då.
+/// `host_ifaces` är värddatorns egna gränssnitt.
 pub fn check(
     old: &Value,
     new: &Value,
-    exempt: &HashSet<(Coll, u32)>,
+    back: &HashMap<(Coll, u32), Value>,
     host_ifaces: &HashSet<String>,
 ) -> Result<(), String> {
     let (Some(o), Some(n)) = (old.as_object(), new.as_object()) else {
@@ -196,6 +369,7 @@ pub fn check(
             if !LAB.contains(&k.as_str()) {
                 return Err(denied(format_args!("\"{k}\"")));
             }
+            lists(o.get(k), n.get(k))?;
             strings(o.get(k), n.get(k), k)?;
         }
     }
@@ -217,13 +391,16 @@ pub fn check(
     }
     for v in nodes {
         let id = ops::id_of(v);
-        let was = before.get(&id).copied();
-        if exempt.contains(&(Coll::Nodes, id)) || was == Some(v) {
+        let real = before.get(&id).copied();
+        let was = real.or_else(|| back.get(&(Coll::Nodes, id)));
+        if real == Some(v) {
             continue;
         }
-        check_node(was, v, host_ifaces)?;
+        if was != Some(v) {
+            check_node(was, v, host_ifaces)?;
+        }
         let name = text(v, "/name");
-        if was.map(|w| text(w, "/name")) != Some(name) && names[name] > 1 {
+        if real.map(|w| text(w, "/name")) != Some(name) && names[name] > 1 {
             return Err(format!("Det finns redan en enhet som heter {name}."));
         }
     }
@@ -234,34 +411,131 @@ pub fn check(
         .collect();
     for l in links {
         let id = ops::id_of(l);
-        let was = old_links.get(&id).copied();
-        if exempt.contains(&(Coll::Links, id)) || was == Some(l) {
+        let real = old_links.get(&id).copied();
+        if real == Some(l) {
             continue;
         }
+        // En kabel som redan går till en låst enhet får inte ändras alls.
+        if real.is_some_and(|w| reaches_locked(w, &before)) {
+            return Err(denied(CABLES));
+        }
+        let was = real.or_else(|| back.get(&(Coll::Links, id)));
+        check_fields(was, l)?;
         for end in ["/a", "/b"] {
             let node = l.pointer(&format!("{end}/node")).and_then(Value::as_u64);
-            let Some(node) = node.and_then(|i| by_id.get(&(i as u32))) else {
+            let Some((node, v)) = node.and_then(|i| Some((i as u32, by_id.get(&(i as u32))?))) else {
                 return Err("En kabel går till en enhet som inte finns.".into());
             };
-            if locked(node) {
+            if locked(v) {
                 return Err(denied(CABLES));
             }
             let ifname = text(l, &format!("{end}/iface/name"));
-            let changed = was.map(|w| text(w, &format!("{end}/iface/name"))) != Some(ifname);
-            if changed {
-                if !name_ok(ifname, 15) {
-                    return Err(format!("Ogiltigt gränssnittsnamn: {ifname}"));
-                }
-                // Switchens och VM:ens ändar ligger bland datorns egna gränssnitt.
-                if matches!(kind(node), "Switch" | "OvsSwitch" | "Vm") && host_ifaces.contains(ifname) {
-                    return Err(format!("{ifname} är ett av värddatorns egna gränssnitt."));
-                }
+            // Samma enhet hade redan det här gränssnittet på kabeln.
+            let had = was.is_some_and(|w| {
+                ["/a", "/b"].iter().any(|e| {
+                    w.pointer(&format!("{e}/node")).and_then(Value::as_u64) == Some(u64::from(node))
+                        && text(w, &format!("{e}/iface/name")) == ifname
+                })
+            });
+            if had {
+                continue;
+            }
+            if !name_ok(ifname, 15) {
+                return Err(format!("Ogiltigt gränssnittsnamn: {ifname}"));
+            }
+            // Switchens och VM:ens ändar ligger bland datorns egna gränssnitt.
+            if matches!(kind(v), "Switch" | "OvsSwitch" | "Vm") && host_ifaces.contains(ifname) {
+                return Err(format!("{ifname} är ett av värddatorns egna gränssnitt."));
             }
         }
+        lists(was, Some(l))?;
         strings(was, Some(l), "links")?;
     }
     if serde_json::to_string(new).map_or(true, |s| s.len() > MAX_DOC) {
         return Err("Ritningen blir för stor.".into());
+    }
+    Ok(())
+}
+
+const LINK: [&str; 6] = ["id", "a", "b", "netem", "bond", "mlag"];
+const END: [&str; 2] = ["node", "iface"];
+const IFACE: [&str; 20] = [
+    "name",
+    "addrs",
+    "mtu",
+    "bridged",
+    "vlan",
+    "native_vlan",
+    "up",
+    "vlans",
+    "dhcp",
+    "auto6",
+    "port_security",
+    "dot1x",
+    "eap",
+    "stp_cost",
+    "stp_priority",
+    "qos",
+    "vrf",
+    "wifi",
+    "voice_vlan",
+    "description",
+];
+
+/// Tillåtslistan för kablar, deras ändar och gränssnitten.
+fn check_fields(old: Option<&Value>, new: &Value) -> Result<(), String> {
+    let known =
+        |old: Option<&Value>, new: Option<&Value>, list: &[&str], what: &str| match changed_keys(old, new)
+            .iter()
+            .find(|k| !list.contains(&k.as_str()))
+        {
+            Some(k) => Err(denied(format_args!("\"{what}{k}\""))),
+            None => Ok(()),
+        };
+    known(old, Some(new), &LINK, "")?;
+    for end in ["a", "b"] {
+        let (a, b) = (old.and_then(|v| v.get(end)), new.get(end));
+        known(a, b, &END, "a.")?;
+        let (a, b) = (a.and_then(|v| v.get("iface")), b.and_then(|v| v.get("iface")));
+        known(a, b, &IFACE, "a.iface.")?;
+    }
+    Ok(())
+}
+
+fn reaches_locked(link: &Value, nodes: &HashMap<u32, &Value>) -> bool {
+    ["/a/node", "/b/node"].iter().any(|p| {
+        let node = link.pointer(p).and_then(Value::as_u64);
+        node.and_then(|i| nodes.get(&(i as u32)))
+            .is_some_and(|v| locked(v))
+    })
+}
+
+/// Längsta listan en gäst får göra längre, och flest tjänster och konton.
+pub const MAX_LIST: usize = 1000;
+pub const MAX_SERVICES: usize = 16;
+pub const MAX_ACCOUNTS: usize = 64;
+
+/// Listor får inte växa förbi gränserna: jämförelserna växer med kvadraten.
+fn lists(old: Option<&Value>, new: Option<&Value>) -> Result<(), String> {
+    if old == new {
+        return Ok(());
+    }
+    match new {
+        Some(Value::Array(a)) => {
+            let before = old.and_then(Value::as_array).map_or(0, Vec::len);
+            if a.len() > MAX_LIST && a.len() > before {
+                return Err("Listan blir för lång.".into());
+            }
+            for (i, v) in a.iter().enumerate() {
+                lists(old.and_then(|o| o.get(i)), Some(v))?;
+            }
+        }
+        Some(Value::Object(o)) => {
+            for (k, v) in o {
+                lists(old.and_then(|x| x.get(k)), Some(v))?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -284,12 +558,7 @@ fn check_removed(before: &HashMap<u32, &Value>, old: &Value, new: &Value) -> Res
         }
     }
     for l in ops::items(old, Coll::Links) {
-        let reaches = ["/a/node", "/b/node"].iter().any(|p| {
-            let node = l.pointer(p).and_then(Value::as_u64);
-            node.and_then(|i| before.get(&(i as u32)))
-                .is_some_and(|v| locked(v))
-        });
-        if reaches && !links.contains(&ops::id_of(l)) {
+        if reaches_locked(l, before) && !links.contains(&ops::id_of(l)) {
             return Err(denied(CABLES));
         }
     }
@@ -378,6 +647,7 @@ fn check_node(old: Option<&Value>, new: &Value, host_ifaces: &HashSet<String>) -
         if locked && k != "pos" {
             return Err(denied(format_args!("enheten {name}, som når värddatorn")));
         }
+        lists(a, b)?;
         match k.as_str() {
             "ns" => check_ns(a, b)?,
             "switch" => {
@@ -416,12 +686,14 @@ fn check_ns(a: Option<&Value>, b: Option<&Value>) -> Result<(), String> {
         match f.as_str() {
             "services" => check_services(x, y)?,
             "dhcp_servers" => {
-                // PXE-filerna är filer på värddatorn.
+                // PXE-filerna är filer på värddatorn: en server med nätverksstart får varken
+                // tillkomma, försvinna eller ändras.
                 let pxe = |v: Option<&Value>| -> Vec<Value> {
                     v.and_then(Value::as_array)
                         .into_iter()
                         .flatten()
-                        .filter_map(|s| s.get("pxe").cloned())
+                        .filter(|s| s.get("pxe").is_some_and(|p| !p.is_null()))
+                        .cloned()
                         .collect()
                 };
                 if pxe(x) != pxe(y) {
@@ -440,7 +712,21 @@ fn check_services(a: Option<&Value>, b: Option<&Value>) -> Result<(), String> {
     let default = serde_json::to_value(Service::default()).unwrap_or(Value::Null);
     let same = |x: &Value, y: &Value| x.get("kind") == y.get("kind") && x.get("engine") == y.get("engine");
     let mut used = vec![false; old.len()];
-    for s in b.and_then(Value::as_array).into_iter().flatten() {
+    let new: Vec<&Value> = b.and_then(Value::as_array).into_iter().flatten().collect();
+    if new.len() > MAX_SERVICES && new.len() > old.len() {
+        return Err("För många tjänster på en enhet.".into());
+    }
+    let accounts = |s: &Value| s.get("accounts").and_then(Value::as_array).map_or(0, Vec::len);
+    let most = old
+        .iter()
+        .map(|s| accounts(s))
+        .max()
+        .unwrap_or(0)
+        .max(MAX_ACCOUNTS);
+    if new.iter().any(|s| accounts(s) > most) {
+        return Err("För många konton i en tjänst.".into());
+    }
+    for s in new {
         let found = (0..old.len()).find(|&i| !used[i] && same(old[i], s));
         let was = match found {
             Some(i) => {

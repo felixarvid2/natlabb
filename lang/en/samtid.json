@@ -116,5 +116,13 @@
  "Delad ritning: `natlabb samtid lista` visar vilka som är med": "Shared drawing: `natlabb samtid lista` shows who is in it",
  "Deltagarna i den delade ritningen och deras roller": "The participants in the shared drawing and their roles",
  "kablar till befintliga kort, Azure-maskiner, containrar eller datorn själv": "cables to existing interfaces, Azure machines, containers or the computer itself",
-"Du anslöt till en delad ritning.": "You joined a shared drawing."
+"Du anslöt till en delad ritning.": "You joined a shared drawing.",
+ "Värden bygger. Föreslå bygge när du är klar.": "The host builds. Suggest a build when you are done.",
+ "Värden ska släppa in dig. Vänta.": "The host needs to let you in. Please wait.",
+ "Listan blir för lång.": "The list would be too long.",
+ "För många tjänster på en enhet.": "Too many services on one device.",
+ "För många konton i en tjänst.": "Too many accounts in one service.",
+ "Värden svarade inte i tid. Anslut igen.": "The host did not answer in time. Connect again.",
+ "För många hemligheter har setts under delningen, så den avslutades. Dela igen.": "Too many secrets were seen while sharing, so sharing ended. Share again.",
+ "Ritningen har för många hemligheter för att kunna delas.": "The drawing has too many secrets to be shared."
 }

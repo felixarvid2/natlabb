@@ -1611,6 +1611,10 @@ impl App {
     // Hjälptext på ritytan
 
     pub(super) fn canvas_hint(&self) -> String {
+        // En gäst kan varken bygga, ansluta eller öppna något.
+        if self.samtid_guest() && self.canvas.tool == Tool::Select {
+            return tr("Värden bygger. Föreslå bygge när du är klar.").into();
+        }
         if self.canvas.tool == Tool::Select
             && let Some((t, when)) = &self.feat.last_event
             && when.elapsed() < Duration::from_secs(8)
