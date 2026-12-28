@@ -155,9 +155,18 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
             Ok(c)
         }),
     );
+    // En pågående inspelning gäller det egna nätet och slutar innan värdens ritning tar plats.
+    let dir = std::env::temp_dir().join(format!("natlabb-samtid-rec-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let recording = lab.app.rec_fake(&dir.join("labb.json"));
     lab.app.samtid_join(guest);
+    assert!(!lab.app.rec.recording());
+    let text = std::fs::read_to_string(&recording).unwrap();
+    assert!(text.contains("\"stop\"") && text.contains("mitt"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
     lab.frame();
     for cmd in [
+        Cmd::SpelaIn,
         Cmd::Bygg,
         Cmd::Riv,
         Cmd::Spara,

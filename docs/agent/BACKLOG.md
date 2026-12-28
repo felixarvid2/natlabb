@@ -1457,4 +1457,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Gränser: högst 8 gäster, samma användarkonto på värddatorn, gästen ser inte byggets liveinfo, listor räknas som ett
   värde, inte provat med två fönster på skärm eller mellan två datorer.
   Riktiga testet (`tests/real_samtid.rs`, bro och riktig sshd) körda i VM på kärna 6.8 och 7.0.
-- [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
+- [x] Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
+  Klart: `src/inspelning/`, knapp och kommandopalett, uppspelningsläge med tidslinje, bokmärken,
+  `natlabb spela-in` och `natlabb inspelning lista|visa`, MCP-verktyg och händelser i rapporten
+  (`--inspelning`). Högst 2 timmar och 50 MB. MAC-tabeller, OVS-flöden och brandväggsräknare spelas
+  inte in; grannar och rutter läses var tredje sekund eller glesare. Riktigt test
+  `tests/real_inspelning.rs` är kört i VM.

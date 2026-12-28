@@ -1135,6 +1135,18 @@ pub enum Request {
     },
     /// Sätt ritningen som den var i bilden. Användaren godkänner först.
     SnapshotRestore { name: String },
+    /// Lista inspelningarna bredvid labbfilen.
+    RecordingList,
+    /// Händelserna i en inspelning, och läget `time` sekunder in.
+    RecordingShow {
+        name: String,
+        #[serde(default)]
+        time: Option<f64>,
+    },
+    /// Börja spela in det byggda nätet.
+    RecordingStart,
+    /// Stoppa inspelningen.
+    RecordingStop,
     /// Ritningen som en containerlab-fil eller Ansible-filer (`message`), utan hemligheter.
     Export { format: ExportFormat },
 }
@@ -1155,6 +1167,46 @@ pub enum ExportFormat {
 }
 
 /// Svaret på [`Request::ListMachines`]. ssh-målen lämnas inte ut.
+pub fn recording_list(lab: &std::path::Path) -> Response {
+    match crate::inspelning::list(lab) {
+        Ok((all, _)) => Response {
+            ok: true,
+            message: crate::i18n::trf(format!("{} inspelningar.", all.len())),
+            data: all
+                .iter()
+                .map(|e| {
+                    serde_json::json!({"name": e.name, "seconds": e.seconds, "bytes": e.bytes,
+                        "start": crate::journal::fmt_time(e.start)})
+                })
+                .collect(),
+        },
+        Err(e) => Response {
+            ok: false,
+            message: format!("{e:#}"),
+            data: serde_json::Value::Null,
+        },
+    }
+}
+
+/// Händelserna i inspelningen `name`, och läget vid `time` sekunder.
+pub fn recording_show(lab: &std::path::Path, name: &str, time: Option<f64>) -> Response {
+    let read = || -> anyhow::Result<Response> {
+        let rec = crate::inspelning::Recording::load(&crate::inspelning::path_of(lab, name)?)?;
+        let time = time.map(|s| (s.max(0.0) * 1000.0) as u64);
+        let view = crate::inspelning::uppspelare::view(&rec, time);
+        Ok(Response {
+            ok: true,
+            message: crate::i18n::trl(&view.text()).into_owned(),
+            data: serde_json::to_value(&view)?,
+        })
+    };
+    read().unwrap_or_else(|e| Response {
+        ok: false,
+        message: format!("{e:#}"),
+        data: serde_json::Value::Null,
+    })
+}
+
 pub fn machines_reply(t: &Topology) -> Response {
     let on = |m: Option<u32>| -> Vec<&str> {
         t.nodes

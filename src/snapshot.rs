@@ -275,7 +275,7 @@ fn existing_dir(lab: &Path) -> Result<Option<PathBuf>> {
 }
 
 /// Med sudo får filen labbfilens ägare, så att användaren kan läsa den.
-fn hand_over(path: &Path, lab: &Path) {
+pub(crate) fn hand_over(path: &Path, lab: &Path) {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid har inga förutsättningar.
     if unsafe { libc::geteuid() } != 0 {
@@ -402,6 +402,12 @@ pub fn new(name: &str, t: &Topology, live: Option<NetState>) -> Result<Snapshot>
 
 /// Läser av nätet för ritningen `t`. `None` om inget av det finns i datorn.
 pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
+    collect_both(t, run).1
+}
+
+/// Som [`collect_live`], men ger också den råa avläsningen (med grannskapen),
+/// så att inspelningen klarar sig med en enda avläsning.
+pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>) {
     let live = inspect::collect(t, run);
     let host_links = run(&inspect::links_argv(None))
         .ok()
@@ -653,7 +659,7 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
         st.nodes.insert(n.name.clone(), s);
     }
     k8s_state(t, run, &mut st);
-    found.then_some(st)
+    (live, found.then_some(st))
 }
 
 /// Kubernetes-noderna: om de är redo och hur många poddar av varje app som kör

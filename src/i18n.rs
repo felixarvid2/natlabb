@@ -151,7 +151,8 @@ catalog![
     "zerotrust",
     "siem",
     "matvarden",
-    "samtid"
+    "samtid",
+    "spela"
 ];
 
 fn files() -> Vec<(String, String)> {

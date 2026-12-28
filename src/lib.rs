@@ -50,6 +50,7 @@ pub mod helper;
 pub mod i18n;
 pub mod ids;
 pub mod inspect;
+pub mod inspelning;
 pub mod ios;
 pub mod ios_shell;
 pub mod iot;

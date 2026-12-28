@@ -115,5 +115,6 @@
  "Delad ritning: koppla stdin och stdout till den ritning som delas här. Körs av gästen genom ssh, och går att låsa en nyckel till med `command=\"natlabb samtid-bro\",restrict` i authorized_keys": "Shared drawing: connect stdin and stdout to the drawing shared here. Run by the guest through ssh, and a key can be locked to it with `command=\"natlabb samtid-bro\",restrict` in authorized_keys",
  "Delad ritning: `natlabb samtid lista` visar vilka som är med": "Shared drawing: `natlabb samtid lista` shows who is in it",
  "Deltagarna i den delade ritningen och deras roller": "The participants in the shared drawing and their roles",
- "kablar till befintliga kort, Azure-maskiner, containrar eller datorn själv": "cables to existing interfaces, Azure machines, containers or the computer itself"
+ "kablar till befintliga kort, Azure-maskiner, containrar eller datorn själv": "cables to existing interfaces, Azure machines, containers or the computer itself",
+"Du anslöt till en delad ritning.": "You joined a shared drawing."
 }

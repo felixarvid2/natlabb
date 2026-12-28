@@ -99,6 +99,11 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::SnapshotSave { .. }
         | Request::SnapshotList
         | Request::ListMachines
+        // Inspelningen är en fil bredvid labbet; nätet rörs inte.
+        | Request::RecordingList
+        | Request::RecordingShow { .. }
+        | Request::RecordingStart
+        | Request::RecordingStop
         | Request::SnapshotDiff { .. }
         | Request::TrafficStatus
         | Request::Flows { .. }

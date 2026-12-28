@@ -213,6 +213,7 @@ impl App {
         }
         self.status = status;
         self.stp = r.stp;
+        self.rec_status();
         self.ov_after_poll();
     }
 

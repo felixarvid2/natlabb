@@ -82,6 +82,9 @@ impl App {
             Cmd::KorSkript => self.script_job.is_none(),
             Cmd::LasIn => self.discover_rx.is_none(),
             Cmd::VlanGrupper => self.canvas.show_groups,
+            Cmd::SpelaIn => !self.rec.recording() && self.applied.is_some() && self.running.is_none(),
+            Cmd::StoppaInspelning | Cmd::Bokmarke => self.rec.recording(),
+            Cmd::Inspelningar => !self.rec.recording(),
             _ => true,
         }
     }
@@ -121,6 +124,10 @@ impl App {
             Cmd::ExporteraAnsible => self.open_interop(interop::Kind::Ansible),
             Cmd::Netbox => self.open_netbox(),
             Cmd::Ogonblicksbilder => self.open_snapshots(),
+            Cmd::SpelaIn => self.rec_start_clicked(),
+            Cmd::StoppaInspelning => self.rec_stop_clicked(),
+            Cmd::Bokmarke => self.rec_mark_dialog(),
+            Cmd::Inspelningar => self.open_recordings(),
             Cmd::Avsluta => self.request(After::Quit),
             Cmd::Angra => self.undo(),
             Cmd::GorOm => self.redo(),

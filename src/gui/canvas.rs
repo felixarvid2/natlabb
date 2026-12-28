@@ -56,6 +56,10 @@ pub struct CanvasState {
     pub unreachable: std::collections::HashSet<u32>,
     /// Antal poddar per Kubernetes-nod i det byggda nätet.
     pub k8s_pods: std::collections::HashMap<NodeId, usize>,
+    /// Ritytan visar en inspelning: inget kan flyttas, läggas till eller tas bort.
+    pub read_only: bool,
+    /// Text mitt på en kabel (trafiken i en uppspelning).
+    pub link_notes: std::collections::HashMap<LinkId, String>,
 }
 
 impl Default for CanvasState {
@@ -73,6 +77,8 @@ impl Default for CanvasState {
             hide_hints: false,
             unreachable: Default::default(),
             k8s_pods: Default::default(),
+            read_only: false,
+            link_notes: Default::default(),
         }
     }
 }
@@ -587,7 +593,7 @@ pub fn show(
             DragMode::Pan
         } else if response.drag_started_by(PointerButton::Primary) {
             match origin.map(|o| hit_test(topo, &Xf::new(rect, state), o)) {
-                Some(Selection::Node(id)) if state.tool == Tool::Select => {
+                Some(Selection::Node(id)) if state.tool == Tool::Select && !state.read_only => {
                     state.selection = Selection::Node(id);
                     DragMode::Node(id)
                 }
@@ -669,7 +675,7 @@ pub fn show(
     }
 
     // Tangenter.
-    let pointer_in = ui.rect_contains_pointer(rect);
+    let pointer_in = !state.read_only && ui.rect_contains_pointer(rect);
     let no_focus = ui.ctx().memory(|m| m.focused().is_none());
     if pointer_in && no_focus && !ui.ctx().memory(|m| m.top_modal_layer().is_some()) {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -686,6 +692,7 @@ pub fn show(
 
     // Högerklicksmeny.
     if response.secondary_clicked()
+        && !state.read_only
         && let Some(pos) = response.interact_pointer_pos()
     {
         let hit = hit_test(topo, &xf, pos);
@@ -696,6 +703,7 @@ pub fn show(
     }
     let ctx_target = ui
         .data(|d| d.get_temp::<Selection>(ctx_id))
+        .filter(|_| !state.read_only)
         .unwrap_or(Selection::None);
     match ctx_target {
         Selection::Node(id) if topo.node(id).is_some() => {
@@ -930,6 +938,11 @@ pub fn show(
         for (l, poly) in topo.links.iter().zip(&polys) {
             if let (Some(poly), Some(n)) = (poly, l.netem_active()) {
                 cable_labels.push((middle(poly), trl(&n.label()).into_owned()));
+            }
+        }
+        for (l, poly) in topo.links.iter().zip(&polys) {
+            if let (Some(poly), Some(note)) = (poly, state.link_notes.get(&l.id)) {
+                cable_labels.push((middle(poly), note.clone()));
             }
         }
         for g in crate::bond::groups(topo) {

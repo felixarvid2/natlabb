@@ -109,6 +109,10 @@ impl App {
     }
 
     pub(super) fn samtid_join(&mut self, g: Guest) {
+        // En inspelning gäller det egna nätet: den slutar innan värdens ritning tar plats.
+        if self.rec.recording() {
+            let _ = self.rec_stop(tr("Du anslöt till en delad ritning."));
+        }
         let stash = Stash {
             topo: std::mem::take(&mut self.topo),
             path: self.path.take(),

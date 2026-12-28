@@ -77,6 +77,7 @@ impl App {
             if !narrow {
                 ui.separator();
                 self.build_status(ui, changed_since_build);
+                self.rec_chip(ui);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.exec_alive()
@@ -135,7 +136,10 @@ impl App {
             });
         });
         if narrow {
-            ui.horizontal(|ui| self.build_status(ui, changed_since_build));
+            ui.horizontal(|ui| {
+                self.build_status(ui, changed_since_build);
+                self.rec_chip(ui);
+            });
         }
     }
 

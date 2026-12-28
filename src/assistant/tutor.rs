@@ -72,6 +72,8 @@ pub fn allows(r: &Request) -> bool {
             | Request::Metrics { .. }
             | Request::Diagnose { .. }
             | Request::Grade
+            | Request::RecordingList
+            | Request::RecordingShow { .. }
     )
 }
 
