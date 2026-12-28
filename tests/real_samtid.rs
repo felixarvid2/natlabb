@@ -175,7 +175,11 @@ fn it_samtid_genom_bron() {
     );
     let shown = list(&mut side, &sock);
     assert!(shown.contains("Vera") && shown.contains("Gunnar"), "{shown}");
-    // En annan användare når inte uttaget, även om hen vet var det ligger.
+    // En annan användare når inte uttaget, även om hen vet var det ligger. Programmet kopieras
+    // hit, för byggmappen kan ligga i en hemkatalog som andra inte får läsa.
+    let exe = d.0.join("natlabb");
+    std::fs::copy(BIN, &exe).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let o = run(&[
         "setpriv",
         "--reuid=65534",
@@ -183,7 +187,7 @@ fn it_samtid_genom_bron() {
         "--clear-groups",
         "env",
         &format!("NATLABB_SAMTID_SOCKET={}", sock.display()),
-        BIN,
+        &exe.display().to_string(),
         "samtid",
         "lista",
     ]);
