@@ -3110,6 +3110,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
+                // Det mesta om en VM gäller först när den startas. Bara det som
+                // nätet bygger på byter ut noden, annars tappar en VM som kör
+                // sina nätkort när till exempel minnet ändras.
+                o2.vm = crate::model::VmConfig {
+                    mac: o.vm.mac.clone(),
+                    netboot: o.vm.netboot,
+                    system: o.vm.system,
+                    ..n.vm.clone()
+                };
                 // DHCP-inställningar startar bara om DHCP-processerna, inte noden.
                 o2.ns.dhcp_servers = n.ns.dhcp_servers.clone();
                 o2.ns.dhcp_relay = n.ns.dhcp_relay.clone();
@@ -3279,6 +3288,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             a.b.iface.dot1x = b.b.iface.dot1x;
             a.a.iface.eap = b.a.iface.eap.clone();
             a.b.iface.eap = b.b.iface.eap.clone();
+            // Portarna på ett nätverkssystem får sina adresser inuti VM:en.
+            let system = |id| {
+                [old, new]
+                    .iter()
+                    .all(|t| t.node(id).is_some_and(|n| n.system().is_some()))
+            };
+            if system(b.a.node) {
+                a.a.iface.addrs = b.a.iface.addrs.clone();
+            }
+            if system(b.b.node) {
+                a.b.iface.addrs = b.b.iface.addrs.clone();
+            }
             a == *b
         })
     };

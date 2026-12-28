@@ -205,3 +205,46 @@ fn overvakarens_argument() {
     assert!(agent::ros_error("[a@r] > x\nfailure: already have such address\n").is_some());
     assert!(agent::ros_error("[a@r] > x\n[a@r] > \n").is_none());
 }
+
+/// Kommandona som en ändring av det byggda nätet ger.
+fn diff_cmds(old: &Topology, new: &Topology) -> Vec<String> {
+    crate::plan::diff_plan(old, new, &Default::default())
+        .cmds()
+        .map(|c| format!("{c:?}"))
+        .collect()
+}
+
+#[test]
+fn det_som_bara_galler_maskinen_bygger_inte_om_portarna() {
+    let (t, id) = lab(NetSystem::Mikrotik);
+    let mut b = t.clone();
+    let vm = &mut b.node_mut(id).unwrap().vm;
+    vm.password = "ettannat12".into();
+    vm.memory_mb += 256;
+    vm.cpus = 2;
+    vm.gateway = "10.9.9.9".into();
+    let link = ports(&b, id)[0].0;
+    let l = b.link_mut(link).unwrap();
+    let end = if l.a.node == id { &mut l.a } else { &mut l.b };
+    end.iface.addrs = vec!["10.9.9.1/24".into()];
+    assert_eq!(diff_cmds(&t, &b), Vec::<String>::new());
+    // En vanlig VM likadant, men en ny MAC-adress eller ett nytt system bygger om.
+    let mut p = t.clone();
+    set_system(p.node_mut(id).unwrap(), None);
+    let mut q = p.clone();
+    q.node_mut(id).unwrap().vm.memory_mb += 1;
+    q.node_mut(id).unwrap().vm.password = "nytt".into();
+    assert_eq!(diff_cmds(&p, &q), Vec::<String>::new());
+    q.node_mut(id).unwrap().vm.mac = "52:54:00:00:00:09".into();
+    assert!(!diff_cmds(&p, &q).is_empty());
+    assert!(!diff_cmds(&t, &p).is_empty());
+    // Adressen på andra änden, som Nätlabb själv sätter, bygger förstås om.
+    let mut r = t.clone();
+    let l = r
+        .links
+        .iter_mut()
+        .find(|l| l.a.node != id && l.b.node != id)
+        .unwrap();
+    l.a.iface.addrs = vec!["10.8.8.1/24".into()];
+    assert!(!diff_cmds(&t, &r).is_empty());
+}

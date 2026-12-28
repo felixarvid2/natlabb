@@ -21,6 +21,7 @@
 - **Uppspelning:** spela in ett byggt nät och dra i en tidslinje för att se hur länkar, trafik, grannar och rutter såg ut vid varje tidpunkt, med märken för händelser och egna bokmärken. `natlabb spela-in` och `natlabb inspelning`.
 - **MikroTik, OPNsense och VyOS** i virtuella maskiner, med en port per kabel. Nätlabb hämtar avbilden (MikroTik och OPNsense) när du ber om det och skriver adresser, standardrutt, värdnamn och lösenord vid första starten. Ny mall: `mikrotik`.
 - **Säkerhet för labbfiler från andra:** SQL-texten och lösenordet i en databasserver kan inte längre köra program på datorn, `natlabb script` vägrar labb med fel och håller texten i skriptet avskild, och gränssnittsnamn får bara innehålla bokstäver, siffror och `_ . @ -`. `psql`-kommandon som `\copy` i SQL-fältet fungerar inte längre.
+- Minne, lösenord och annat som bara gäller en virtuell maskin bygger inte längre om dess nätkort, så en maskin som kör tappar inte nätet.
 - Tjänster som startas om väntar tills den gamla processen har gått, så att porten är ledig.
 
 ## 0.12.0
