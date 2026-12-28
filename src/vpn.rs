@@ -873,6 +873,7 @@ mod tests {
             appliance: Appliance::None,
             lldp: false,
             flow_export: None,
+            ssh: Default::default(),
             metrics: None,
             ns: crate::model::NsConfig::default(),
             switch: crate::model::SwitchConfig::default(),

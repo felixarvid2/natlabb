@@ -2156,7 +2156,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `do <line>` | alla config-lägen | båda | Kör ett kommando från # härifrån |
 | `write [memory]` | # | båda | Spara labbfilen |
 | `copy running-config startup-config` | # | båda | Spara labbfilen |
-| `terminal length <num>` | >, # | båda | Ingen verkan: allt visas på en gång |
+| `terminal length <num>` | >, # | båda | Rader per sida över SSH (0: allt på en gång) |
+| `terminal width <num>` | >, # | båda | Ingen verkan: raderna bryts inte |
 | `ping <host> [repeat <num>]` | >, # | båda | Skicka ICMP från enheten |
 | `traceroute <host>` | >, # | båda | Visa vägen till en adress |
 | `show version` | >, # | båda | Enheten och programmets version |
@@ -2215,6 +2216,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip policy` | >, # | båda | Gränssnitten med ip policy |
 | `show clock` | >, # | båda | Datorns klocka |
 | `show users` | >, # | båda | Vem som är inloggad |
+| `show ssh` | >, # | båda | SSH-sessionerna |
+| `show ip ssh` | >, # | båda | Är SSH på? |
 | `show lldp` | >, # | båda | Är LLDP på? |
 | `show cdp neighbors` | >, # | båda | Grannar (LLDP, annars ritningens kablar) |
 | `show interfaces description` | >, # | båda | Portarnas läge och texter |
@@ -2327,7 +2330,17 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `monitor session <num> source interface <if> [{rx\|tx\|both}]` | config | switch | Spegla en port |
 | `monitor session <num> destination interface <if>` | config | switch | Porten som får kopiorna |
 | `no monitor session <num>` | config | switch | Ta bort speglingen |
-| `line {console\|vty} <num> [<num>]` | config | båda | Linje (inget går att ställa in där) |
+| `line {console\|vty} <num> [<num>]` | config | båda | Linje (vty: inloggning över SSH) |
+| `login local` | config-line | båda | Ingen verkan: SSH frågar alltid efter en användare |
+| `transport input {ssh\|none}` | config-line | båda | SSH på eller av |
+| `username <name> [privilege <num>] {secret\|password} <line>` | config | båda | Användare för SSH (privilege 15 ger #) |
+| `no username <name>` | config | båda | Ta bort en användare |
+| `enable secret <line>` | config | båda | Lösenordet för enable över SSH |
+| `no enable secret` | config | båda | Inget enable-lösenord |
+| `ip ssh version <num>` | config | båda | Ingen verkan: alltid version 2 |
+| `crypto key generate rsa` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `crypto key generate rsa modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `crypto key generate rsa general-keys modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
 | `ip address <ip> <ip> [secondary]` | config-if | router | Adress och nätmask |
 | `no ip address` | config-if | router | Ta bort IPv4-adresserna |
 | `ipv6 address <prefix6>` | config-if | router | IPv6-adress med prefix |

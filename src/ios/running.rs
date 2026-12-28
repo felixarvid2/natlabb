@@ -620,6 +620,34 @@ fn switch(t: &Topology, n: &Node, out: &mut Vec<String>) {
     }
 }
 
+/// Användarna och `line vty`; lösenorden är redan maskerade.
+fn ssh_lines(n: &Node, out: &mut Vec<String>) {
+    let ssh = &n.ssh;
+    if ssh.is_empty() {
+        return;
+    }
+    if !ssh.enable_secret.is_empty() {
+        out.push(format!("enable secret {}", ssh.enable_secret));
+    }
+    for u in &ssh.users {
+        let privilege = if u.privilege == 1 {
+            String::new()
+        } else {
+            format!(" privilege {}", u.privilege)
+        };
+        out.push(format!("username {}{privilege} secret {}", u.name, u.password));
+    }
+    if ssh.enabled {
+        out.push("ip ssh version 2".into());
+    }
+    out.extend([
+        "line vty 0 4".into(),
+        " login local".into(),
+        format!(" transport input {}", if ssh.enabled { "ssh" } else { "none" }),
+        "!".into(),
+    ]);
+}
+
 /// Enhetens inställningar som kommandon.
 pub fn running_config(t: &Topology, node: NodeId) -> String {
     let mut masked = t.clone();
@@ -649,6 +677,7 @@ pub fn running_config(t: &Topology, node: NodeId) -> String {
     if out.last().map(String::as_str) != Some("!") {
         out.push("!".into());
     }
+    ssh_lines(n, &mut out);
     out.push("end".into());
     out.join("\n")
 }

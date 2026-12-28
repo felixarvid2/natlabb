@@ -2290,6 +2290,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Loggkällor till SIEM", c));
     steps.extend(step("Flödesexport", flow_up(t, sel)));
+    let c = crate::ssh::setups(t, opts.tap_owner_uid)
+        .into_iter()
+        .filter(|s| sel.node(s.node) || sel.ssh.contains(&s.node))
+        .map(|s| in_ns_v(Some(&s.name), s.start))
+        .collect();
+    steps.extend(step("SSH-relä", c));
     let mut c = Vec::new();
     for s in matvarden::setups(t) {
         if sel.node(s.node) || sel.metrics.contains(&s.node) {
@@ -2941,6 +2947,8 @@ struct Sel {
     metrics: HashSet<NodeId>,
     /// Prometheus-servrar vars mål eller regler ska skrivas om.
     metrics_files: HashSet<NodeId>,
+    /// Orörda noder vars SSH-relä ska startas eller stoppas.
+    ssh: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2987,6 +2995,7 @@ impl Sel {
             fw: HashSet::new(),
             metrics: HashSet::new(),
             metrics_files: HashSet::new(),
+            ssh: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -3044,6 +3053,7 @@ impl Sel {
             fw: nodes(&self.fw),
             metrics: nodes(&self.metrics),
             metrics_files: nodes(&self.metrics_files),
+            ssh: nodes(&self.ssh),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -3098,6 +3108,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.lldp = n.lldp;
                 // Flödesexporten startas om för sig.
                 o2.flow_export = n.flow_export.clone();
+                // SSH: servern läser inställningarna själv, reläet startas för sig.
+                o2.ssh = n.ssh.clone();
                 // Grafanas filer och monteringar ligger fast: byt ut noden.
                 if n.container.grafana
                     && crate::matvarden::grafana::data_source(old, o)
@@ -3435,6 +3447,23 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|(_, n)| n.id)
         .collect();
 
+    // SSH-reläet startas och stoppas när det ska lyssna på något annat.
+    let ssh: HashSet<NodeId> = {
+        let relays = |t: &Topology| -> std::collections::HashMap<NodeId, Vec<String>> {
+            crate::ssh::setups(t, opts.tap_owner_uid)
+                .into_iter()
+                .map(|s| (s.node, s.start))
+                .collect()
+        };
+        let (a, b) = (relays(old), relays(new));
+        new.nodes
+            .iter()
+            .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+            .filter(|n| a.get(&n.id) != b.get(&n.id))
+            .map(|n| n.id)
+            .collect()
+    };
+
     // Flödesexporten startas om när den, insamlaren eller kablarna ändras.
     let flow: HashSet<NodeId> = new
         .nodes
@@ -3760,6 +3789,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             fw: fw.clone(),
             metrics: metrics.clone(),
             metrics_files: metrics_files.clone(),
+            ssh: ssh.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3835,6 +3865,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             fw: fw.clone(),
             metrics: metrics.clone(),
             metrics_files: metrics_files.clone(),
+            ssh: ssh.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3903,6 +3934,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             fw,
             metrics,
             metrics_files,
+            ssh,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -4208,6 +4240,30 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggkällor till SIEM", c));
+
+    // SSH-reläerna.
+    let mut c = Vec::new();
+    for s in crate::ssh::setups(t, None) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.ssh.contains(&s.node)) {
+            continue;
+        }
+        c.push(ign(cmd_v(crate::ssh::stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &crate::ssh::relay_dir(&s.name)])));
+        // Nodens mapp bort om inget annat har något i den.
+        let alone = !has_services(n)
+            && gre::teardown_argv(n).is_empty()
+            && n.flow_export.is_none()
+            && n.metrics.is_none()
+            && n.ns.syslog_server.is_empty()
+            && !n.lldp;
+        if alone {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("SSH-relä", c));
 
     // Flödesexportörerna stoppas före tjänsterna och bryggorna.
     let mut c = Vec::new();

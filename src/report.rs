@@ -1393,6 +1393,16 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &[tr("Mätt enhet"), tr("Prober")], &measured);
+    let ssh: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::ssh::active(n))
+        .map(|n| {
+            let users: Vec<&str> = n.ssh.users.iter().map(|u| u.name.as_str()).collect();
+            vec![n.name.clone(), users.join(", ")]
+        })
+        .collect();
+    table(&mut b, &[tr("SSH på"), tr("Användare")], &ssh);
     let flows: Vec<Vec<String>> = t
         .nodes
         .iter()

@@ -689,6 +689,10 @@ pub enum Edit {
         /// flödesinsamlare. Tom `collector` stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flow_export: Option<FlowSettings>,
+        /// Bara router och switch: SSH till kommandoraden. `users` ersätter
+        /// listan; ett tomt eller dolt lösenord behåller det gamla.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ssh: Option<SshSettings>,
         /// Gör nodens första tjänst till en åtkomstgateway (zero trust) och
         /// ersätter dess användare och program.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -826,6 +830,52 @@ impl PromChange {
 
 /// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
 /// eller får standardvärdet när exporten läggs till.
+/// Ändringen av SSH-inställningarna i `set_device`.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SshSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<crate::model::SshUser>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_secret: Option<String>,
+}
+
+/// Inställningarna efter ändringen, kontrollerade.
+fn ssh_settings(n: &crate::model::Node, s: &SshSettings) -> anyhow::Result<crate::model::Ssh> {
+    use anyhow::bail;
+    if !crate::ssh::supported(n.kind) {
+        bail!("SSH finns bara på routrar och switchar.");
+    }
+    let mut ssh = n.ssh.clone();
+    if let Some(on) = s.enabled {
+        ssh.enabled = on;
+    }
+    if let Some(users) = &s.users {
+        if users.len() > crate::ssh::USERS_MAX {
+            bail!("Högst {} SSH-användare.", crate::ssh::USERS_MAX);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for u in users {
+            if !crate::ssh::user_name_ok(&u.name) || !seen.insert(u.name.clone()) {
+                bail!("Ogiltigt eller dubbelt SSH-användarnamn.");
+            }
+            if !crate::ssh::password_ok(&u.password) || u.privilege > 15 {
+                bail!("SSH-användaren {} behöver ett lösenord och en nivå 0-15.", u.name);
+            }
+        }
+        ssh.users = users.clone();
+    }
+    if let Some(secret) = &s.enable_secret {
+        if !secret.is_empty() && !crate::ssh::password_ok(secret) {
+            bail!("Ogiltigt enable-lösenord.");
+        }
+        ssh.enable_secret = secret.clone();
+    }
+    Ok(ssh)
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FlowSettings {
@@ -2463,6 +2513,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             syslog_server,
             syslog_tcp,
             flow_export,
+            ssh,
             service_zero_trust,
             service_community,
             service_targets,
@@ -2480,6 +2531,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if zero_trust.is_some() && !t.node(id).is_some_and(crate::model::Node::creates_netns) {
                 anyhow::bail!("En åtkomstgateway kräver en dator, server eller router.");
             }
+            let ssh = ssh
+                .as_ref()
+                .map(|s| ssh_settings(t.node(id).unwrap(), s))
+                .transpose()?;
             let flow = flow_export
                 .as_ref()
                 .map(|s| flow_settings(t, id, s))
@@ -3779,6 +3834,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(new) = ssh {
+                parts.push(if new.enabled {
+                    format!("SSH på ({} användare)", new.users.len())
+                } else {
+                    "SSH av".into()
+                });
+                n.ssh = new;
             }
             if let Some(on) = lldp {
                 if *on && !crate::lldp::supported(n.kind) {

@@ -270,6 +270,9 @@ pub fn export(t: &Topology) -> Export {
     if !t.traffic.is_empty() {
         skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
     }
+    for n in t.nodes.iter().filter(|n| n.ssh.enabled) {
+        skipped.push(format!("{}: SSH-servern (körs bara i Nätlabb)", n.name));
+    }
     for n in t.nodes.iter().filter(|n| n.flow_export.is_some()) {
         skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
     }

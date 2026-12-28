@@ -152,6 +152,14 @@ fn or_none(mut lines: Vec<String>, header: &str, empty: &str) -> String {
 
 pub(super) fn version(e: &mut Env, _: &[String]) -> R {
     let n = e.node();
+    if let Some(v) = &e.s.vty {
+        return text(super::ssh::version_text(
+            &n.name,
+            n.kind.label(),
+            v.uptime,
+            ifname::ports(e.ctx.topo, e.s.node).len(),
+        ));
+    }
     text(trf(format!(
         "Nätlabb {}, Kommandorad (IOS-lik)\nEnhet: {}, {}\nGränssnitt: {}\nNätet är {}.",
         env!("CARGO_PKG_VERSION"),
@@ -167,7 +175,13 @@ pub(super) fn version(e: &mut Env, _: &[String]) -> R {
 }
 
 pub(super) fn history(e: &mut Env, _: &[String]) -> R {
-    text(e.s.history.join("\n"))
+    text(
+        e.s.history
+            .iter()
+            .map(|l| super::masked(l))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 pub(super) fn running(e: &mut Env, _: &[String]) -> R {

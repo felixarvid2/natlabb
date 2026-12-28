@@ -83,6 +83,7 @@ impl Cli {
                 })
             }
             Ok(Reply::Save) => "<spara>".into(),
+            Ok(Reply::Enable) => "<enable>".into(),
             Ok(Reply::Close) => "<stäng>".into(),
             Err(f) => f.render(self.s.prompt(&self.t).len()),
         }
@@ -160,7 +161,7 @@ fn forkortningar_fel_och_markor() {
     assert!(c.run("reload").contains("Stöds inte"));
     c.ok("conf t");
     assert!(c.run("crypto isakmp policy 1").contains("Stöds inte"));
-    assert!(c.run("username a password b").contains("Stöds inte"));
+    assert!(c.run("enable password b").contains("Stöds inte"));
     assert_eq!(c.run("! en kommentar"), "");
 }
 
@@ -514,6 +515,7 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::VLAN, Mode::Vlan(10)),
                 (table::mode::RMAP, Mode::RouteMap("m".into(), 10)),
                 (table::mode::SVI, Mode::Svi(10)),
+                (table::mode::LINE, Mode::Line),
             ]
             .into_iter()
             .find(|(bit, _)| {
