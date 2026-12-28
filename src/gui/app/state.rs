@@ -3,7 +3,7 @@
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
 use super::*;
-use super::{interop, palette, snapshots};
+use super::{inspelning_feat, interop, palette, snapshots};
 use crate::gui::machines_win;
 use std::collections::BTreeMap;
 
@@ -218,6 +218,8 @@ pub struct App {
     pub(super) palette: palette::PaletteState,
     /// Import och export (se `interop.rs`).
     pub(super) interop: interop::InteropState,
+    /// Inspelning och uppspelning (se `inspelning_feat.rs`).
+    pub(super) rec: inspelning_feat::RecState,
     /// Ögonblicksbilderna (se `snapshots.rs`).
     pub(super) snap: snapshots::SnapState,
     /// Fönstret "Datorer".
@@ -370,6 +372,7 @@ impl App {
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
             snap: snapshots::SnapState::default(),
+            rec: Default::default(),
             machines: Default::default(),
             interop: interop::InteropState::default(),
             palette: Default::default(),

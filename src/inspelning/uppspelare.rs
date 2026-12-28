@@ -114,8 +114,7 @@ pub struct Cursor {
 }
 
 fn open(path: &Path) -> Result<(BufReader<std::io::Take<File>>, u64)> {
-    let m = std::fs::symlink_metadata(path)
-        .with_context(|| format!("kunde inte läsa {}", path.display()))?;
+    let m = std::fs::symlink_metadata(path).with_context(|| format!("kunde inte läsa {}", path.display()))?;
     if !m.is_file() {
         bail!("{} är inte en vanlig fil.", path.display());
     }
@@ -266,7 +265,11 @@ fn events_step(t: u64, state: &mut State, set: &State, del: &[String], ends: &En
             "svc" if p.len() > 2 && state.contains_key(k) => {
                 if let Some(v) = set.get(k) {
                     let word = if v == "1" { "startade" } else { "stoppade" };
-                    plain.push((EventKind::Service, p[1].clone(), format!("{dev}: {} {word}", p[2])));
+                    plain.push((
+                        EventKind::Service,
+                        p[1].clone(),
+                        format!("{dev}: {} {word}", p[2]),
+                    ));
                 }
             }
             "x" if p.len() > 3 && p[2] == "siem" && set.contains_key(k) => {
@@ -320,7 +323,9 @@ fn events_step(t: u64, state: &mut State, set: &State, del: &[String], ends: &En
         event(kind, &p[1], None, text);
     }
     for (id, before) in links {
-        let Some((_, name)) = ends.links.get(&id) else { continue };
+        let Some((_, name)) = ends.links.get(&id) else {
+            continue;
+        };
         match (before, ends.up(id, state)) {
             (Some(true), Some(false) | None) => {
                 event(EventKind::LinkDown, "", Some(id), format!("Länk ner: {name}"));
@@ -424,7 +429,11 @@ impl Recording {
                     let changed = rec.topologies.last().is_some_and(|(_, old)| {
                         old.links.len() != topology.links.len()
                             || old.nodes.len() != topology.nodes.len()
-                            || old.nodes.iter().zip(&topology.nodes).any(|(a, b)| a.name != b.name)
+                            || old
+                                .nodes
+                                .iter()
+                                .zip(&topology.nodes)
+                                .any(|(a, b)| a.name != b.name)
                     });
                     if changed && rec.events.len() < MAX_EVENTS {
                         rec.events.push(Event {
@@ -529,7 +538,10 @@ impl Recording {
 
     /// Ritningen som gällde vid tiden `t`, och dess nummer.
     pub fn topology_at(&self, t: u64) -> (usize, Arc<Topology>) {
-        let i = self.topologies.partition_point(|(at, _)| *at <= t).saturating_sub(1);
+        let i = self
+            .topologies
+            .partition_point(|(at, _)| *at <= t)
+            .saturating_sub(1);
         match self.topologies.get(i) {
             Some((_, topo)) => (i, topo.clone()),
             None => (0, Arc::new(Topology::default())),
@@ -610,6 +622,121 @@ impl Recording {
             }
         }
         d
+    }
+}
+
+/// Det som `natlabb inspelning visa` och AI:n får om en inspelning.
+#[derive(Serialize)]
+pub struct View {
+    pub start: String,
+    /// Längden i sekunder.
+    pub seconds: f64,
+    pub events: Vec<Event>,
+    /// Vid den valda tiden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<At>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct At {
+    pub seconds: f64,
+    /// Tidpunkten som skillnaden räknas från: strax före den senaste händelsen.
+    pub since: f64,
+    pub changes: Vec<String>,
+    /// Enhetens namn till dess läge.
+    pub devices: BTreeMap<String, Device>,
+}
+
+#[derive(Serialize)]
+pub struct Device {
+    pub down: bool,
+    pub interfaces: BTreeMap<String, String>,
+    pub routes: Vec<String>,
+    pub neighbors: Vec<String>,
+}
+
+impl View {
+    pub fn text(&self) -> String {
+        let mut out = format!(
+            "Inspelningen från {} är {} lång, {} händelser.\n",
+            self.start,
+            clock((self.seconds * 1000.0) as u64),
+            self.events.len()
+        );
+        if let Some(p) = &self.problem {
+            out.push_str(&format!("{p}\n"));
+        }
+        for e in &self.events {
+            out.push_str(&format!("{}  {}\n", clock(e.t), e.text));
+        }
+        if let Some(at) = &self.at {
+            out.push_str(&format!(
+                "Skillnaden vid {} mot {}:\n",
+                clock((at.seconds * 1000.0) as u64),
+                clock((at.since * 1000.0) as u64)
+            ));
+            if at.changes.is_empty() {
+                out.push_str("Inga skillnader.\n");
+            }
+            for c in &at.changes {
+                out.push_str(&format!("  {c}\n"));
+            }
+        }
+        out
+    }
+}
+
+pub fn view(rec: &Recording, time: Option<u64>) -> View {
+    let at = time.map(|t| {
+        let t = t.min(rec.duration);
+        let since = rec.latest_events(t).0.saturating_sub(1);
+        let s = rec.state_at(t);
+        let devices = devices(&s)
+            .into_iter()
+            .map(|n| {
+                let interfaces = with_prefix(&s, &format!("if\t{n}\t"))
+                    .map(|(k, v)| {
+                        let i = k.rsplit('\t').next().unwrap_or_default().to_string();
+                        (i, if v == "11" { "uppe" } else { "nere" }.to_string())
+                    })
+                    .collect();
+                let device = Device {
+                    down: device_down(&s, &n),
+                    interfaces,
+                    routes: super::routes(&s, &n)
+                        .into_iter()
+                        .map(|r| {
+                            let via = if r.via.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" via {}", r.via)
+                            };
+                            format!("{}{via} dev {} ({})", r.dst, r.dev, r.source)
+                        })
+                        .collect(),
+                    neighbors: peers_of(&s, &n)
+                        .into_iter()
+                        .map(|(p, w, _, st)| format!("{p} {w} {st}").trim_end().to_string())
+                        .collect(),
+                };
+                (n, device)
+            })
+            .collect();
+        At {
+            seconds: t as f64 / 1000.0,
+            since: since as f64 / 1000.0,
+            changes: rec.diff(since, t).lines(),
+            devices,
+        }
+    });
+    View {
+        start: crate::journal::fmt_time(rec.header.start),
+        seconds: rec.duration as f64 / 1000.0,
+        events: rec.events.clone(),
+        at,
+        problem: rec.problem.clone(),
     }
 }
 

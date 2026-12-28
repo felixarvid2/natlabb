@@ -158,7 +158,11 @@ fn events_and_order() {
     let t = chain(3);
     let rec = Recording::load(&record(&tmp, &t, 30, 3, (10, 20))).unwrap();
     let at = |kind: EventKind| -> Vec<u64> {
-        rec.events.iter().filter(|e| e.kind == kind).map(|e| e.t).collect()
+        rec.events
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.t)
+            .collect()
     };
     // Länken märks i statusavläsningen direkt, grannarna i nästa fulla avläsning.
     assert_eq!(at(EventKind::LinkDown), [10_000], "{:#?}", rec.events);
@@ -228,7 +232,8 @@ fn secrets_are_masked() {
     }
     r.full_reading(s.clone());
     r.commit(1000).unwrap();
-    r.note(2000, NoteKind::Mark, &format!("lösenordet är {}", secrets[0])).unwrap();
+    r.note(2000, NoteKind::Mark, &format!("lösenordet är {}", secrets[0]))
+        .unwrap();
     // En ritning som ändras: det borttagna lösenordet minns vi.
     let mut t2 = t.clone();
     t2.notes.clear();
@@ -250,7 +255,11 @@ fn limits_stop_the_recording() {
     r.full_reading(reading(&t, 1, None));
     r.commit(1000).unwrap();
     r.commit(11_000).unwrap();
-    assert!(r.stopped().unwrap().contains("längsta tiden"), "{:?}", r.stopped());
+    assert!(
+        r.stopped().unwrap().contains("längsta tiden"),
+        "{:?}",
+        r.stopped()
+    );
     let rec = Recording::load(r.path()).unwrap();
     assert!(rec.stop_reason.unwrap().contains("längsta tiden"));
 
@@ -285,7 +294,11 @@ fn truncated_and_broken_files() {
     let head = String::from_utf8(text.clone()).unwrap();
     let first: Vec<&str> = head.lines().take(4).collect();
     let header = first[0];
-    for bad in ["{\"t\":1,\"k\":\"okänd\"}", "inte json", "{\"t\":99999999999,\"k\":\"stop\",\"reason\":\"\"}"] {
+    for bad in [
+        "{\"t\":1,\"k\":\"okänd\"}",
+        "inte json",
+        "{\"t\":99999999999,\"k\":\"stop\",\"reason\":\"\"}",
+    ] {
         std::fs::write(&cut, format!("{}\n{bad}\n", first.join("\n"))).unwrap();
         let rec = Recording::load(&cut).unwrap();
         assert!(rec.problem.unwrap().contains("rad 5"), "{bad}");
@@ -294,7 +307,13 @@ fn truncated_and_broken_files() {
     let mut huge = format!("{header}\n{{\"t\":0,\"k\":\"stop\",\"reason\":\"").into_bytes();
     huge.resize(huge.len() + 9 * 1024 * 1024, b'a');
     std::fs::write(&cut, huge).unwrap();
-    assert!(Recording::load(&cut).unwrap().problem.unwrap().contains("för lång"));
+    assert!(
+        Recording::load(&cut)
+            .unwrap()
+            .problem
+            .unwrap()
+            .contains("för lång")
+    );
     // Ingen inspelning, för ny version och symbolisk länk.
     std::fs::write(&cut, "{}\n").unwrap();
     assert!(Recording::load(&cut).is_err());
@@ -312,7 +331,10 @@ fn names_cannot_leave_the_directory() {
         assert!(check_name(bad).is_err(), "{bad}");
         assert!(path_of(&tmp.lab(), bad).is_err(), "{bad}");
     }
-    assert_eq!(check_name("2026-12-27_101010.natrec").unwrap(), "2026-12-27_101010");
+    assert_eq!(
+        check_name("2026-12-27_101010.natrec").unwrap(),
+        "2026-12-27_101010"
+    );
     // En symbolisk länk i stället för katalogen nekas.
     std::os::unix::fs::symlink("/tmp", dir_for(&tmp.lab())).unwrap();
     assert!(Recorder::create(&tmp.lab(), &chain(2), 0).is_err());
@@ -323,7 +345,9 @@ fn memory_for_checkpoints_follows_the_file() {
     let tmp = Tmp::new("memory");
     let path = tmp.0.join("elak.natrec");
     // Ett stort läge och sedan tiotusen små skillnader.
-    let big: State = (0..20_000).map(|i| (format!("x\ta\tlldp\t{i}"), String::new())).collect();
+    let big: State = (0..20_000)
+        .map(|i| (format!("x\ta\tlldp\t{i}"), String::new()))
+        .collect();
     let mut text = format!("{{\"format\":\"{FORMAT}\",\"version\":1,\"start\":0}}\n");
     let line = |t: u64, body| serde_json::to_string(&Line { t, body }).unwrap() + "\n";
     text += &line(0, Body::Full { state: big });

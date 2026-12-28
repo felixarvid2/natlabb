@@ -43,6 +43,12 @@ pub struct Recorder {
     max_bytes: u64,
 }
 
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.stop(self.last_t, "Inspelningen avbröts");
+    }
+}
+
 /// Avrundat till två värdesiffror, så att jämn trafik inte skrivs om och om.
 fn round_rate(v: u64) -> u64 {
     let mut unit = 1;
@@ -220,17 +226,20 @@ impl Recorder {
             !(p.next() == Some("if")
                 && matches!((p.next(), p.next()), (Some(n), Some(i)) if self.by_status.contains(&(n.into(), i.into()))))
         });
-        let by_status = &self.by_status;
         let present: HashSet<String> = new
             .iter()
             .filter(|(k, v)| k.starts_with("dev\t") && *v == "upp")
             .map(|(k, _)| k[4..].to_string())
             .collect();
+        let by_status = &self.by_status;
         self.cur.retain(|k, _| {
             let mut p = k.split('\t');
             match (p.next(), p.next(), p.next()) {
                 (Some("rate"), Some(n), _) => present.contains(n),
-                (Some("if"), Some(n), Some(i)) => by_status.contains(&(n.into(), i.into())),
+                // En borttagen enhet har inga gränssnitt kvar.
+                (Some("if"), Some(n), Some(i)) => {
+                    present.contains(n) && by_status.contains(&(n.into(), i.into()))
+                }
                 _ => false,
             }
         });
@@ -284,7 +293,12 @@ impl Recorder {
             return Ok(());
         }
         if t > self.max_ms {
-            return self.record(t, Body::Stop { reason: String::new() });
+            return self.record(
+                t,
+                Body::Stop {
+                    reason: String::new(),
+                },
+            );
         }
         if !self.have_full {
             return Ok(());

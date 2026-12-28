@@ -1040,7 +1040,12 @@ impl App {
     // -----------------------------------------------------------------------
     // AI-styrning
 
-    fn control_tick(&mut self, ctx: &egui::Context) {
+    /// Väntar en AI-förfrågan på ett bygge?
+    pub(super) fn ai_waiting(&self) -> bool {
+        !self.feat.waits.is_empty()
+    }
+
+    pub(super) fn control_tick(&mut self, ctx: &egui::Context) {
         if self.feat.control.is_some() {
             // Lyssna efter förfrågningar även när inget annat händer.
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1204,6 +1209,18 @@ impl App {
         if let Some(r) = read {
             self.ai_log_read(&r);
         }
+        // I uppspelningen får inget ändras eller köras mot nätet.
+        if self.rec.playing()
+            && !matches!(
+                p.request,
+                Request::GetNetwork | Request::RecordingList | Request::RecordingShow { .. }
+            )
+        {
+            return p.reply(resp(
+                false,
+                tr("Nätlabb visar en inspelning. Lämna uppspelningen först."),
+            ));
+        }
         match p.request.clone() {
             Request::GetNetwork => {
                 let built = self
@@ -1259,6 +1276,10 @@ impl App {
                 p.reply(r);
             }
             Request::ImportConfig { .. } => self.config_request(p),
+            Request::RecordingList
+            | Request::RecordingShow { .. }
+            | Request::RecordingStart
+            | Request::RecordingStop => self.recording_request(p),
             Request::SnapshotSave { .. }
             | Request::SnapshotList
             | Request::SnapshotDiff { .. }

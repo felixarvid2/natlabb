@@ -576,7 +576,9 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 20] = [
+const READ_ONLY: [&str; 22] = [
+    "natlabb_recording_list",
+    "natlabb_recording_show",
     "natlabb_export",
     "natlabb_snapshot_list",
     "natlabb_list_machines",
@@ -919,6 +921,33 @@ fn tool_list() -> Vec<Value> {
             &["format"],
         ),
         tool(
+            "natlabb_recording_list",
+            "List the recordings of the built network next to the open lab file (name, start time, length). Recordings are played back in the program; here you can read their events.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_recording_show",
+            "Read one recording: the events (link down/up, neighbour lost/back, route changed, device down, build, alarm, bookmark) with time in milliseconds and, with time set, the state of every device at that moment and what changed. Secrets are masked.",
+            json!({
+                "name": {"type": "string", "description": "Name from natlabb_recording_list"},
+                "time": {"type": "number", "description": "Seconds from the start; omit for only the events"}
+            }),
+            &["name"],
+        ),
+        tool(
+            "natlabb_recording_start",
+            "Start recording what happens in the built network (link states, routes, neighbours, traffic). The lab must be saved and built. Changes nothing in the network.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_recording_stop",
+            "Stop the running recording and save it.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "natlabb_snapshot_save",
             "Save the drawing, and the live state of the built network (links, addresses, routes, neighbours, MAC tables, nftables/OVS rules, services), as a named snapshot next to the lab file. The lab must have been saved to a file. Changes nothing in the network. Take one before changing something so you can compare afterwards.",
             json!({"name": {"type": "string", "description": "A name that is not already used"}}),
@@ -1243,6 +1272,13 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .filter(|v| !v.is_empty()),
         },
         "natlabb_snapshot_restore" => Request::SnapshotRestore { name: s("name")? },
+        "natlabb_recording_list" => Request::RecordingList,
+        "natlabb_recording_show" => Request::RecordingShow {
+            name: s("name")?,
+            time: args.get("time").and_then(Value::as_f64),
+        },
+        "natlabb_recording_start" => Request::RecordingStart,
+        "natlabb_recording_stop" => Request::RecordingStop,
         // Det gamla namnet fungerar fortfarande.
         "natlabb_import_config" | "natlabb_import_cisco" => Request::ImportConfig {
             configs: serde_json::from_value(args.get("configs").cloned().unwrap_or_default())
@@ -1563,6 +1599,10 @@ mod tests {
                 "natlabb_sdwan",
                 "natlabb_list_vm_images",
                 "natlabb_export",
+                "natlabb_recording_list",
+                "natlabb_recording_show",
+                "natlabb_recording_start",
+                "natlabb_recording_stop",
                 "natlabb_snapshot_save",
                 "natlabb_snapshot_list",
                 "natlabb_list_machines",

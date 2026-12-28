@@ -42,6 +42,8 @@ mod direct;
 mod features;
 #[path = "../flode_feat.rs"]
 mod flode_feat;
+#[path = "../inspelning_feat.rs"]
+mod inspelning_feat;
 #[path = "../iot_feat.rs"]
 mod iot_feat;
 #[path = "../k8s_feat.rs"]
@@ -120,6 +122,16 @@ impl eframe::App for App {
         self.handle_events();
         self.tx_tick(&ctx);
         self.poll_discover(&ctx);
+        // Uppspelningen har ett eget fönster. Stängs programmet med osparade
+        // ändringar lämnas den, så att frågan om att spara syns.
+        if self.rec.playing() && ctx.input(|i| i.viewport().close_requested()) && self.dirty {
+            self.leave_playback();
+        }
+        if self.rec.playing() {
+            self.control_tick(&ctx);
+            self.playback_ui(ui);
+            return;
+        }
         self.poll_status(dt);
         if !self.feat.welcome {
             self.shortcuts(&ctx);
@@ -258,6 +270,8 @@ impl eframe::App for App {
         self.journal_window(&ctx);
         self.report_dialog(&ctx);
         self.snapshot_windows(&ctx);
+        self.rec_tick(&ctx);
+        self.rec_windows(&ctx);
         self.machines_tick(&ctx);
         self.interop_dialog(&ctx);
         self.direct_dialogs(&ctx);

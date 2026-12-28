@@ -85,8 +85,12 @@ pub struct Line {
 #[serde(tag = "k", rename_all = "lowercase")]
 pub enum Body {
     /// Ritningen (utan hemligheter).
-    Topo { topology: Box<Topology> },
-    Full { state: State },
+    Topo {
+        topology: Box<Topology>,
+    },
+    Full {
+        state: State,
+    },
     Delta {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         set: State,
@@ -94,9 +98,14 @@ pub enum Body {
         del: Vec<String>,
     },
     /// Något som hände som inte syns i läget.
-    Note { note: NoteKind, text: String },
+    Note {
+        note: NoteKind,
+        text: String,
+    },
     /// Inspelningen slutade.
-    Stop { reason: String },
+    Stop {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,7 +136,10 @@ pub fn apply(s: &mut State, set: &State, del: &[String]) {
 }
 
 /// Nycklarna som börjar med `prefix`.
-pub(crate) fn with_prefix<'a>(s: &'a State, prefix: &'a str) -> impl Iterator<Item = (&'a String, &'a String)> {
+pub(crate) fn with_prefix<'a>(
+    s: &'a State,
+    prefix: &'a str,
+) -> impl Iterator<Item = (&'a String, &'a String)> {
     s.range(prefix.to_string()..)
         .take_while(move |(k, _)| k.starts_with(prefix))
 }
@@ -137,7 +149,9 @@ pub(crate) fn with_prefix<'a>(s: &'a State, prefix: &'a str) -> impl Iterator<It
 /// Raderna i [`NodeState`] som sparas som de är.
 macro_rules! line_sets {
     ($m:ident) => {
-        $m!(evpn, rpki, nat64, sdwan, siem, multicast, mst, lldp, wifi, isis, mpls, bfd)
+        $m!(
+            evpn, rpki, nat64, sdwan, siem, multicast, mst, lldp, wifi, isis, mpls, bfd
+        )
     };
 }
 
@@ -221,7 +235,13 @@ fn peers(live: &LiveState, s: &mut State) {
     }
     for (n, v) in &live.isis {
         for x in v {
-            add(n, "IS-IS", format!("{} på {}", x.system, x.iface), x.state == "Up", &x.state);
+            add(
+                n,
+                "IS-IS",
+                format!("{} på {}", x.system, x.iface),
+                x.state == "Up",
+                &x.state,
+            );
         }
     }
     for (n, v) in &live.bfd {
@@ -371,9 +391,7 @@ pub fn device_down(s: &State, node: &str) -> bool {
 
 /// Enheterna i läget.
 pub fn devices(s: &State) -> BTreeSet<String> {
-    with_prefix(s, "dev\t")
-        .map(|(k, _)| k[4..].to_string())
-        .collect()
+    with_prefix(s, "dev\t").map(|(k, _)| k[4..].to_string()).collect()
 }
 
 // ---------------------------------------------------------------- lagring
@@ -400,10 +418,7 @@ fn existing_dir(lab: &Path) -> Result<Option<PathBuf>> {
 pub fn check_name(name: &str) -> Result<&str> {
     let n = name.trim();
     let n = n.strip_suffix(&format!(".{EXT}")).unwrap_or(n);
-    if n.is_empty()
-        || n.len() > 80
-        || !n.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
-    {
+    if n.is_empty() || n.len() > 80 || !n.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
         bail!("Ogiltigt namn på inspelningen.");
     }
     Ok(n)

@@ -149,7 +149,8 @@ catalog![
     "wifi_roam",
     "zerotrust",
     "siem",
-    "matvarden"
+    "matvarden",
+    "spela"
 ];
 
 fn files() -> Vec<(String, String)> {

@@ -1623,6 +1623,27 @@ Resultat kan sparas med ett namn bredvid labbfilen (`lab.feltest.json`), jämfö
 
 Tiderna har en upplösning på ungefär 0,05 s och räknas från att Nätlabb börjar införa felet. Ett ping prövar både vägen dit och tillbaka, så "riktningen" är vem som skickar.
 
+## Inspelning och uppspelning
+
+Spela in vad som händer i ett byggt labb och spola sedan fram och tillbaka. Tryck på **Spela in** (verktygsfältet, menyn **Nät** eller Ctrl+K), gör vad du vill (dra ur en kabel, ändra routing, kör trafik) och tryck på **Stoppa**. Med **Bokmärke** sätter du en egen text på tidslinjen medan inspelningen pågår.
+
+**Inspelningar och uppspelning** (menyn **Nät**) visar labbets inspelningar. I uppspelningen drar du i tidslinjen, spelar i 1x, 4x eller 16x och hoppar mellan händelser: länk ner och upp, granne tappad och tillbaka, rutt ändrad, enhet nere, bygge, larm och bokmärken. Ritytan visar kablarnas färg och trafik som de var, och panelen till höger visar den markerade enhetens gränssnitt, grannar, rutter och trafik. Inget kan ändras eller byggas i uppspelningen; **Lämna uppspelningen** går tillbaka till den riktiga ritningen, som den var.
+
+Inspelaren använder samma avläsning som ritytan (länkar och räknare varje sekund) och en full avläsning som vid ögonblicksbilder ungefär var tredje sekund, glesare i stora labb. Kortare avbrott än så kan därför synas på länken men inte på grannar och rutter.
+
+```
+sudo natlabb spela-in labb.json --sekunder 120
+natlabb inspelning lista labb.json
+natlabb inspelning visa labb.json.inspelning/2026-12-27_101500.natrec --tid 42 --json
+natlabb report labb.json --inspelning 2026-12-27_101500
+```
+
+AI-assistenten har `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`.
+
+Filerna ligger i `<labbfilen>.inspelning/` (katalogen 0700, filerna 0600, labbfilens ägare vid sudo). Lösenord och nycklar tas bort innan något skrivs, med samma lista som för AI-assistenten. En inspelning stannar efter 2 timmar eller 50 MB. En avkortad fil går att spela upp fram till felet.
+
+Gränser: MAC-tabeller, Open vSwitch-flöden och räknare i brandväggen spelas inte in. Ritningens namn på enheterna kopplar ihop läget, så byter man namn på en enhet mitt i en inspelning syns den som borta tills nätet är byggt igen. Delade labb spelas in med en full avläsning, men utan de andra datorernas trafik. Riktigt test i `tests/real_inspelning.rs`.
+
 ## Wireshark
 
 Högerklicka på en kabel och välj **Öppna i Wireshark vid …** eller **Fånga till PCAP-fil vid …**. Det finns också knappar för varje gränssnitt i inspektorn.
@@ -2008,7 +2029,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 47 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 51 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
