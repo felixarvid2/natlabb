@@ -224,7 +224,35 @@ fn search(secrets: &BTreeSet<String>) -> Result<Option<Regex>, TooMany> {
 pub fn fields(t: &Topology) -> Value {
     let mut t = t.clone();
     mask::topology(&mut t);
+    private(&mut t);
     ops::doc(&t)
+}
+
+/// Det som pekar ut värdens riktiga datorer och molnkonton döljs också för gäster.
+fn private(t: &mut Topology) {
+    let hide = |v: &mut String| {
+        if !v.is_empty() {
+            *v = HIDDEN.into();
+        }
+    };
+    hide(&mut t.local_address);
+    for m in &mut t.machines {
+        hide(&mut m.ssh);
+        hide(&mut m.address);
+    }
+    for n in &mut t.nodes {
+        let a = &mut n.azure;
+        for v in [
+            &mut a.subscription,
+            &mut a.resource_group,
+            &mut a.vm_name,
+            &mut a.public_ip,
+            &mut a.remote_pubkey,
+        ] {
+            hide(v);
+        }
+        a.addrs.iter_mut().chain(&mut a.routes).for_each(&hide);
+    }
 }
 
 /// Gästernas vy efter en ändring av värden: det värden inte rört ser ut som förut (även det en

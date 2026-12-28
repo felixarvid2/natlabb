@@ -1576,3 +1576,67 @@ fn en_ny_hemlighet_stryks_inte_ur_det_gasten_redan_skrivit() {
     while c.handle() {}
     assert_eq!(node(&mut c.t, "r1").ns.nameservers, ["10.0.0.53", "senare-losen"]);
 }
+
+#[test]
+fn bron_ansluter_bara_till_den_egna_anvandarens_uttag() {
+    let path = temp();
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // SAFETY: geteuid har inga förutsättningar.
+    let uid = unsafe { libc::geteuid() };
+    assert!(super::connect_to(&path, uid).is_some());
+    assert!(super::connect_to(&path, uid + 1).is_none());
+    // En länk till en annans katalog i /tmp duger inte.
+    let link = dir.with_extension("lank");
+    std::os::unix::fs::symlink(dir, &link).unwrap();
+    assert!(super::connect_to(&link.join("s.sock"), uid).is_none());
+    let _ = std::fs::remove_file(link);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn datorer_och_azure_doljs_for_gaster() {
+    let mut t = lab();
+    t.local_address = "203.0.113.1".into();
+    t.machines.push(crate::machines::Machine {
+        id: 1,
+        name: "lab2".into(),
+        address: "203.0.113.2".into(),
+        ssh: "felix@hemlig-dator".into(),
+    });
+    let az = t.add_node(NodeKind::Azure, [0.0, 90.0]);
+    let a = &mut t.node_mut(az).unwrap().azure;
+    a.subscription = "sub-1234".into();
+    a.resource_group = "rg-privat".into();
+    a.vm_name = "vm-privat".into();
+    a.public_ip = "198.51.100.7".into();
+    a.remote_pubkey = "nyckel-abc".into();
+    a.addrs = vec!["172.31.9.9/24".into()];
+    a.routes = vec!["172.31.0.0/16 via 172.31.9.1".into()];
+    let truth = t.clone();
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let seen = serde_json::to_string(&c.t).unwrap() + &s.host.view().to_string();
+    for private in [
+        "203.0.113",
+        "hemlig-dator",
+        "sub-1234",
+        "rg-privat",
+        "vm-privat",
+        "198.51.100",
+        "nyckel-abc",
+        "172.31",
+    ] {
+        assert!(!seen.contains(private), "{private}");
+    }
+    // Gästens egen ändring går igenom, och värden har kvar sina värden.
+    node(&mut c.t, "pc1").ns.gateway = "10.0.0.1".into();
+    node(&mut c.t, "az1").pos = [5.0, 5.0];
+    c.settle(&mut s);
+    assert_eq!(node(&mut s.t, "pc1").ns.gateway, "10.0.0.1", "{:?}", c.notices);
+    assert_eq!(s.t.machines, truth.machines);
+    assert_eq!(s.t.local_address, truth.local_address);
+    assert_eq!(s.t.node(az).unwrap().azure, truth.node(az).unwrap().azure);
+    assert_eq!(s.t.node(az).unwrap().pos, [5.0, 5.0]);
+}

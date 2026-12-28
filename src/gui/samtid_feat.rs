@@ -135,6 +135,8 @@ impl App {
         if self.rec.recording() {
             let _ = self.rec_stop(tr("Du anslöt till en delad ritning."));
         }
+        // Skriptfönstret skulle annars visa värdens ritning som körbar text.
+        self.script = None;
         let stash = Stash {
             topo: std::mem::take(&mut self.topo),
             path: self.path.take(),

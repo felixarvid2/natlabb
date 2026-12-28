@@ -189,7 +189,7 @@ fn own_dir(dir: &Path) -> anyhow::Result<()> {
 }
 
 /// Motpartens användare, enligt kärnan.
-fn peer_uid(s: &UnixStream) -> Option<u32> {
+pub(super) fn peer_uid(s: &UnixStream) -> Option<u32> {
     let mut c = libc::ucred {
         pid: 0,
         uid: u32::MAX,

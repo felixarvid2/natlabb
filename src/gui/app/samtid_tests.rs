@@ -237,6 +237,16 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
     }
     assert_eq!(ops::doc(&lab.app.topo), drawing);
     assert!(lab.app.running.is_none());
+    // Körbar text ur värdens ritning går inte att kopiera.
+    let ctx = lab.ctx.clone();
+    lab.app.inspector_actions(
+        &ctx,
+        vec![crate::gui::inspector::InspectorAction::Copy {
+            text: "qemu-system-x86_64 -värdens".into(),
+            what: "QEMU-kommandot",
+        }],
+    );
+    assert!(!ctx.output(|o| format!("{:?}", o.commands).contains("qemu")));
     lab.app.canvas_actions(vec![CanvasAction::OpenTerminal(1)]);
     lab.app.request(After::New);
     assert!(lab.app.samtid_guest());

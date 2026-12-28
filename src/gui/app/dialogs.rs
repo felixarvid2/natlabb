@@ -204,7 +204,7 @@ impl App {
                 });
         }
         // Skript.
-        if let Some(mut teardown) = self.script {
+        if let Some(mut teardown) = self.script.filter(|_| !self.samtid_guest()) {
             let mut open = true;
             let src = if teardown {
                 self.applied.as_ref().unwrap_or(&self.topo)
@@ -217,6 +217,7 @@ impl App {
                 ScriptKind::Bygg
             };
             let text = plan::script(src, &self.plan_opts(), kind);
+            let unbuilt = !self.samtid_changed().is_empty();
             egui::Window::new(tr("Skript"))
                 .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
@@ -232,6 +233,12 @@ impl App {
                     ui.weak(tr(
                         "Samma kommandon som programmet kör, som ett skalskript du kan köra själv.",
                     ));
+                    if unbuilt {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            tr("Innehåller ändringar från gäster som inte har byggts. Läs innan du kör."),
+                        );
+                    }
                     egui::ScrollArea::both()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
