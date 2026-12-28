@@ -12,6 +12,7 @@ use crate::samtid::ops::{self, Change};
 use crate::samtid::{Person, Role, Sel, color};
 
 const PRESENCE: Duration = Duration::from_millis(60);
+const UNBUILT: &str = "Gäster har ändrat ritningen sedan bygget. Bygg nätet först.";
 const DENIED: &str = "Det kan bara värden göra.";
 
 #[derive(Default)]
@@ -316,6 +317,28 @@ impl App {
             return Vec::new();
         }
         self.samtid.changed.iter().cloned().collect()
+    }
+
+    /// Ritningen som ett root-kommando för `id` får byggas ur: medan gästers ändringar är obyggda
+    /// bara det byggda nätet. `None` (med ett besked) = enheten finns inte där.
+    pub(super) fn samtid_trusted(&mut self, id: NodeId) -> Option<Topology> {
+        if self.samtid_changed().is_empty() {
+            return Some(self.topo.clone());
+        }
+        let built = self.applied.as_ref().filter(|a| a.node(id).is_some()).cloned();
+        if built.is_none() {
+            self.toast(tr(UNBUILT));
+        }
+        built
+    }
+
+    /// Nej till ett root-kommando som redan är byggt ur ritningen, medan gästers ändringar är obyggda.
+    pub(super) fn samtid_unbuilt(&mut self) -> bool {
+        let unbuilt = !self.samtid_changed().is_empty();
+        if unbuilt {
+            self.toast(tr(UNBUILT));
+        }
+        unbuilt
     }
 
     /// Får en gäst göra det här? Allt annat sköts av värden.

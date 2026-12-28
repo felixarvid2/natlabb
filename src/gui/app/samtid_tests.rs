@@ -246,3 +246,19 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
     assert_eq!(ops::doc(&lab.app.topo), ops::doc(&mine));
     assert!(lab.app.dirty);
 }
+
+#[test]
+fn obyggda_gastandringar_nar_inga_rootkommandon() {
+    let mut lab = Lab::new();
+    let pc = lab.app.topo.add_node(NodeKind::Pc, [0.0, 0.0]);
+    lab.app.applied = Some(lab.app.topo.clone());
+    let new = lab.app.topo.add_node(NodeKind::Pc, [90.0, 0.0]);
+    lab.app.topo.node_mut(pc).unwrap().name = "annan".into();
+    // Utan gäster gäller ritningen.
+    assert_eq!(lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name, "annan");
+    assert!(!lab.app.samtid_unbuilt());
+    lab.app.samtid.changed.insert("annan".into());
+    assert_eq!(lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name, "pc1");
+    assert!(lab.app.samtid_trusted(new).is_none());
+    assert!(lab.app.samtid_unbuilt());
+}

@@ -117,7 +117,9 @@ impl App {
         let Some(exec) = self.live_exec() else {
             return Err("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.".into());
         };
-        applied.traffic = self.topo.traffic.clone();
+        if self.samtid_changed().is_empty() {
+            applied.traffic = self.topo.traffic.clone();
+        }
         let traffic = applied.traffic.clone();
         let (tx, rx) = channel();
         self.traffic.rx = Some(rx);
