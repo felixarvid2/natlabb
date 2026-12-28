@@ -107,13 +107,18 @@ fn typed_token(login: &Login) -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-fn connect(store: &Store, login: &Login) -> anyhow::Result<(Client, Option<String>)> {
-    let url = url_of(login.url.as_ref(), &store.load())?;
+/// Ansluter; ger också den angivna token och om `http://` är valt. Valet som
+/// sparats gäller bara den sparade adressen.
+fn connect(store: &Store, login: &Login) -> anyhow::Result<(Client, Option<String>, bool)> {
+    let saved = store.load();
+    let url = url_of(login.url.as_ref(), &saved)?;
+    let same = Base::parse(&url).is_ok_and(|b| b.canonical() == saved.url);
+    let plain = login.plain || (saved.allow_http && same);
     let token = typed_token(login)?;
     let client = store
-        .connect(&url, token.as_deref(), login.plain)
+        .connect(&url, token.as_deref(), plain)
         .map_err(|e| anyhow!("{e}"))?;
-    Ok((client, token))
+    Ok((client, token, plain))
 }
 
 pub fn run(cmd: NetboxCmd) -> anyhow::Result<()> {
@@ -124,13 +129,13 @@ pub fn run_with(cmd: NetboxCmd, store: &Store) -> anyhow::Result<()> {
     let msg = anyhow::Error::msg::<String>;
     match cmd {
         NetboxCmd::Testa { login, save } => {
-            let (client, token) = connect(store, &login)?;
+            let (client, token, plain) = connect(store, &login)?;
             say(&format!("Anslutningen fungerar: NetBox {}.", client.version()));
             if save {
                 store
                     .save(&Settings {
                         url: client.base().canonical(),
-                        allow_http: login.plain,
+                        allow_http: plain,
                     })
                     .map_err(msg)?;
                 if let Some(t) = token {
@@ -157,7 +162,7 @@ pub fn run_with(cmd: NetboxCmd, store: &Store) -> anyhow::Result<()> {
             if write && out.is_none() && file.is_none() {
                 bail!("--utfor behöver --ut UTFIL eller --fil LABB.");
             }
-            let (client, _) = connect(store, &login)?;
+            let (client, ..) = connect(store, &login)?;
             if let Some(out) = out {
                 let made = hamta::drawing(&read::fetch(&client, &scope).map_err(msg)?)?;
                 for line in made.report.lines() {
@@ -208,7 +213,7 @@ pub fn run_with(cmd: NetboxCmd, store: &Store) -> anyhow::Result<()> {
                 role: role.unwrap_or_default(),
                 device_type: device_type.unwrap_or_default(),
             };
-            let (client, _) = connect(store, &login)?;
+            let (client, ..) = connect(store, &login)?;
             let plan = lamna::plan(&client, &t, &options).map_err(msg)?;
             for line in plan.lines() {
                 say(&line);

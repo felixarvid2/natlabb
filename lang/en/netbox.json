@@ -115,5 +115,18 @@
  "För många rader i NetBox. Välj en mindre site eller ett mindre prefix.": "Too many rows in NetBox. Choose a smaller site or prefix.",
  "Det finns ingen site som heter \"{wanted}\" i NetBox.": "There is no site called \"{wanted}\" in NetBox.",
  "Prefix och adresser i en VRF tas inte med.": "Prefixes and addresses in a VRF are not included.",
- "Adresser på virtuella maskiner och annat som inte är enheter tas inte med.": "Addresses on virtual machines and other things that are not devices are not included."
+ "Adresser på virtuella maskiner och annat som inte är enheter tas inte med.": "Addresses on virtual machines and other things that are not devices are not included.",
+ "NetBox: hämta adressplanen till ritningen och lämna labbets dit": "NetBox: fetch the address plan into the drawing and write the lab's there",
+ "NetBox adress, t.ex. https://netbox.exempel.se. Utan: den sparade": "NetBox address, e.g. https://netbox.example.com. Without it: the saved one",
+ "Läs token ur den här filen": "Read the token from this file",
+ "Läs token från stdin": "Read the token from stdin",
+ "Tillåt http://. Token går då i klartext över nätet": "Allow http://. The token is then sent in clear text over the network",
+ "Hämta adressplanen för en site eller ett prefix. Utan `--ut` och `--fil` visas bara vad som finns": "Fetch the address plan for a site or a prefix. Without `--ut` and `--fil` only what exists is shown",
+ "Rita en ny labbfil (skriver inte över; kräver `--utfor`)": "Draw a new lab file (does not overwrite; needs `--utfor`)",
+ "Uppdatera adresserna på enheter med samma namn i labbfilen (kräver `--utfor`)": "Update the addresses on devices with the same name in the lab file (needs `--utfor`)",
+ "Skriv filen. Utan visas bara vad som skulle hända": "Write the file. Without it only what would happen is shown",
+ "Lämna labbets prefix, VLAN och adresser till NetBox": "Write the lab's prefixes, VLANs and addresses to NetBox",
+ "Siten som prefix, VLAN och enheter hör till": "The site that prefixes, VLANs and devices belong to",
+ "Skriv till NetBox. Utan görs bara en torrkörning": "Write to NetBox. Without it only a dry run is made",
+ "Utan: den sparade adressen": "Without it: the saved address"
 }

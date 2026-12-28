@@ -760,3 +760,38 @@ fn token_sparas_privat_och_hor_till_adressen() {
     assert!(store.token(&base).unwrap().is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Valet av `http://` sparas med adressen och behöver inte göras om.
+#[test]
+fn kommandoraden_minns_http_valet() {
+    use super::cli::{Login, NetboxCmd, run_with};
+    let dir = std::env::temp_dir().join(format!("natlabb-netbox-cli-{}", std::process::id()));
+    let store = Store {
+        settings: dir.join("netbox.json"),
+        keys: dir.join("keys.json"),
+    };
+    let fake = Fake::start("4.2.9");
+    let base = Base::parse(&fake.url).unwrap();
+    store.save_token(&base, TOKEN).unwrap();
+    let test = |url: Option<&str>, plain, save| {
+        let login = Login {
+            url: url.map(String::from),
+            plain,
+            ..Default::default()
+        };
+        run_with(NetboxCmd::Testa { login, save }, &store)
+    };
+    let e = test(Some(&fake.url), false, false).unwrap_err().to_string();
+    assert!(e.contains("klartext"), "{e}");
+    test(Some(&fake.url), true, true).unwrap();
+    test(None, false, true).unwrap();
+    test(Some(&fake.url), false, false).unwrap();
+    // En annan adress ärver inte valet.
+    let other = Fake::start("4.2.9");
+    store
+        .save_token(&Base::parse(&other.url).unwrap(), TOKEN)
+        .unwrap();
+    assert!(test(Some(&other.url), false, false).is_err());
+    assert!(other.state.lock().unwrap().log.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

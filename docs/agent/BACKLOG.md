@@ -1432,6 +1432,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) IoT-nät med MQTT: mäklare, sensorer och styrdon i ett avskilt nät.
 - [ ] (claimed: claude) Mer Kubernetes: Ingress, NetworkPolicy, lagring och flera servernoder.
 - [ ] (claimed: claude) Riktiga nätverkssystem som enheter: VyOS, OPNsense och MikroTik i virtuella maskiner.
-- [ ] (claimed: claude) NetBox: hämta och lämna adressplanen.
+- [x] NetBox: hämta och lämna adressplanen.
+      Klart: fönstret Arkiv, NetBox, `natlabb netbox testa|hamta|lamna|glom` och MCP-verktyget `natlabb_netbox` (bara läsning
+      och torrkörning). Prövat mot riktiga NetBox 3.7.8, 4.2.9 och 4.7.8 (tests/real_netbox.rs, i containern på 127.0.0.1,
+      inte i CI). Fönstret är bara prövat i enhetstest, inte sett på skärm. Gränser: ingen VRF, inga virtuella maskiner,
+      inga kablar eller VRRP-adresser lämnas; se README.
 - [ ] (claimed: claude) Flera personer i samma ritning samtidigt.
 - [ ] (claimed: claude) Uppspelning: spela in ett byggt labb och spola fram och tillbaka.
