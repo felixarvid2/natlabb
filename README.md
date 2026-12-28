@@ -1266,6 +1266,30 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Gästportal
+
+En router kan ha en inloggningsportal (captive portal) på gränssnittet mot gästnätet, även på ett VLAN-undergränssnitt. Gästen får adress av DHCP och kan slå upp namn, men kommer ingenstans förrän den har godkänt villkoren, skrivit en besökskod eller loggat in med ett konto på en webbsida på routern. Markera routern, välj **+ Gästportal** och ställ in gränssnitt, sätt, rubrik, villkor, giltighetstid, tak på samtidiga gäster och koder (**Skapa 5 koder**, engångs eller flergångs, med valfritt slutdatum) eller konton. **Nås utan inloggning** är en lista med adresser och nät (inte namn). Mallen **Gästnät med inloggningsportal** har allt inkopplat: koden `KAFFE2345` och engångskoden `ENGANG77`.
+
+Portalen lyssnar på port 8880 på gästgränssnittet:
+
+- Vanlig HTTP (port 80) styrs om till portalen. HTTPS kan inte styras om utan certifikatfel, så port 443 och annan trafik nekas direkt (TCP reset eller ICMP). En gäst som bara surfar med HTTPS får därför öppna `http://` på valfri adress, eller portalens adress (`http://ROUTERNS_ADRESS:8880/`).
+- En inloggad gäst är adress **och** MAC-adress i en mängd i nftables med livstid. Tiden går ut även om portalens process har dött, och spärren sätts innan routern börjar vidarebefordra trafik.
+- En inloggad gäst når inte privata nät (kontoret) om inte **Även lokala nät** är ikryssat. Gäster når aldrig routerns andra tjänster, och IPv6 är helt stängt på gästgränssnittet.
+- Spärren ligger i en egen tabell (`inet natlabb_portal`). Brandväggens, NAT:ens och access-listornas regler gäller fortfarande: det som de nekar är nekat även för en inloggad gäst.
+- Webbservern kör som `nobody` utan några rättigheter. En liten root-process lägger till och tar bort i mängden och hämtar MAC-adressen ur kärnans granntabell. Fel kod fördröjs och ger paus efter fem försök. Koder och lösenord loggas aldrig.
+
+**Inloggade gäster** i egenskapspanelen visar vem som är inne och har **Koppla från**. Från terminalen:
+
+```bash
+sudo natlabb gastportal lista labb.json [--json]
+sudo natlabb gastportal koppla-fran labb.json r1 192.168.20.101
+natlabb gastportal koder labb.json r1 --antal 5 --engangs --giltig-till 2030-01-31
+```
+
+`koder` ändrar labbfilen; bygg om efteråt. På kommandoraden visar `show ip admission` samma lista, och portalens logg följer med till enhetens loggserver.
+
+Begränsningar: adress och MAC kan förfalskas av någon annan på samma nät, gäster på samma switch ser varandra (spärren gäller det som går genom routern), det finns ingen DHCP-annonsering av portalen (RFC 8910/8908 kräver HTTPS med betrott certifikat, så upptäckten sker genom HTTP-omstyrningen), konton kan inte prövas mot RADIUS eller LDAP, och borttagna koder loggar inte ut dem som redan är inne. En förbrukad engångskod går att använda igen om routern byggs om från grunden. Portalen går inte i delade labb över flera datorer och följer inte med i export till Ansible eller containerlab. Behöver `nft` och kärnans `nft_redir` och `nft_reject_inet`.
+
 ## Access-listor (ACL)
 
 Tillståndslösa listor på routrar, som på riktig utrustning. De är inte brandväggen: ett paket prövas för sig, så svaren måste också tillåtas (`established` för TCP, `echo-reply` för ping). En lista har ett nummer (1-99 och 1300-1999 standard, 100-199 och 2000-2699 extended) eller ett namn. Raderna prövas i tur och ordning, den första som matchar avgör, och sist finns ett dolt `deny any`. En lista utan rader, eller ett gränssnitt som pekar på en lista som inte finns, släpper igenom allt.
@@ -2205,6 +2229,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `clear ipv6 access-list [<name>]` | # | båda | Nollställ IPv6-räknarna |
 | `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
+| `show ip admission` | >, # | router | Gästportalens inloggade |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |

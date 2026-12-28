@@ -745,7 +745,7 @@ pub fn live(
     Ok(out)
 }
 
-fn in_ns(ns: &str, argv: Vec<String>) -> Vec<String> {
+pub fn in_ns(ns: &str, argv: Vec<String>) -> Vec<String> {
     let mut v: Vec<String> = ["ip", "netns", "exec", ns].map(String::from).to_vec();
     v.extend(argv);
     v

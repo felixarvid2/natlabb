@@ -1477,4 +1477,5 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Egna användare per enhet, inget standardlösenord, avstängt från början. SSH-servern körs i Nätlabb som vanlig användare, och
   bara ett litet relä i enhetens namnrymd kör som root.
 - [ ] (claimed: claude) Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
-- [ ] (claimed: claude) Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
+- [x] Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
+  Klart: portal per routergränssnitt (villkor, besökskod, konto), egen nftables-tabell med adress+MAC och livstid, webbserver utan rättigheter, inspektor, fönster, CLI, `show ip admission`, mallen `gastnat` och `tests/real_gastportal.rs` (kört på 6.8 och 7.0). Inte gjort: RADIUS/LDAP, DHCP 114/RFC 8908 (kräver https), namn i undantagen, delade labb, export till Ansible/containerlab.

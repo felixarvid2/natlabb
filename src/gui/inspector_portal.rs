@@ -180,7 +180,7 @@ fn codes(ui: &mut egui::Ui, p: &mut Portal) {
         ui.label(tr("Till"));
         ui.add(
             egui::TextEdit::singleline(&mut until)
-                .desired_width(90.0)
+                .desired_width(110.0)
                 .hint_text(tr("ÅÅÅÅ-MM-DD")),
         );
     });
