@@ -496,6 +496,17 @@ pub fn start_argv(n: &Node) -> Vec<String> {
     .to_vec()
 }
 
+/// Raden förhandsgranskningen visar när portalen startas.
+pub fn start_line(argv: &[String]) -> Option<String> {
+    let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["ip", "netns", "exec", ns, "sh", "-c", script, ..] if *script == start_script() => {
+            Some(format!("startar gästportalen på {ns}"))
+        }
+        _ => None,
+    }
+}
+
 /// argv som stoppar portalen.
 pub fn stop_argv(node: &str) -> Vec<String> {
     [

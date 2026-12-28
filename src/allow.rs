@@ -8666,6 +8666,60 @@ mod tests {
     }
 
     #[test]
+    fn gastportalen_planen_och_argument() {
+        let t = (crate::templates::all()
+            .iter()
+            .find(|t| t.id == "gastnat")
+            .unwrap()
+            .build)();
+        let opts = plan::PlanOptions::default();
+        let mut new = t.clone();
+        let r = new.nodes.iter_mut().find(|n| n.name == "r1").unwrap();
+        r.ns.portals[0].title = "Ny".into();
+        let mut off = t.clone();
+        off.nodes.iter_mut().find(|n| n.name == "r1").unwrap().ns.portals.clear();
+        let plan = crate::plan::build_plan(&t, &opts);
+        let down = crate::plan::teardown_plan(&t);
+        let diffs = [
+            crate::plan::diff_plan(&t, &new, &opts),
+            crate::plan::diff_plan(&t, &off, &opts),
+        ];
+        let cmds = || plan.cmds().chain(down.cmds()).chain(diffs.iter().flat_map(|d| d.cmds()));
+        for c in cmds() {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            if let Some(u) = &c.undo {
+                check(u).unwrap_or_else(|e| panic!("ångra {u:?}: {e}"));
+            }
+        }
+        let names = [crate::gastportal::SETUP_NAME, crate::gastportal::START_NAME];
+        let mut scripts = 0;
+        for c in cmds() {
+            let Some(at) = c.argv.iter().position(|a| names.contains(&a.as_str())) else {
+                continue;
+            };
+            scripts += 1;
+            for bad in ["/etc", "/run/natlabb/svc/r1/portal/../../../etc", "a b; reboot"] {
+                let mut argv = c.argv.clone();
+                argv[at + 1] = bad.into();
+                assert!(check(&argv).is_err(), "{argv:?}");
+            }
+            let mut argv = c.argv.clone();
+            argv.push("extra".into());
+            assert!(check(&argv).is_err(), "{argv:?}");
+        }
+        assert!(scripts >= 2, "{scripts}");
+        let exe = crate::rstpd::exe();
+        let dir = crate::gastportal::dir("r1");
+        ok(&format!("ip netns exec r1 {exe} gastportal visa {dir}"));
+        ok(&format!("ip netns exec r1 {exe} gastportal koppla {dir} eth2 192.168.20.5"));
+        deny(&format!("{exe} gastportal server {dir}"));
+        deny(&format!("ip netns exec r1 {exe} gastportal server /etc"));
+        deny(&format!("ip netns exec r1 {exe} gastportal koppla {dir} -x 192.168.20.5"));
+        deny(&format!("ip netns exec r1 {exe} gastportal koppla {dir} eth2 'a;reboot'"));
+        deny(&format!("ip netns exec r1 {exe} gastportal lista /etc/shadow"));
+    }
+
+    #[test]
     fn matvarden_planen_och_argument() {
         let t = (crate::templates::all()
             .iter()

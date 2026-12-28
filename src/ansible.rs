@@ -783,6 +783,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DMVPN", n.ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", n.ns.phone.is_some()),
         ("IoT-enheter (MQTT)", n.ns.iot.is_some()),
+        ("gästportal", !n.ns.portals.is_empty()),
     ]
     .into_iter()
     .filter_map(|(what, has)| has.then_some(what))

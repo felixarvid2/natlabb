@@ -80,6 +80,7 @@ impl App {
                 InspectorAction::OpenGrafana => self.open_grafana(ctx),
                 InspectorAction::GrafanaPassword(n) => self.copy_grafana_password(ctx, &n),
                 InspectorAction::OpenSdwan => self.sdwan.open = true,
+                InspectorAction::OpenPortal => self.portal.open = true,
                 InspectorAction::OpenSiem => self.siem.win.open = true,
                 InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
                 InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),

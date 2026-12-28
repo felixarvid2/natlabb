@@ -58,6 +58,8 @@ mod matvarden_feat;
 mod mcast_win;
 #[path = "../netbox_feat.rs"]
 mod netbox_feat;
+#[path = "../portal_feat.rs"]
+mod portal_feat;
 #[path = "../sdwan_feat.rs"]
 mod sdwan_feat;
 #[path = "../siem_feat.rs"]
@@ -334,6 +336,7 @@ impl eframe::App for App {
         }
         self.k8s_window(&ctx);
         self.sdwan_window(&ctx);
+        self.portal_window(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);

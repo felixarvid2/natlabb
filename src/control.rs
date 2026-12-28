@@ -330,6 +330,11 @@ pub enum Edit {
         /// Sekunder, 4-30. 0 = standard (15).
         forward_delay: Option<u8>,
     },
+    /// Gästportalerna på en router: ersätter listan (tom tar bort dem).
+    SetPortals {
+        device: String,
+        portals: Vec<crate::gastportal::Portal>,
+    },
     /// SD-WAN: ersätter hela nätet (`null` tar bort det). Enheterna anges med namn.
     SetSdwan {
         sdwan: Option<SdwanSpec>,
@@ -1360,6 +1365,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             Ok(format!("Ändrade Kubernetes-klustret \"{cluster}\"."))
         }
         Edit::SetSdwan { sdwan } => set_sdwan(t, sdwan.as_ref()),
+        Edit::SetPortals { device, portals } => {
+            let id = find_node(t, device)?;
+            let n = t.node_mut(id).filter(|n| n.kind == NodeKind::Router && n.creates_netns());
+            let Some(n) = n else {
+                anyhow::bail!("Gästportalen gäller en router, inte {device}.");
+            };
+            if portals.len() > crate::gastportal::MAX_PORTALS {
+                anyhow::bail!("Högst {} portaler per router.", crate::gastportal::MAX_PORTALS);
+            }
+            n.ns.forwarding |= !portals.is_empty();
+            n.ns.portals = portals.clone();
+            Ok(format!("{device} har {} gästportaler.", portals.len()))
+        }
         Edit::RemoveDevice { name } => {
             let id = find_node(t, name)?;
             t.remove_node(id);

@@ -91,6 +91,9 @@ pub struct NodeState {
     /// SD-WAN: `"klass mot motpart: underlag"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sdwan: BTreeSet<String>,
+    /// Gästportal: de inloggade som `"gränssnitt adress (MAC)"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub portal: BTreeSet<String>,
     /// SIEM: larmen som `"regel: källa"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub siem: BTreeSet<String>,
@@ -475,6 +478,14 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
                 s.sdwan
                     .insert(format!("{} mot {}: {}", p.class, p.peer, p.colours.join(" + ")));
             }
+        }
+        if !s.missing
+            && crate::gastportal::enabled(n)
+            && let Ok(out) = run(&crate::gastportal::show_argv(&n.name))
+            && let Ok(guests) = serde_json::from_str::<Vec<crate::gastportal::server::Guest>>(out.trim())
+        {
+            s.portal
+                .extend(guests.iter().map(|g| format!("{} {} ({})", g.iface, g.ip, g.mac)));
         }
         if !s.missing
             && n.ns.routing.bgp.as_ref().is_some_and(|b| b.rpki.on())
@@ -1302,6 +1313,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.sdwan.difference(&x.sdwan) {
             d.add(name, format!("SD-WAN ny: {new}"));
+        }
+        for gone in x.portal.difference(&y.portal) {
+            d.add(name, format!("Gäst borta: {gone}"));
+        }
+        for new in y.portal.difference(&x.portal) {
+            d.add(name, format!("Ny gäst: {new}"));
         }
         for gone in x.rpki.difference(&y.rpki) {
             d.add(name, format!("RPKI förut: {gone}"));
