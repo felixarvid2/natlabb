@@ -266,16 +266,21 @@ done
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar nodens keepalived.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 d="$1"
 f="$d/keepalived.pid"
 [ -f "$f" ] || exit 0
+p=$(head -n 1 "$f" | tr -dc 0-9)
+b=$(born "$p")
 pkill -F "$f" keepalived || exit 0
 i=0
-while pkill -0 -F "$f" keepalived 2>/dev/null; do
+while [ -n "$b" ] && [ "$(born "$p")" = "$b" ]; do
     i=$((i + 1))
     if [ "$i" -ge 100 ]; then
         pkill -9 -F "$d/vrrp.pid" keepalived || true
-        pkill -9 -F "$f" keepalived || true
+        kill -KILL "$p" 2>/dev/null || true
         break
     fi
     sleep 0.1

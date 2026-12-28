@@ -50,14 +50,19 @@ pub const STOP_NAME: &str = "natlabb-stop";
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar tjänsten och väntar tills processen har gått.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 f="$1"
 [ -f "$f" ] || exit 0
+p=$(head -n 1 "$f" | tr -dc 0-9)
+b=$(born "$p")
 pkill -F "$f" || true
 i=0
-while pkill -0 -F "$f" 2>/dev/null; do
+while [ -n "$b" ] && [ "$(born "$p")" = "$b" ]; do
     i=$((i + 1))
     if [ "$i" -eq 100 ]; then
-        pkill -KILL -F "$f" || true
+        kill -KILL "$p" 2>/dev/null || true
     fi
     if [ "$i" -ge 140 ]; then
         break
@@ -1431,7 +1436,6 @@ mod tests {
         let stop = stop_argv(&n, 0);
         assert_eq!(&stop[..4], ["sh", "-c", stop_script(), "natlabb-stop"]);
         assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
-        assert!(stop_script().contains("pkill -0 -F"));
         let sv: Vec<&str> = a.iter().map(String::as_str).collect();
         assert_eq!(
             pid_in_argv(&sv).as_deref(),

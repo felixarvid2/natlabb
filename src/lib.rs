@@ -109,6 +109,8 @@ pub mod speedtest;
 pub mod sr;
 pub mod stats;
 pub mod status;
+#[cfg(test)]
+mod stopp_tests;
 pub mod stp;
 pub mod stream;
 pub mod svcdata;

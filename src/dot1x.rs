@@ -725,12 +725,17 @@ done
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar 802.1X på en switch.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 d="$1"
 stop() {
     [ -s "$1" ] || return 0
+    p=$(head -n 1 "$1" | tr -dc 0-9)
+    b=$(born "$p")
     pkill -F "$1" || return 0
     n=0
-    while pkill -0 -F "$1" 2>/dev/null && [ "$n" -lt 200 ]; do
+    while [ -n "$b" ] && [ "$(born "$p")" = "$b" ] && [ "$n" -lt 200 ]; do
         n=$((n + 1))
         sleep 0.05
     done
@@ -824,11 +829,16 @@ set -e
 pub fn client_stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: loggar ut 802.1X och stoppar wpa_supplicant.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 [ -f "$1/$2.pid" ] || exit 0
+p=$(head -n 1 "$1/$2.pid" | tr -dc 0-9)
+b=$(born "$p")
 /usr/sbin/wpa_cli -p "$1/ctrl-$2" -s "$1" -i "$2" logoff >/dev/null 2>&1 && sleep 1
 pkill -F "$1/$2.pid" || exit 0
 n=0
-while pkill -0 -F "$1/$2.pid" 2>/dev/null && [ "$n" -lt 100 ]; do
+while [ -n "$b" ] && [ "$(born "$p")" = "$b" ] && [ "$n" -lt 100 ]; do
     n=$((n + 1))
     sleep 0.05
 done

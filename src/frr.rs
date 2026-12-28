@@ -1131,17 +1131,22 @@ done
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar nodens FRR-demoner.
+# När processen startade. Tomt när den är borta. Pid-filen går inte att lita på:
+# många program tar bort den strax innan de avslutas, medan porten är upptagen.
+born() { sed -n 's/.*) \([^ZX]\) /\1 /p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 d="$1"
 [ -d "$d" ] || exit 0
 stop() {
     f="$d/$1.pid"
     [ -f "$f" ] || return 0
+    p=$(head -n 1 "$f" | tr -dc 0-9)
+    b=$(born "$p")
     pkill -F "$f" "$1" || return 0
     i=0
-    while pkill -0 -F "$f" "$1" 2>/dev/null; do
+    while [ -n "$b" ] && [ "$(born "$p")" = "$b" ]; do
         i=$((i + 1))
         if [ "$i" -ge 100 ]; then
-            pkill -9 -F "$f" "$1" || true
+            kill -KILL "$p" 2>/dev/null || true
             break
         fi
         sleep 0.1
