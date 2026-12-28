@@ -2229,8 +2229,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `clear ipv6 access-list [<name>]` | # | båda | Nollställ IPv6-räknarna |
 | `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
-| `show ip admission` | >, # | router | Gästportalens inloggade |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
+| `show ip admission` | >, # | router | Gästportalens inloggade |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
 | `show ipv6 nd raguard` | >, # | switch | RA Guard, DHCPv6 Guard och kastade paket |

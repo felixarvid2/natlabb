@@ -124,5 +124,12 @@
   "Gästportal på": "Guest portal on",
   "Inloggningar": "Logins",
   "Gäst borta: {gone}": "Guest gone: {gone}",
-  "Ny gäst: {new}": "New guest: {new}"
+  "Ny gäst: {new}": "New guest: {new}",
+  "Gästportalen: inloggade gäster, frånkoppling och besökskoder": "The guest portal: logged-in guests, disconnection and visitor codes",
+  "Visa de inloggade gästerna i det byggda nätet (kräver sudo)": "Show the logged-in guests in the built network (needs sudo)",
+  "Koppla från en gäst (kräver sudo)": "Disconnect a guest (needs sudo)",
+  "Skapa besökskoder och spara dem i filen. Bygg om efteråt": "Create visitor codes and save them in the file. Rebuild afterwards",
+  "Gränssnittet, när routern har flera portaler": "The interface, when the router has several portals",
+  "Koderna går bara att använda en gång": "The codes can only be used once",
+  "Sista dagen koderna gäller, ÅÅÅÅ-MM-DD": "The last day the codes are valid, YYYY-MM-DD"
 }
