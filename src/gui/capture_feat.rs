@@ -31,7 +31,12 @@ impl App {
             );
             return None;
         }
-        let p = capture::point(&self.topo, link, node);
+        // Gränssnitten som de byggdes, medan gästers ändringar är obyggda.
+        let t = match (&self.applied, self.samtid_changed().is_empty()) {
+            (Some(a), false) => a,
+            _ => &self.topo,
+        };
+        let p = capture::point(t, link, node);
         if p.is_none() {
             self.message(
                 tr("Kan inte fånga här"),

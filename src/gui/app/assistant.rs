@@ -599,7 +599,7 @@ impl App {
     }
 
     /// En verktygsförfrågan från assistenten.
-    fn asst_request(&mut self, mut pending: Pending) {
+    pub(super) fn asst_request(&mut self, mut pending: Pending) {
         // Ändringar görs här utan `serve_request`, så gästläget prövas även här.
         if self.samtid_guest() {
             return self.serve_request(pending);
@@ -613,11 +613,16 @@ impl App {
         if let Request::Edit { edits } | Request::ProposeEdits { edits, .. } = &mut pending.request {
             mask::keep_passwords(&self.topo, edits);
         }
+        let unasked = self.samtid_ai_unasked();
+        let mode = match self.prefs.assistant_mode {
+            assistant_panel::EditMode::Direct if !unasked => assistant_panel::EditMode::Ask,
+            m => m,
+        };
         let gate = assistant_panel::gate(
             &pending.request,
-            self.prefs.assistant_mode,
+            mode,
             !self.acad.win.aids().ai,
-            self.asst.panel.build_no_ask,
+            self.asst.panel.build_no_ask && unasked,
         );
         match gate {
             Gate::Pass => {
@@ -735,7 +740,7 @@ impl App {
         self.asst.snapshots.insert(id, (before, self.topo.clone()));
         let note = if self.mode != Mode::Direct {
             NOT_BUILT
-        } else if self.asst.panel.build_no_ask {
+        } else if self.asst.panel.build_no_ask && self.samtid_ai_unasked() {
             tr("Ritningen byggs automatiskt.")
         } else if changes_net {
             self.asst.hold_build = true;

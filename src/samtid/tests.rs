@@ -411,6 +411,10 @@ fn gasten_far_inte_ta_bort_det_som_nar_varddatorn() {
     t.node_mut(root).unwrap().ns.in_root = true;
     locked.push(root);
     let cables: Vec<u32> = locked.iter().map(|&n| t.add_link(n, sw)).collect();
+    // En dator på en egen switch når inte värdens nät.
+    let sw2 = t.add_node(NodeKind::Switch, [0.0, 300.0]);
+    let free = t.add_node(NodeKind::Pc, [0.0, 340.0]);
+    t.add_link(sw2, free);
     let mut s = Server::new(t);
     let mut c = Client::join(&mut s, "Eve", Role::Edit);
     // `refused` ser också att gästen får tillbaka det borttagna.
@@ -431,9 +435,9 @@ fn gasten_far_inte_ta_bort_det_som_nar_varddatorn() {
     });
     assert!(said.contains("kablar till"), "{said}");
     // Vanliga enheter och deras kablar går att ta bort.
-    c.t.remove_node(pc);
+    c.t.remove_node(free);
     c.settle(&mut s);
-    assert!(s.t.node(pc).is_none());
+    assert!(s.t.node(free).is_none());
     assert_same(&s, std::slice::from_ref(&c));
 }
 
@@ -1333,4 +1337,410 @@ fn konstiga_varden_och_id_gor_ingenting_forbjudet() {
         assert_eq!(s.t.nodes, before.nodes, "{op:?}: {said}");
         assert_eq!(s.t.links, before.links, "{op:?}: {said}");
     }
+}
+
+use super::reach;
+
+/// Ett labb med ett befintligt kort på br1 (r1, br1, pc1), och ett andra ben på r1: br2 med pc2.
+fn wired() -> Topology {
+    let mut t = lab();
+    let ext = t.add_node(NodeKind::External, [0.0, 90.0]);
+    let sw2 = t.add_node(NodeKind::Switch, [0.0, 200.0]);
+    let pc2 = t.add_node(NodeKind::Pc, [100.0, 200.0]);
+    let (r, sw) = (node(&mut t, "r1").id, node(&mut t, "br1").id);
+    t.add_link(ext, sw);
+    t.add_link(r, sw2);
+    t.add_link(sw2, pc2);
+    t
+}
+
+#[test]
+fn segmentet_mot_vardens_nat_ar_last_for_gaster() {
+    let mut s = Server::new(wired());
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let id = |t: &mut Topology, n: &str| node(t, n).id;
+    let pc1 = id(&mut c.t, "pc1");
+    let sw1 = id(&mut c.t, "br1");
+    let dhcp = |t: &mut Topology| {
+        node(t, "pc1").ns.dhcp_servers.push(crate::model::DhcpServer {
+            iface: "eth0".into(),
+            pool_start: "10.0.0.100".into(),
+            pool_end: "10.0.0.200".into(),
+            ..Default::default()
+        });
+    };
+    let cases: Vec<Edit> = vec![
+        Box::new(dhcp),
+        Box::new(|t| node(t, "br1").switch.priority = Some(0)),
+        Box::new(|t| node(t, "br1").switch.stp = true),
+        Box::new(|t| node(t, "r1").ns.gateway = "10.0.0.9".into()),
+        Box::new(move |t| {
+            let l = t
+                .links
+                .iter_mut()
+                .find(|l| l.a.node == pc1 || l.b.node == pc1)
+                .unwrap();
+            let end = if l.a.node == pc1 { &mut l.a } else { &mut l.b };
+            end.iface.addrs = vec!["10.0.0.1/24".into()];
+        }),
+        Box::new(move |t| t.remove_node(pc1)),
+        Box::new(move |t| {
+            let new = t.add_node(NodeKind::Pc, [300.0, 0.0]);
+            t.add_link(new, sw1);
+        }),
+        // Förlänger segmentet: br2 kopplas ihop med br1.
+        Box::new(move |t| {
+            let sw2 = node(t, "br2").id;
+            t.add_link(sw1, sw2);
+        }),
+    ];
+    for case in cases {
+        let said = refused(&mut s, &mut c, case);
+        assert!(said.contains("värdens riktiga nät"), "{said}");
+    }
+    // Läget, och näten på routerns andra ben, går att ändra.
+    node(&mut c.t, "pc1").pos = [7.0, 7.0];
+    node(&mut c.t, "pc2").ns.gateway = "10.0.2.1".into();
+    node(&mut c.t, "br2").switch.stp = true;
+    let sw2 = id(&mut c.t, "br2");
+    let pc3 = c.t.add_node(NodeKind::Pc, [300.0, 300.0]);
+    c.t.add_link(pc3, sw2);
+    c.settle(&mut s);
+    assert_eq!(node(&mut s.t, "pc1").pos, [7.0, 7.0]);
+    assert_eq!(node(&mut s.t, "pc2").ns.gateway, "10.0.2.1");
+    assert!(node(&mut s.t, "br2").switch.stp);
+    assert!(s.t.node(pc3).is_some(), "{:?}", c.notices);
+    assert_same(&s, std::slice::from_ref(&c));
+}
+
+/// Labbet utan kortet: `w` lägger till en väg ut, och pc1 ska då vara i segmentet (eller inte).
+fn pc_reaches(w: impl FnOnce(&mut Topology, u32, u32)) -> bool {
+    let mut t = lab();
+    let (sw, pc) = (node(&mut t, "br1").id, node(&mut t, "pc1").id);
+    w(&mut t, sw, pc);
+    reach::reach(&t).nodes.contains(&pc)
+}
+
+#[test]
+fn varje_vag_ut_foljs() {
+    use crate::model::Vxlan;
+    let add = |t: &mut Topology, kind| t.add_node(kind, [0.0, 90.0]);
+    // Vanliga labbet når ingenstans.
+    assert!(!pc_reaches(|_, _, _| {}));
+    for kind in [NodeKind::External, NodeKind::Azure] {
+        assert!(pc_reaches(|t, sw, _| {
+            let x = add(t, kind);
+            t.add_link(x, sw);
+        }));
+    }
+    // En befintlig container, men inte en ny.
+    for existing in [true, false] {
+        assert_eq!(
+            existing,
+            pc_reaches(|t, sw, _| {
+                let x = add(t, NodeKind::Container);
+                t.node_mut(x).unwrap().container.existing = existing;
+                t.add_link(x, sw);
+            })
+        );
+    }
+    // Värden själv, direkt och genom en kedja av switchar.
+    assert!(pc_reaches(|t, sw, _| {
+        let h = add(t, NodeKind::Host);
+        t.node_mut(h).unwrap().ns.in_root = true;
+        let mid = add(t, NodeKind::OvsSwitch);
+        t.add_link(mid, sw);
+        t.add_link(h, mid);
+    }));
+    // En VM med egna QEMU-argument.
+    for extra in ["", "-nic user"] {
+        assert_eq!(
+            !extra.is_empty(),
+            pc_reaches(|t, sw, _| {
+                let v = add(t, NodeKind::Vm);
+                t.node_mut(v).unwrap().vm.extra_args = extra.into();
+                t.add_link(v, sw);
+            })
+        );
+    }
+    // En switchs tunnel går från datorns nät; samma VNI i en värd hänger ihop med den.
+    assert!(pc_reaches(|t, sw, _| {
+        t.node_mut(sw).unwrap().switch.vxlans.push(Vxlan::default());
+    }));
+    for bridged in [true, false] {
+        assert_eq!(
+            bridged,
+            pc_reaches(|t, _, pc| {
+                let far = add(t, NodeKind::Switch);
+                t.node_mut(far).unwrap().switch.vxlans.push(Vxlan::default());
+                let h = add(t, NodeKind::Host);
+                t.node_mut(h).unwrap().ns.vxlans.push(Vxlan::default());
+                t.add_link(h, pc);
+                // Kabeln till pc1:s andra ben är bryggad eller inte.
+                let l = t.links.last_mut().unwrap();
+                l.a.iface.bridged = bridged;
+            })
+        );
+    }
+    // En tunnel till en adress som inte finns i ritningen.
+    assert!(pc_reaches(|t, sw, _| {
+        let h = add(t, NodeKind::Host);
+        t.node_mut(h).unwrap().ns.vxlans.push(Vxlan {
+            remote: "192.0.2.7".into(),
+            ..Default::default()
+        });
+        t.add_link(h, sw);
+        t.links.last_mut().unwrap().a.iface.bridged = true;
+    }));
+    // Trådlöst: accesspunkten på switchen, datorn i samma nät utan kabel.
+    assert!(pc_reaches(|t, sw, pc| {
+        let ext = add(t, NodeKind::External);
+        t.add_link(ext, sw);
+        let ap = add(t, NodeKind::Host);
+        t.add_link(sw, ap);
+        t.links.last_mut().unwrap().b.iface.bridged = true;
+        t.links.retain(|l| l.a.node != pc && l.b.node != pc);
+        t.add_link(pc, ap);
+        t.links.last_mut().unwrap().a.iface.wifi = Some(crate::wifi::WifiLogin {
+            ssid: "nat".into(),
+            ..Default::default()
+        });
+    }));
+    // EVPN: routerns port läggs i samma VNI som en switchtunnel.
+    assert!(pc_reaches(|t, _, pc| {
+        let far = add(t, NodeKind::Switch);
+        t.node_mut(far).unwrap().switch.vxlans.push(Vxlan::default());
+        let r = add(t, NodeKind::Router);
+        t.add_link(r, pc);
+        let port = t.links.last().unwrap().a.iface.name.clone();
+        t.node_mut(r).unwrap().ns.routing.evpn = Some(crate::evpn::Evpn {
+            vnis: vec![crate::evpn::Vni {
+                vni: 110,
+                ifaces: vec![port],
+            }],
+            ..Default::default()
+        });
+    }));
+}
+
+#[test]
+fn ett_dhcp_relas_server_ar_last() {
+    let mut t = wired();
+    node(&mut t, "r1").ns.dhcp_relay = Some(crate::model::DhcpRelay {
+        ifaces: vec!["eth0".into()],
+        server: "10.0.2.5".into(),
+    });
+    let pc2 = node(&mut t, "pc2").id;
+    let l = t.links.iter_mut().find(|l| l.b.node == pc2).unwrap();
+    l.b.iface.addrs = vec!["10.0.2.5/24".into()];
+    let mut new = t.clone();
+    node(&mut new, "pc2").ns.gateway = "10.0.2.1".into();
+    assert!(reach::check(&t, &new).is_err());
+}
+
+#[test]
+fn router_advertisements_pa_en_switch_nar_varddatorn() {
+    let t = lab();
+    let mut new = t.clone();
+    node(&mut new, "pc1").ns.ra.push(Default::default());
+    assert!(reach::check(&t, &new).unwrap_err().contains("värddatorn"));
+    // En kabel direkt mellan två enheter har datorn ingen del i.
+    let mut t = Topology::default();
+    let a = t.add_node(NodeKind::Router, [0.0, 0.0]);
+    let b = t.add_node(NodeKind::Pc, [90.0, 0.0]);
+    t.add_link(a, b);
+    let mut new = t.clone();
+    node(&mut new, "r1").ns.ra.push(Default::default());
+    assert!(reach::check(&t, &new).is_ok());
+}
+
+#[test]
+fn en_ny_hemlighet_stryks_inte_ur_det_gasten_redan_skrivit() {
+    let mut t = lab();
+    let db = t.add_appliance(Appliance::Databasserver, [0.0, 200.0]);
+    node(&mut t, "pc1").ns.ntp_servers = vec!["x-senare-losen".into()];
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    node(&mut c.t, "r1").ns.domain_name = "a-senare-losen".into();
+    node(&mut c.t, "r1").ns.nameservers = vec!["senare-losen".into()];
+    c.settle(&mut s);
+    // Värden tar samma text som lösenord: gästen får inte veta att gissningen var rätt.
+    s.t.node_mut(db).unwrap().ns.services[0].db_password = "senare-losen".into();
+    s.tick();
+    c.drain();
+    while c.handle() {}
+    assert_eq!(node(&mut c.t, "r1").ns.domain_name, "a-senare-losen");
+    assert_eq!(node(&mut c.t, "r1").ns.nameservers, ["senare-losen"]);
+    // Det värden skrivit stryks som förut.
+    assert_eq!(node(&mut c.t, "pc1").ns.ntp_servers, ["x-[dold]"]);
+    // Även när listan gästen skrivit i flyttas om av värden.
+    node(&mut s.t, "r1").ns.nameservers.insert(0, "10.0.0.53".into());
+    s.tick();
+    c.drain();
+    while c.handle() {}
+    assert_eq!(node(&mut c.t, "r1").ns.nameservers, ["10.0.0.53", "senare-losen"]);
+}
+
+#[test]
+fn bron_ansluter_bara_till_den_egna_anvandarens_uttag() {
+    let path = temp();
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // SAFETY: geteuid har inga förutsättningar.
+    let uid = unsafe { libc::geteuid() };
+    assert!(super::connect_to(&path, uid).is_some());
+    assert!(super::connect_to(&path, uid + 1).is_none());
+    // En länk till en annans katalog i /tmp duger inte.
+    let link = dir.with_extension("lank");
+    std::os::unix::fs::symlink(dir, &link).unwrap();
+    assert!(super::connect_to(&link.join("s.sock"), uid).is_none());
+    let _ = std::fs::remove_file(link);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn datorer_och_azure_doljs_for_gaster() {
+    let mut t = lab();
+    t.local_address = "203.0.113.1".into();
+    t.machines.push(crate::machines::Machine {
+        id: 1,
+        name: "lab2".into(),
+        address: "203.0.113.2".into(),
+        ssh: "felix@hemlig-dator".into(),
+    });
+    let az = t.add_node(NodeKind::Azure, [0.0, 90.0]);
+    let a = &mut t.node_mut(az).unwrap().azure;
+    a.subscription = "sub-1234".into();
+    a.resource_group = "rg-privat".into();
+    a.vm_name = "vm-privat".into();
+    a.public_ip = "198.51.100.7".into();
+    a.remote_pubkey = "nyckel-abc".into();
+    a.addrs = vec!["172.31.9.9/24".into()];
+    a.routes = vec!["172.31.0.0/16 via 172.31.9.1".into()];
+    let truth = t.clone();
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let seen = serde_json::to_string(&c.t).unwrap() + &s.host.view().to_string();
+    for private in [
+        "203.0.113",
+        "hemlig-dator",
+        "sub-1234",
+        "rg-privat",
+        "vm-privat",
+        "198.51.100",
+        "nyckel-abc",
+        "172.31",
+    ] {
+        assert!(!seen.contains(private), "{private}");
+    }
+    // Gästens egen ändring går igenom, och värden har kvar sina värden.
+    node(&mut c.t, "pc1").ns.gateway = "10.0.0.1".into();
+    node(&mut c.t, "az1").pos = [5.0, 5.0];
+    c.settle(&mut s);
+    assert_eq!(node(&mut s.t, "pc1").ns.gateway, "10.0.0.1", "{:?}", c.notices);
+    assert_eq!(s.t.machines, truth.machines);
+    assert_eq!(s.t.local_address, truth.local_address);
+    assert_eq!(s.t.node(az).unwrap().azure, truth.node(az).unwrap().azure);
+    assert_eq!(s.t.node(az).unwrap().pos, [5.0, 5.0]);
+}
+
+/// Mätning för gränsen på antalet operationer: 500 enheter och 1000 kablar (kör i release med
+/// `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn matning_av_varsta_meddelandet() {
+    let mut t = lab();
+    for i in 0..(rights::MAX_NODES - 3) {
+        let id = t.add_appliance(Appliance::Databasserver, [i as f32, 0.0]);
+        t.node_mut(id).unwrap().ns.services[0].db_password = format!("hemligt-{i:08}");
+        t.add_link(id, 2);
+    }
+    while t.links.len() < rights::MAX_LINKS {
+        t.add_link(1, 2);
+    }
+    let nodes: Vec<u32> = t.nodes.iter().map(|n| n.id).collect();
+    let links: Vec<u32> = t.links.iter().map(|l| l.id).collect();
+    for n in [1, 50, 200] {
+        for kind in ["set", "set-kabel", "borta", "lagg", "tom"] {
+            let mut s = Server::new(t.clone());
+            let mut c = Client::join(&mut s, "Eve", Role::Edit);
+            let ops: Vec<Op> = (0..n)
+                .map(|i| match kind {
+                    "set" => set(nodes[3 + i % 400], &["pos"], serde_json::json!([i, 1])),
+                    "set-kabel" => Op::Set {
+                        obj: Obj::Item(Coll::Links, links[links.len() - 1 - i % 900]),
+                        path: vec!["netem".into()],
+                        value: Some(serde_json::json!({"delay_ms": i % 7 + 1})),
+                    },
+                    "borta" => Op::Remove {
+                        coll: Coll::Nodes,
+                        id: 900_000 + i as u32,
+                    },
+                    "lagg" => Op::Add {
+                        coll: Coll::Nodes,
+                        value: serde_json::json!({"id": c.t.next_id + i as u32, "name": format!("n{i}"), "kind": "Pc", "pos": [0.0, 0.0]}),
+                    },
+                    _ => set(900_000, &["pos"], serde_json::json!([0, 0])),
+                })
+                .collect();
+            c.outbox.push_back(ClientMsg::Ops {
+                seq: 1,
+                base: c.rev,
+                ops,
+            });
+            let started = std::time::Instant::now();
+            assert!(c.send(&mut s));
+            println!("{kind} {n}: {:?}", started.elapsed());
+        }
+    }
+}
+
+#[test]
+fn ett_meddelande_far_inte_ha_hur_manga_operationer_som_helst() {
+    let mut s = Server::new(lab());
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    let pc = node(&mut c.t, "pc1").id;
+    let ops = |n: usize| {
+        (0..n)
+            .map(|i| set(pc, &["pos"], serde_json::json!([i, 0])))
+            .collect()
+    };
+    assert!(raw(&mut s, &mut c, 1, ops(201)).contains("för stor"));
+    assert_eq!(raw(&mut s, &mut c, 2, ops(200)), "");
+    assert_eq!(node(&mut s.t, "pc1").pos, [199.0, 0.0]);
+}
+
+#[test]
+fn tecken_som_avslutar_ett_varde_i_en_konfiguration_nekas() {
+    let mut t = lab();
+    node(&mut t, "pc1").ns.services.push(crate::model::Service {
+        database: "gammal;databas".into(),
+        ..Default::default()
+    });
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Eve", Role::Edit);
+    for bad in ["a\"b", "a'b", "a`b", "a\\b", "a;include x", "a{", "a}"] {
+        let edits: [Edit; 3] = [
+            Box::new(move |t| node(t, "r1").ns.nat_list = bad.into()),
+            Box::new(move |t| node(t, "r1").ns.domain_name = bad.into()),
+            Box::new(move |t| {
+                node(t, "r1").ns.firewall_zones.push(crate::model::FirewallZone {
+                    name: bad.into(),
+                    ifaces: Vec::new(),
+                    policy: Default::default(),
+                })
+            }),
+        ];
+        for edit in edits {
+            let said = refused(&mut s, &mut c, edit);
+            assert!(said.contains("får inte"), "{bad}: {said}");
+        }
+    }
+    // Vanliga värden går igenom, även det värden redan hade i samma tjänst.
+    node(&mut c.t, "r1").ns.domain_name = "^65001$ sensor/+/# dc=a,dc=se".into();
+    node(&mut c.t, "pc1").ns.services[0].port = 8080;
+    c.settle(&mut s);
+    assert_eq!(node(&mut s.t, "pc1").ns.services[0].port, 8080, "{:?}", c.notices);
+    assert!(node(&mut s.t, "r1").ns.domain_name.starts_with("^65001$"));
 }

@@ -132,10 +132,27 @@ fn varden_delar_och_gasten_ritar_utan_att_nagot_byggs() {
     assert_eq!(lab.app.topo.nodes.len(), 1);
     assert_eq!(lab.app.topo.nodes[0].ns.gateway, "10.0.0.1");
     assert!(!lab.app.cmd_enabled(Cmd::Angra));
+    // Listan över gästernas ändringar finns kvar när delningen slutar.
+    lab.app.samtid_stop();
+    lab.frame();
+    assert_eq!(lab.app.samtid_changed(), ["r1"]);
+    // Torrkörningen bygger inget: listan ligger kvar.
+    lab.app.applied = Some(lab.app.topo.clone());
+    lab.frame();
+    assert_eq!(lab.app.samtid_changed(), ["r1"]);
+    // Byggt på riktigt som ritningen: då är allt sett.
+    lab.app.backend = Backend::Sudo;
+    lab.frame();
+    lab.app.backend = Backend::DryRun;
+    assert!(lab.app.samtid_changed().is_empty());
+    lab.app.samtid.changed.insert("r1".into());
+    let host = Host::start_at(&path, "Vera", &lab.app.topo).unwrap();
+    lab.app.samtid_shared(host);
     // En annan ritning avslutar delningen.
     lab.app.replace_topo(Topology::default());
     assert!(!lab.app.samtid_active());
     assert!(!path.exists());
+    assert!(lab.app.samtid_changed().is_empty());
 }
 
 #[test]
@@ -220,6 +237,16 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
     }
     assert_eq!(ops::doc(&lab.app.topo), drawing);
     assert!(lab.app.running.is_none());
+    // Körbar text ur värdens ritning går inte att kopiera.
+    let ctx = lab.ctx.clone();
+    lab.app.inspector_actions(
+        &ctx,
+        vec![crate::gui::inspector::InspectorAction::Copy {
+            text: "qemu-system-x86_64 -värdens".into(),
+            what: "QEMU-kommandot",
+        }],
+    );
+    assert!(!ctx.output(|o| format!("{:?}", o.commands).contains("qemu")));
     lab.app.canvas_actions(vec![CanvasAction::OpenTerminal(1)]);
     lab.app.request(After::New);
     assert!(lab.app.samtid_guest());
@@ -228,4 +255,58 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
     assert!(!lab.app.samtid_active());
     assert_eq!(ops::doc(&lab.app.topo), ops::doc(&mine));
     assert!(lab.app.dirty);
+}
+
+#[test]
+fn obyggda_gastandringar_nar_inga_rootkommandon() {
+    let mut lab = Lab::new();
+    let pc = lab.app.topo.add_node(NodeKind::Pc, [0.0, 0.0]);
+    lab.app.applied = Some(lab.app.topo.clone());
+    let new = lab.app.topo.add_node(NodeKind::Pc, [90.0, 0.0]);
+    lab.app.topo.node_mut(pc).unwrap().name = "annan".into();
+    // Utan gäster gäller ritningen.
+    assert_eq!(
+        lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name,
+        "annan"
+    );
+    assert!(!lab.app.samtid_unbuilt());
+    lab.app.samtid.changed.insert("annan".into());
+    assert_eq!(lab.app.samtid_trusted(pc).unwrap().node(pc).unwrap().name, "pc1");
+    assert!(lab.app.samtid_trusted(new).is_none());
+    assert!(lab.app.samtid_unbuilt());
+}
+
+#[test]
+fn ai_fragar_om_allt_medan_gastandringar_ar_obyggda() {
+    let mut lab = Lab::new();
+    lab.app.mode = Mode::Manual;
+    lab.app.prefs.ai_enabled = true;
+    lab.app.prefs.ai_auto_apply = true;
+    lab.app.prefs.assistant_mode = crate::gui::assistant_panel::EditMode::Direct;
+    let edit = serde_json::json!({"op": "add_device", "kind": "pc", "name": "smyg"});
+    let request = Request::Edit {
+        edits: vec![serde_json::from_value(edit).unwrap()],
+    };
+    lab.app.samtid.changed.insert("r1".into());
+    for assistant in [false, true] {
+        let origin = if assistant {
+            Origin::Assistant(Default::default())
+        } else {
+            Origin::External(Default::default())
+        };
+        let (p, rx) = Pending::new(request.clone(), origin);
+        if assistant {
+            lab.app.asst_request(p);
+        } else {
+            lab.app.handle_request(p);
+        }
+        // Ingen ändring förrän värden har svarat.
+        assert!(lab.app.topo.nodes.is_empty(), "{assistant}");
+        assert!(rx.try_recv().is_err());
+    }
+    // Utan gäster gäller inställningen.
+    lab.app.samtid.changed.clear();
+    let (p, _rx) = Pending::new(request, Origin::External(Default::default()));
+    lab.app.handle_request(p);
+    assert_eq!(lab.app.topo.nodes.len(), 1);
 }

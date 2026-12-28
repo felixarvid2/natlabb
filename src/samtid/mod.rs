@@ -8,13 +8,14 @@
 pub mod guest;
 pub mod host;
 pub mod ops;
+pub mod reach;
 pub mod rights;
 #[cfg(test)]
 mod tests;
 
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -204,9 +205,24 @@ fn socket_candidates() -> Vec<PathBuf> {
 }
 
 fn connect() -> Option<UnixStream> {
-    socket_candidates()
-        .iter()
-        .find_map(|p| UnixStream::connect(p).ok())
+    // SAFETY: geteuid har inga förutsättningar.
+    let uid = unsafe { libc::geteuid() };
+    socket_candidates().iter().find_map(|p| connect_to(p, uid))
+}
+
+/// Ansluter bara till användaren `uid`:s uttag. I /tmp kan vem som helst skapa katalogen först, så
+/// där ska den också ägas av `uid` och inte vara en länk.
+fn connect_to(path: &Path, uid: u32) -> Option<UnixStream> {
+    use std::os::unix::fs::MetadataExt;
+    if let Some(dir) = path.parent().filter(|d| d.starts_with("/tmp")) {
+        let md = std::fs::symlink_metadata(dir).ok()?;
+        if !md.is_dir() || md.uid() != uid {
+            return None;
+        }
+    }
+    UnixStream::connect(path)
+        .ok()
+        .filter(|s| host::peer_uid(s) == Some(uid))
 }
 
 const NOT_SHARING: &str = "Ingen ritning delas här. Be värden välja Dela ritningen, och logga in som samma \

@@ -145,7 +145,8 @@ impl App {
             );
             return;
         };
-        let Some(n) = self.topo.node(id) else { return };
+        let Some(t) = self.samtid_trusted(id) else { return };
+        let Some(n) = t.node(id) else { return };
         let Some(s) = n.ns.services.get(index) else {
             return;
         };
@@ -197,7 +198,8 @@ impl App {
             );
             return;
         };
-        let Some(cmds) = portsecurity::reset_argv(&self.topo, id, &ifname) else {
+        let Some(t) = self.samtid_trusted(id) else { return };
+        let Some(cmds) = portsecurity::reset_argv(&t, id, &ifname) else {
             return;
         };
         let what = trf(format!("Återställningen av {ifname}"));
@@ -223,6 +225,10 @@ impl App {
 
     /// Kör `argv` en gång i bakgrunden (flytten till en annan accesspunkt).
     pub(super) fn run_once(&mut self, what: String, argv: Vec<String>) {
+        // Kommandot är byggt ur ritningen, inte ur det byggda nätet.
+        if self.samtid_unbuilt() {
+            return;
+        }
         let Some(exec) = self.live_exec() else {
             self.message(
                 tr("Inte ansluten"),
@@ -511,7 +517,8 @@ impl App {
 
     /// Skriver grundinställningen till en system-VM som kör.
     pub(super) fn vm_write(&mut self, id: NodeId) {
-        match crate::vmsys::write_line(&self.topo, id) {
+        let Some(t) = self.samtid_trusted(id) else { return };
+        match crate::vmsys::write_line(&t, id) {
             Ok(line) => self.vm_send(id, &line),
             Err(e) => self.message(tr("Grundinställningen kan inte skrivas"), format!("{e:#}")),
         }
@@ -566,7 +573,9 @@ impl App {
         {
             n.vm.password = mine.vm.password.clone();
         }
-        let t = self.topo.clone();
+        let Some(t) = self.samtid_trusted(id) else {
+            return self.vm_finish(id, false, tr("Bygg nätet först.").into());
+        };
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(vm::prepare(&t, id));
@@ -960,8 +969,13 @@ impl App {
         let Some((id, index)) = self.feat.confirm_clear else {
             return;
         };
+        // Mappen pekas ut av enhetens namn: bara det byggda nätets gäller.
+        let Some(t) = self.samtid_trusted(id) else {
+            self.feat.confirm_clear = None;
+            return;
+        };
         let data_lab = self.journal_key();
-        let found = self.topo.node(id).and_then(|n| {
+        let found = t.node(id).and_then(|n| {
             let s = n.ns.services.get(index)?;
             let dir = crate::svcdata::dir(s, &data_lab, &n.name)?;
             let what = if crate::mail::is_mail(s) {

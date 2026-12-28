@@ -48,6 +48,7 @@ impl App {
             self.samtid_stop();
             self.toast(tr("Ritningen byttes ut, så delningen avslutades."));
         }
+        self.samtid.changed.clear();
         self.topo = t;
         self.pf.reset();
         self.last_edit = None;

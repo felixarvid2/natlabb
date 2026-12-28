@@ -55,7 +55,6 @@ impl App {
                     InspectorAction::SelectLink(_)
                         | InspectorAction::RemoveLink(_)
                         | InspectorAction::RemoveNode(_)
-                        | InspectorAction::Copy { .. }
                         | InspectorAction::Notice(_)
                 )
             {

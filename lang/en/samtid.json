@@ -110,13 +110,12 @@
  "enheten {name}, som når värddatorn": "the device {name}, which reaches the host computer",
  "nätverksstarten (PXE)": "network boot (PXE)",
  "tjänstens \"{k}\"": "the service's \"{k}\"",
- "Gäster får inte skriva sökvägar, radbrytningar eller mycket lång text i \"{key}\".": "Guests may not write paths, line breaks or very long text in \"{key}\".",
  "Ogiltigt fältnamn.": "Invalid field name.",
  "Delad ritning: koppla stdin och stdout till den ritning som delas här. Körs av gästen genom ssh, och går att låsa en nyckel till med `command=\"natlabb samtid-bro\",restrict` i authorized_keys": "Shared drawing: connect stdin and stdout to the drawing shared here. Run by the guest through ssh, and a key can be locked to it with `command=\"natlabb samtid-bro\",restrict` in authorized_keys",
  "Delad ritning: `natlabb samtid lista` visar vilka som är med": "Shared drawing: `natlabb samtid lista` shows who is in it",
  "Deltagarna i den delade ritningen och deras roller": "The participants in the shared drawing and their roles",
  "kablar till befintliga kort, Azure-maskiner, containrar eller datorn själv": "cables to existing interfaces, Azure machines, containers or the computer itself",
-"Du anslöt till en delad ritning.": "You joined a shared drawing.",
+ "Du anslöt till en delad ritning.": "You joined a shared drawing.",
  "Värden bygger. Föreslå bygge när du är klar.": "The host builds. Suggest a build when you are done.",
  "Värden ska släppa in dig. Vänta.": "The host needs to let you in. Please wait.",
  "Listan blir för lång.": "The list would be too long.",
@@ -124,5 +123,10 @@
  "För många konton i en tjänst.": "Too many accounts in one service.",
  "Värden svarade inte i tid. Anslut igen.": "The host did not answer in time. Connect again.",
  "För många hemligheter har setts under delningen, så den avslutades. Dela igen.": "Too many secrets were seen while sharing, so sharing ended. Share again.",
- "Ritningen har för många hemligheter för att kunna delas.": "The drawing has too many secrets to be shared."
+ "Ritningen har för många hemligheter för att kunna delas.": "The drawing has too many secrets to be shared.",
+ "Gäster får inte skriva sökvägar, radbrytningar, citattecken, semikolon, klammerparenteser eller mycket lång text i \"{key}\".": "Guests may not write paths, line breaks, quotation marks, semicolons, braces or very long text in \"{key}\".",
+ "Den delen av nätet når värdens riktiga nät. Gäster får inte ändra den. Be värden göra det.": "That part of the network reaches the host's real network. Guests may not change it. Ask the host to do it.",
+ "Router advertisements på en switch når också värddatorn. Be värden göra det.": "Router advertisements on a switch also reach the host computer. Ask the host to do it.",
+ "Gäster har ändrat ritningen sedan bygget. Bygg nätet först.": "Guests have changed the drawing since the build. Build the network first.",
+ "Innehåller ändringar från gäster som inte har byggts. Läs innan du kör.": "Contains changes from guests that have not been built. Read it before you run it."
 }

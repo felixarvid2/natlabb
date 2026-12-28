@@ -1,6 +1,7 @@
 //! Samtidig redigering i fönstret: dela, ansluta, deltagarna, pekare och markeringar. Själva
 //! protokollet och reglerna ligger i `crate::samtid`.
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use super::*;
@@ -11,6 +12,7 @@ use crate::samtid::ops::{self, Change};
 use crate::samtid::{Person, Role, Sel, color};
 
 const PRESENCE: Duration = Duration::from_millis(60);
+const UNBUILT: &str = "Gäster har ändrat ritningen sedan bygget. Bygg nätet först.";
 const DENIED: &str = "Det kan bara värden göra.";
 
 #[derive(Default)]
@@ -27,6 +29,8 @@ pub(super) struct SamtidState {
     last_edit: Option<Instant>,
     suggestions: Vec<String>,
     last_presence: Option<Instant>,
+    /// Det gäster ändrat som inte byggts. Ligger kvar även när delningen slutat.
+    pub(super) changed: BTreeSet<String>,
 }
 
 struct Stash {
@@ -131,6 +135,8 @@ impl App {
         if self.rec.recording() {
             let _ = self.rec_stop(tr("Du anslöt till en delad ritning."));
         }
+        // Skriptfönstret skulle annars visa värdens ritning som körbar text.
+        self.script = None;
         let stash = Stash {
             topo: std::mem::take(&mut self.topo),
             path: self.path.take(),
@@ -177,6 +183,7 @@ impl App {
     pub(super) fn samtid_stop(&mut self) {
         if let Some(mut h) = self.samtid.host.take() {
             h.stop();
+            self.samtid.changed.append(&mut h.changed_by_guests);
             self.samtid_reset_history();
         }
         if let Some(mut g) = self.samtid.guest.take() {
@@ -198,6 +205,15 @@ impl App {
 
     /// Anropas varje bild innan något ritas: hämtar de andras ändringar.
     pub(super) fn samtid_tick(&mut self, ctx: &egui::Context) {
+        // Byggt som ritningen: då har värden sett gästernas ändringar i granskningen.
+        if !self.samtid.changed.is_empty()
+            && !self.samtid_guest()
+            && self.backend != Backend::DryRun
+            && let Some(a) = &self.applied
+            && direct::same_net(a, &self.topo)
+        {
+            self.samtid.changed.clear();
+        }
         if !self.samtid_active() {
             return;
         }
@@ -206,6 +222,7 @@ impl App {
         let before = self.topo.clone();
         if let Some(h) = &mut self.samtid.host {
             let notes = h.tick(&mut self.topo);
+            self.samtid.changed.append(&mut h.changed_by_guests);
             for n in notes {
                 match n {
                     Note::Asks { name, .. } => {
@@ -275,9 +292,6 @@ impl App {
             && direct::same_net(a, &self.topo)
         {
             self.samtid.suggestions.clear();
-            if let Some(h) = &mut self.samtid.host {
-                h.changed_by_guests.clear();
-            }
         }
     }
 
@@ -301,11 +315,38 @@ impl App {
 
     /// Värdens gäster har ändrat något som inte byggts: förhandsgranskningen ska alltid visas.
     pub(super) fn samtid_changed(&self) -> Vec<String> {
-        self.samtid
-            .host
-            .as_ref()
-            .map(|h| h.changed_by_guests.iter().cloned().collect())
-            .unwrap_or_default()
+        if self.samtid_guest() {
+            return Vec::new();
+        }
+        self.samtid.changed.iter().cloned().collect()
+    }
+
+    /// Ritningen som ett root-kommando för `id` får byggas ur: medan gästers ändringar är obyggda
+    /// bara det byggda nätet. `None` (med ett besked) = enheten finns inte där.
+    pub(super) fn samtid_trusted(&mut self, id: NodeId) -> Option<Topology> {
+        if self.samtid_changed().is_empty() {
+            return Some(self.topo.clone());
+        }
+        let built = self.applied.as_ref().filter(|a| a.node(id).is_some()).cloned();
+        if built.is_none() {
+            self.toast(tr(UNBUILT));
+        }
+        built
+    }
+
+    /// Nej till ett root-kommando som redan är byggt ur ritningen, medan gästers ändringar är obyggda.
+    pub(super) fn samtid_unbuilt(&mut self) -> bool {
+        let unbuilt = !self.samtid_changed().is_empty();
+        if unbuilt {
+            self.toast(tr(UNBUILT));
+        }
+        unbuilt
+    }
+
+    /// Får AI:n ändra utan att fråga? Inte medan gästers ändringar är obyggda: det en gäst skrivit
+    /// kan styra AI:n.
+    pub(super) fn samtid_ai_unasked(&self) -> bool {
+        self.samtid_changed().is_empty()
     }
 
     /// Får en gäst göra det här? Allt annat sköts av värden.

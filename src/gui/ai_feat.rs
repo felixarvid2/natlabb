@@ -58,7 +58,7 @@ impl App {
                 }
             }
         }
-        if self.prefs.ai_auto_apply {
+        if self.prefs.ai_auto_apply && self.samtid_ai_unasked() {
             self.ai_apply(Some(p), edits, lines, &reason, true);
             return;
         }
@@ -112,7 +112,8 @@ impl App {
             Err(e) => return p.reply(resp(false, format!("{e:#}"))),
         };
         // Assistenten har redan frågat i panelen.
-        if !matches!(p.origin, control::Origin::External(_)) || self.prefs.ai_auto_apply {
+        let unasked = self.prefs.ai_auto_apply && self.samtid_ai_unasked();
+        if !matches!(p.origin, control::Origin::External(_)) || unasked {
             let r = self.import_apply(import);
             return p.reply(r);
         }

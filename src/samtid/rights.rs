@@ -103,6 +103,8 @@ pub struct Secrets {
     seen: BTreeSet<String>,
     bytes: usize,
     search: Option<Regex>,
+    /// Texter som gäster skrivit. De stryks aldrig: annars visar strykningen att gissningen var rätt.
+    own: HashSet<String>,
 }
 
 impl Secrets {
@@ -125,7 +127,27 @@ impl Secrets {
             search: search(&seen)?,
             seen,
             bytes: 0,
+            own: self.own.clone(),
         })
+    }
+
+    /// Minns det en gäst skrivit. `view` är gästernas bild: blir det för mycket glöms det som
+    /// inte längre står där.
+    pub fn wrote(&mut self, v: &Value, view: &Value) {
+        strings_in(v, &mut |s| {
+            if s.len() >= MIN_TEXT_SECRET {
+                self.own.insert(s.to_string());
+            }
+        });
+        if self.own.len() > MAX_SECRETS * 4 {
+            let mut here = HashSet::new();
+            strings_in(view, &mut |s| {
+                if self.own.contains(s) {
+                    here.insert(s.to_string());
+                }
+            });
+            self.own = here;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -162,7 +184,7 @@ impl Secrets {
 
     pub fn strike(&self, v: &mut Value) {
         match v {
-            Value::String(s) => {
+            Value::String(s) if !self.own.contains(s.as_str()) => {
                 if let Some(x) = self.strike_text(s) {
                     *s = x;
                 }
@@ -171,6 +193,15 @@ impl Secrets {
             Value::Object(o) => o.values_mut().for_each(|x| self.strike(x)),
             _ => {}
         }
+    }
+}
+
+fn strings_in(v: &Value, f: &mut impl FnMut(&str)) {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().for_each(|x| strings_in(x, f)),
+        Value::Object(o) => o.values().for_each(|x| strings_in(x, f)),
+        _ => {}
     }
 }
 
@@ -193,7 +224,35 @@ fn search(secrets: &BTreeSet<String>) -> Result<Option<Regex>, TooMany> {
 pub fn fields(t: &Topology) -> Value {
     let mut t = t.clone();
     mask::topology(&mut t);
+    private(&mut t);
     ops::doc(&t)
+}
+
+/// Det som pekar ut värdens riktiga datorer och molnkonton döljs också för gäster.
+fn private(t: &mut Topology) {
+    let hide = |v: &mut String| {
+        if !v.is_empty() {
+            *v = HIDDEN.into();
+        }
+    };
+    hide(&mut t.local_address);
+    for m in &mut t.machines {
+        hide(&mut m.ssh);
+        hide(&mut m.address);
+    }
+    for n in &mut t.nodes {
+        let a = &mut n.azure;
+        for v in [
+            &mut a.subscription,
+            &mut a.resource_group,
+            &mut a.vm_name,
+            &mut a.public_ip,
+            &mut a.remote_pubkey,
+        ] {
+            hide(v);
+        }
+        a.addrs.iter_mut().chain(&mut a.routes).for_each(&hide);
+    }
 }
 
 /// Gästernas vy efter en ändring av värden: det värden inte rört ser ut som förut (även det en
@@ -744,7 +803,11 @@ fn check_services(a: Option<&Value>, b: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Nya och ändrade texter får inte se ut som sökvägar eller innehålla styrtecken.
+/// Tecken som kan avsluta ett värde eller öppna ett block i en konfigurationsfil eller en
+/// nftables-regel.
+const BREAKS: [char; 7] = ['"', '\'', '`', '\\', ';', '{', '}'];
+
+/// Nya och ändrade texter får inte se ut som sökvägar eller innehålla styrtecken eller [`BREAKS`].
 fn strings(old: Option<&Value>, new: Option<&Value>, key: &str) -> Result<(), String> {
     if old == new || FREE_TEXT.contains(&key) {
         return Ok(());
@@ -752,12 +815,13 @@ fn strings(old: Option<&Value>, new: Option<&Value>, key: &str) -> Result<(), St
     match new {
         Some(Value::String(s)) => {
             if s.len() > 4096
-                || s.chars().any(char::is_control)
+                || s.chars().any(|c| c.is_control() || BREAKS.contains(&c))
                 || s.starts_with(['/', '~'])
                 || s.contains("..")
             {
                 return Err(format!(
-                    "Gäster får inte skriva sökvägar, radbrytningar eller mycket lång text i \"{key}\"."
+                    "Gäster får inte skriva sökvägar, radbrytningar, citattecken, semikolon, klammerparenteser \
+                     eller mycket lång text i \"{key}\"."
                 ));
             }
         }
@@ -771,8 +835,9 @@ fn strings(old: Option<&Value>, new: Option<&Value>, key: &str) -> Result<(), St
         }
         Some(Value::Array(a)) => {
             let old = old.and_then(Value::as_array);
-            for v in a {
-                let same = old.and_then(|o| o.iter().find(|x| *x == v));
+            for (i, v) in a.iter().enumerate() {
+                // Samma element, annars det på samma plats: det värden skrivit prövas inte om.
+                let same = old.and_then(|o| o.iter().find(|x| *x == v).or_else(|| o.get(i)));
                 strings(same, Some(v), key)?;
             }
         }
