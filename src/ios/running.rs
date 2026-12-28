@@ -123,6 +123,19 @@ fn port_lines(n: &Node, i: &Iface) -> Vec<String> {
         if i.dot1x {
             out.push(" dot1x port-control auto".into());
         }
+        if let Some(a) = &i.nac {
+            if a.mab {
+                out.push(" mab".into());
+            }
+            if let Some(v) = a.guest_vlan {
+                out.push(format!(
+                    " authentication event no-response action authorize vlan {v}"
+                ));
+            }
+            if let Some(v) = a.fail_vlan {
+                out.push(format!(" authentication event fail action authorize vlan {v}"));
+            }
+        }
         if n.switch
             .snooping
             .as_ref()

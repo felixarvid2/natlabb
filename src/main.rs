@@ -425,6 +425,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: vakten för nätåtkomst efter användare på en switch.
+    #[command(hide = true, name = "nac-vakt")]
+    NacVakt {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: flödesinsamlaren (NetFlow, IPFIX, sFlow) i en nods namnrymd.
     #[command(hide = true, name = "siem-samlare")]
     SiemSamlare { args: Vec<String> },
@@ -2011,6 +2017,7 @@ mod natlabb_cli {
             } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
+            Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::SiemSamlare { args } => natlabb::siem::collector::main(&args),

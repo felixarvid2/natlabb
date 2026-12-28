@@ -605,6 +605,37 @@ fn addresses(o: &mut String, t: &Topology) {
         ],
         &snooping,
     );
+    let access: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch())
+        .flat_map(|n| {
+            crate::nac::port_specs(t, n)
+                .into_iter()
+                .filter(|p| p.mab || p.guest.is_some() || p.fail.is_some())
+                .map(|p| {
+                    let vlan = |v: Option<u16>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+                    vec![
+                        n.name.clone(),
+                        name(&p.name).unwrap_or_default(),
+                        if p.mab { tr("ja") } else { tr("nej") }.to_string(),
+                        vlan(p.guest),
+                        vlan(p.fail),
+                    ]
+                })
+        })
+        .collect();
+    table(
+        &mut b,
+        &[
+            tr("Switch"),
+            tr("Port"),
+            tr("MAC-inloggning"),
+            tr("Gäst-VLAN"),
+            tr("Nekad-VLAN"),
+        ],
+        &access,
+    );
     section(o, tr("Adressplan"), b);
 }
 
@@ -2030,7 +2061,28 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("användare"), accounts(s));
             push(tr("tillåtna nät"), crate::postgres::networks(s).join(", "));
         }
-        ServiceKind::Radius => push(tr("användare"), accounts(s)),
+        ServiceKind::Radius => {
+            let vlan = |v: Option<u16>| v.map_or_else(String::new, |v| format!(" (VLAN {v})"));
+            let users: Vec<String> = s
+                .accounts
+                .iter()
+                .filter_map(|a| Some(format!("{}{}", name(&a.name)?, vlan(a.vlan))))
+                .collect();
+            push(tr("användare"), users.join(", "));
+            let macs: Vec<String> = s
+                .mac_accounts
+                .iter()
+                .filter_map(|m| {
+                    let who = name(&m.name).map_or_else(String::new, |n| format!("{n} "));
+                    Some(format!(
+                        "{who}{}{}",
+                        crate::model::mac_normalized(&m.mac)?,
+                        vlan(m.vlan)
+                    ))
+                })
+                .collect();
+            push(tr("MAC-adresser"), macs.join(", "));
+        }
         ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
         ServiceKind::Rpki => {
             let roas: Vec<String> = crate::rpki::roas_of(s)

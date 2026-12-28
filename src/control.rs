@@ -16,8 +16,9 @@ use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
     Account, Appliance, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode,
-    IdsRule, IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction,
-    RaServer, Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    IdsRule, IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, MacAccount, NodeId, NodeKind,
+    PortSecurityAction, RaServer, Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode,
+    Zone, mac_normalized,
 };
 use crate::model::{Mirror, Snooping};
 use crate::netem;
@@ -270,6 +271,21 @@ pub enum Edit {
         dot1x_identity: Option<String>,
         /// Lösenordet för 802.1X-inloggningen (tomt = `natlabb`).
         dot1x_password: Option<String>,
+        /// Bara för en port med 802.1X: MAC-inloggning (MAB).
+        #[serde(default)]
+        mab: Option<bool>,
+        /// Sekunder utan 802.1X innan MAC-inloggning eller gäst-VLAN (0 = 10).
+        #[serde(default)]
+        mab_wait: Option<u16>,
+        /// Bara för en port med 802.1X: gäst-VLAN (0 = inget).
+        #[serde(default)]
+        guest_vlan: Option<u16>,
+        /// Bara för en port med 802.1X: VLAN efter nekad inloggning (0 = inget).
+        #[serde(default)]
+        fail_vlan: Option<u16>,
+        /// Bara för en dator eller router: fast MAC-adress (tomt = ny vid varje bygge).
+        #[serde(default)]
+        mac: Option<String>,
         /// Bara för en dator eller router vars länk går till en accesspunkt:
         /// trådlöst (sant) eller kabel (falskt).
         #[serde(default)]
@@ -508,6 +524,10 @@ pub enum Edit {
         service_shares: Option<Vec<Share>>,
         /// Bara för en RADIUS-server: den delade hemligheten med switcharna.
         service_radius_secret: Option<String>,
+        /// Bara för en RADIUS-server: MAC-adresser som får logga in utan
+        /// 802.1X, med valfritt namn och VLAN. Ersätter listan.
+        #[serde(default)]
+        service_mac_accounts: Option<Vec<MacAccount>>,
         /// Bara för en telefonväxel: numret som ringer alla telefoner (tomt = ingen).
         #[serde(default)]
         service_ring_group: Option<String>,
@@ -1946,6 +1966,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x,
             dot1x_identity,
             dot1x_password,
+            mab,
+            mab_wait,
+            guest_vlan,
+            fail_vlan,
+            mac,
             wifi,
             wifi_password,
             wifi_ssid,
@@ -2161,6 +2186,30 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Lösenordet får inte innehålla styrtecken (högst 128 tecken).");
             }
+            if (mab.is_some() || mab_wait.is_some() || guest_vlan.is_some() || fail_vlan.is_some())
+                && !tkind.is_switch()
+            {
+                bail!("mab, guest_vlan, fail_vlan och mab_wait sätts på en port i en switch.");
+            }
+            if guest_vlan.is_some_and(|v| v > 4094) || fail_vlan.is_some_and(|v| v > 4094) {
+                bail!("VLAN-id är ogiltigt (1-4094, 0 = inget).");
+            }
+            if mab_wait.is_some_and(|w| w > *crate::nac::WAIT_RANGE.end()) {
+                bail!("mab_wait ska vara 0 till 600 sekunder.");
+            }
+            let fixed_mac = match mac.as_deref().map(str::trim) {
+                None => None,
+                Some("") => Some(String::new()),
+                Some(a) => {
+                    if tkind.is_switch() {
+                        bail!("En fast MAC-adress sätts på datorns ände av kabeln.");
+                    }
+                    let Some(a) = mac_normalized(a) else {
+                        bail!("MAC-adressen är ogiltig. Skriv den som aa:bb:cc:dd:ee:ff.");
+                    };
+                    Some(a)
+                }
+            };
             // Av och på för bondet självt gäller alla dess kablar.
             if let (Some(p), Some(u)) = (&whole, up) {
                 for other in &p.links[1..] {
@@ -2200,6 +2249,34 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     "802.1X av".into()
                 });
+            }
+            if mab.is_some() || mab_wait.is_some() || guest_vlan.is_some() || fail_vlan.is_some() {
+                let mut nac = ep.iface.nac.clone().unwrap_or_default();
+                if let Some(on) = mab {
+                    nac.mab = *on;
+                    parts.push(if *on {
+                        "MAC-inloggning på".into()
+                    } else {
+                        "MAC-inloggning av".into()
+                    });
+                }
+                if let Some(w) = mab_wait {
+                    nac.wait = (*w != 0).then_some(*w);
+                    parts.push("väntetiden".into());
+                }
+                if let Some(v) = guest_vlan {
+                    nac.guest_vlan = (*v != 0).then_some(*v);
+                    parts.push("gäst-VLAN".into());
+                }
+                if let Some(v) = fail_vlan {
+                    nac.fail_vlan = (*v != 0).then_some(*v);
+                    parts.push("nekad-VLAN".into());
+                }
+                ep.iface.nac = (!nac.is_empty()).then_some(nac);
+            }
+            if let Some(a) = fixed_mac {
+                ep.iface.mac = a;
+                parts.push("MAC-adressen".into());
             }
             if let Some(i) = dot1x_identity {
                 if i.trim().is_empty() {
@@ -2393,6 +2470,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_groups,
             service_shares,
             service_radius_secret,
+            service_mac_accounts,
             service_ring_group,
             phone_number,
             phone_name,
@@ -2546,8 +2624,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 Some(e) => e.kind() == ServiceKind::Radius,
                 None => existing_kind == Some(ServiceKind::Radius),
             };
-            let radius_fields =
-                service_radius_secret.is_some() || (radius_service && service_accounts.is_some());
+            let radius_fields = service_radius_secret.is_some()
+                || service_mac_accounts.is_some()
+                || (radius_service && service_accounts.is_some());
+            if let Some(list) = service_mac_accounts {
+                if list.len() > crate::nac::MAX_MAC_ACCOUNTS {
+                    bail!("Högst {} MAC-adresser.", crate::nac::MAX_MAC_ACCOUNTS);
+                }
+                if list.iter().any(|m| {
+                    mac_normalized(&m.mac).is_none() || m.vlan.is_some_and(|v| !crate::nac::vlan_ok(v))
+                }) {
+                    bail!("En MAC-adress skrivs aa:bb:cc:dd:ee:ff och VLAN är 1-4094.");
+                }
+            }
             let rpki_fields = service_roas.is_some() || *suggest_roas == Some(true);
             // Utan engine gör ROA-fälten den första tjänsten till en RPKI-server.
             let suggested_roas = if *suggest_roas == Some(true) {
@@ -4756,6 +4845,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         s.radius_secret = v.trim().to_string();
                         parts.push("delad hemlighet".into());
                     }
+                    if let Some(a) = service_mac_accounts {
+                        s.mac_accounts = a
+                            .iter()
+                            .map(|m| MacAccount {
+                                mac: mac_normalized(&m.mac).unwrap_or_default(),
+                                ..m.clone()
+                            })
+                            .collect();
+                        parts.push("MAC-adresserna".into());
+                    }
                     if let Some(a) = service_accounts {
                         s.accounts = a.clone();
                         parts.push("användarna".into());
@@ -5076,6 +5175,9 @@ fn check_accounts(accounts: &[Account]) -> anyhow::Result<()> {
     }
     for (i, a) in accounts.iter().enumerate() {
         let name = a.name.trim();
+        if a.vlan.is_some_and(|v| !crate::nac::vlan_ok(v)) {
+            anyhow::bail!("VLAN-id är ogiltigt (1-4094).");
+        }
         if !crate::mail::account_ok(name) {
             anyhow::bail!(
                 "\"{name}\" är inget giltigt kontonamn (gemener, siffror och . _ -, högst 32 tecken)."

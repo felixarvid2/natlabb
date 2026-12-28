@@ -1871,7 +1871,15 @@ fn mail_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     });
     ui.add_space(4.0);
     ui.label(RichText::new(tr("Brevlådor")).strong());
-    account_fields(ui, &mut s.accounts, id, i, false, tr("+ Lägg till brevlåda"));
+    account_fields(
+        ui,
+        &mut s.accounts,
+        id,
+        i,
+        false,
+        false,
+        tr("+ Lägg till brevlåda"),
+    );
     ui.weak(tr(
         "Tomt lösenord = natlabb. Breven sparas när nätet byggs om eller rivs.",
     ));
@@ -1884,6 +1892,7 @@ fn account_fields(
     id: NodeId,
     i: usize,
     full_name: bool,
+    vlan: bool,
     add: &str,
 ) {
     let mut del = None;
@@ -1908,6 +1917,9 @@ fn account_fields(
                         .password(true)
                         .hint_text(tr("lösenord")),
                 );
+                if vlan {
+                    vlan_value(ui, &mut a.vlan, tr("VLAN för användaren. 0 = portens eget"));
+                }
                 if ui.small_button("×").on_hover_text(tr("Ta bort")).clicked() {
                     del = Some(ai);
                 }
@@ -1936,7 +1948,15 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     });
     ui.add_space(4.0);
     ui.label(RichText::new(tr("Användare")).strong());
-    account_fields(ui, &mut s.accounts, id, i, true, tr("+ Lägg till användare"));
+    account_fields(
+        ui,
+        &mut s.accounts,
+        id,
+        i,
+        true,
+        false,
+        tr("+ Lägg till användare"),
+    );
     ui.weak(tr(
         "Inloggning: uid=namn,ou=users och bas-DN. Tomt lösenord = natlabb.",
     ));
@@ -1987,11 +2007,65 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
 }
 
 /// Användare och delad hemlighet för en RADIUS-server.
+/// Ett VLAN-nummer, 0 = inget.
+pub(super) fn vlan_value(ui: &mut egui::Ui, v: &mut Option<u16>, hover: &str) {
+    let mut n = v.unwrap_or(0);
+    if ui
+        .add(egui::DragValue::new(&mut n).range(0..=4094).prefix("VLAN "))
+        .on_hover_text(hover)
+        .changed()
+    {
+        *v = (n != 0).then_some(n);
+    }
+}
+
 fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
     ui.label(RichText::new(tr("Användare")).strong());
-    account_fields(ui, &mut s.accounts, id, i, false, tr("+ Lägg till användare"));
+    account_fields(
+        ui,
+        &mut s.accounts,
+        id,
+        i,
+        false,
+        true,
+        tr("+ Lägg till användare"),
+    );
     ui.weak(tr("Tomt lösenord = natlabb."));
+
+    ui.add_space(4.0);
+    ui.label(RichText::new(tr("MAC-adresser")).strong());
+    ui.weak(tr(
+        "Får logga in utan 802.1X. Adresser går att härma, så det är ett svagt skydd.",
+    ));
+    let mut del = None;
+    for (j, m) in s.mac_accounts.iter_mut().enumerate() {
+        ui.push_id(("mac", id, i, j), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.mac)
+                        .desired_width(120.0)
+                        .hint_text("02:00:00:00:00:01"),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.name)
+                        .desired_width(70.0)
+                        .hint_text(tr("namn")),
+                );
+                vlan_value(ui, &mut m.vlan, tr("VLAN för enheten. 0 = portens eget"));
+                if ui.small_button("×").on_hover_text(tr("Ta bort")).clicked() {
+                    del = Some(j);
+                }
+            });
+        });
+    }
+    if let Some(j) = del {
+        s.mac_accounts.remove(j);
+    }
+    if ui.button(tr("+ Lägg till MAC-adress")).clicked() {
+        s.mac_accounts.push(Default::default());
+    }
+
     ui.horizontal(|ui| {
         ui.label(tr("Delad hemlighet"));
         ui.add(
@@ -2089,7 +2163,7 @@ pub(super) fn dot1x_status(
         (true, Some(i)) => (
             format!("dot1x-port:{id:?}:{ifname}"),
             format!("{}/eap{i}.status", crate::dot1x::switch_dir(id)),
-            "1",
+            "8",
         ),
         (true, None) => {
             ui.weak(tr("Porten spärras när nätet byggs om."));
@@ -2128,7 +2202,15 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if samba {
         ui.add_space(4.0);
         ui.label(RichText::new(tr("Användare")).strong());
-        account_fields(ui, &mut s.accounts, id, i, false, tr("+ Lägg till användare"));
+        account_fields(
+            ui,
+            &mut s.accounts,
+            id,
+            i,
+            false,
+            false,
+            tr("+ Lägg till användare"),
+        );
         ui.weak(tr("Tomt lösenord = natlabb."));
     }
 

@@ -177,6 +177,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             "802.1X och port security",
             ifaces().any(|i| i.dot1x || i.eap.is_some() || i.port_security.is_some()),
         ),
+        ("fast MAC-adress", ifaces().any(|i| !i.mac.is_empty())),
         (
             "spanning tree och VXLAN i switchen",
             n.switch.stp || n.switch.rstp || !n.switch.vxlans.is_empty(),

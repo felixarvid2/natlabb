@@ -525,6 +525,8 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         port_security: None,
         dot1x: false,
         eap: None,
+        nac: None,
+        mac: String::new(),
         stp_cost: None,
         stp_priority: None,
         qos: None,

@@ -573,6 +573,7 @@ impl Appliance {
                     name: "anna".into(),
                     full_name: "Anna Andersson".into(),
                     password: "natlabb".into(),
+                    vlan: None,
                 }],
                 groups: vec![LdapGroup {
                     name: "personal".into(),
@@ -588,6 +589,7 @@ impl Appliance {
                     name: "anna".into(),
                     full_name: String::new(),
                     password: "natlabb".into(),
+                    vlan: None,
                 }],
                 shares: vec![Share {
                     name: "delad".into(),
@@ -603,6 +605,7 @@ impl Appliance {
                     name: "anna".into(),
                     full_name: String::new(),
                     password: "natlabb".into(),
+                    vlan: None,
                 }],
                 ..Service::default()
             }),
@@ -1641,6 +1644,9 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// RADIUS-serverns MAC-adresser som får logga in utan 802.1X.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mac_accounts: Vec<MacAccount>,
     /// MQTT-mäklaren: tillåt anslutningar utan användare.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mqtt_anonymous: bool,
@@ -1723,6 +1729,7 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            mac_accounts: Vec::new(),
             ring_group: String::new(),
             roas: Vec::new(),
             mqtt_anonymous: false,
@@ -1753,6 +1760,9 @@ pub struct Account {
     /// Lösenordet. Tomt = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub password: String,
+    /// VLAN som RADIUS-servern ger användaren. Bara för RADIUS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
 }
 
 /// En utdelning på filservern.
@@ -2682,6 +2692,41 @@ pub struct Mirror {
     pub keep_traffic: bool,
 }
 
+/// Portens inställningar för nätåtkomst efter användare (`crate::nac`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct PortNac {
+    /// MAC-inloggning (MAB) för enheter utan 802.1X.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mab: bool,
+    /// VLAN för den som varken svarar på 802.1X eller godkänns med MAC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_vlan: Option<u16>,
+    /// VLAN efter en nekad inloggning. `None` = porten förblir spärrad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_vlan: Option<u16>,
+    /// Sekunder utan 802.1X innan MAC-inloggning eller gäst-VLAN. `None` = 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<u16>,
+}
+
+impl PortNac {
+    pub fn is_empty(&self) -> bool {
+        *self == PortNac::default()
+    }
+}
+
+/// En enhet som får logga in med bara sin MAC-adress (MAB).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct MacAccount {
+    /// Adressen, `aa:bb:cc:dd:ee:ff`.
+    pub mac: String,
+    /// Fritt namn, t.ex. `skrivare`. Skrivs aldrig i serverns filer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
+}
+
 /// Switchens management för 802.1X.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Dot1x {
@@ -2876,6 +2921,14 @@ pub struct Iface {
     /// Logga in med 802.1X på det här gränssnittet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eap: Option<EapLogin>,
+    /// Nätåtkomst på en port med 802.1X: MAC-inloggning, gäst-VLAN och
+    /// VLAN efter nekad inloggning. Se `crate::nac`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nac: Option<PortNac>,
+    /// Fast MAC-adress på gränssnittet i en dator eller router. Tom = kärnan
+    /// väljer en ny vid varje bygge.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mac: String,
     /// Portens kostnad i spanning tree. `None` = efter hastigheten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stp_cost: Option<u32>,

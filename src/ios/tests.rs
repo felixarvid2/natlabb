@@ -926,3 +926,43 @@ fn flodesexport_i_klassisk_form() {
     assert!(c.run("show ip cache flow").contains("ingen flödesinsamlare"));
     assert!(c.run("show ip flow export").contains("inte påslagen"));
 }
+
+#[test]
+fn natatkomst_pa_en_port() {
+    let mut c = Cli::new("sw1");
+    c.ok("en\nconf t\nint v-pc1\nauthentication port-control auto\ndot1x pae authenticator\nmab\nauthentication event no-response action authorize vlan 99\nauthentication event fail action authorize vlan 98");
+    let i = c.iface("sw1", "v-pc1");
+    let nac = i.nac.unwrap();
+    assert!(i.dot1x && nac.mab);
+    assert_eq!((nac.guest_vlan, nac.fail_vlan), (Some(99), Some(98)));
+    c.ok("end");
+    let config = c.run("show running-config");
+    for line in [
+        "dot1x port-control auto",
+        "mab",
+        "authentication event no-response action authorize vlan 99",
+        "authentication event fail action authorize vlan 98",
+    ] {
+        assert!(config.contains(line), "{line}: {config}");
+    }
+    let all = c.run("show dot1x all");
+    assert!(
+        all.contains("Guest VLAN = 99") && all.contains("MAB = enabled"),
+        "{all}"
+    );
+    c.answer = |_| Ok("godkänd: anna (aa:bb:cc:dd:ee:ff), 802.1X, VLAN 10\n".into());
+    c.built = Some(c.t.clone());
+    let sessions = c.run("show authentication sessions interface v-pc1");
+    assert!(
+        sessions.contains("anna") && sessions.contains("10") && sessions.contains("Authorized"),
+        "{sessions}"
+    );
+    assert!(
+        c.reads.iter().all(|a| crate::allow::check(a).is_ok()),
+        "{:?}",
+        c.reads
+    );
+    c.ok("conf t\nint v-pc1\nno mab\nno authentication event no-response\nno authentication event fail\nno authentication port-control");
+    let i = c.iface("sw1", "v-pc1");
+    assert!(i.nac.is_none() && !i.dot1x);
+}
