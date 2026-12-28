@@ -43,6 +43,7 @@ pub mod export;
 pub mod faulttest;
 pub mod fileserver;
 pub mod firewall;
+pub mod gastportal;
 pub mod flode;
 pub mod frr;
 pub mod gre;

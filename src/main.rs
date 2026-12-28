@@ -645,6 +645,11 @@ enum Command {
     /// Intern: gör talet en IP-telefon skickar.
     #[command(hide = true, name = "telefon-ljud")]
     TelefonLjud { dir: String, number: String },
+    /// Gästportalen: inloggade gäster, frånkoppling och besökskoder.
+    Gastportal {
+        #[command(subcommand)]
+        cmd: GastportalCmd,
+    },
     /// Intern: IoT-enheternas klient och regelmotor i en namnrymd.
     #[command(hide = true, name = "iot-agent")]
     IotAgent { args: Vec<String> },
@@ -654,6 +659,53 @@ enum Command {
     /// Intern: skapar eller tar bort ett simulerat radiokort.
     #[command(hide = true, name = "wifi-radio")]
     WifiRadio { args: Vec<String> },
+}
+
+#[derive(Subcommand)]
+enum GastportalCmd {
+    /// Visa de inloggade gästerna i det byggda nätet (kräver sudo).
+    Lista {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Koppla från en gäst (kräver sudo).
+    KopplaFran {
+        file: PathBuf,
+        router: String,
+        adress: std::net::Ipv4Addr,
+    },
+    /// Skapa besökskoder och spara dem i filen. Bygg om efteråt.
+    Koder {
+        file: PathBuf,
+        router: String,
+        /// Gränssnittet, när routern har flera portaler.
+        #[arg(long = "granssnitt")]
+        iface: Option<String>,
+        /// Antal koder.
+        #[arg(long = "antal", default_value_t = 1)]
+        count: usize,
+        /// Koderna går bara att använda en gång.
+        #[arg(long = "engangs")]
+        single: bool,
+        /// Sista dagen koderna gäller, ÅÅÅÅ-MM-DD.
+        #[arg(long = "giltig-till", default_value = "")]
+        until: String,
+    },
+    /// Intern: portalens program i routerns namnrymd.
+    #[command(hide = true)]
+    Server { dir: String },
+    /// Intern: de inloggade som JSON.
+    #[command(hide = true)]
+    Visa { dir: String },
+    /// Intern: kopplar från en gäst.
+    #[command(hide = true)]
+    Koppla {
+        dir: String,
+        iface: String,
+        ip: String,
+    },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -2055,6 +2107,7 @@ mod natlabb_cli {
                 json,
             } => zerotrust(&file, &probe, device.as_deref(), json),
             Command::IotAgent { args } => natlabb::iot::agent::main(&args),
+            Command::Gastportal { cmd } => gastportal(cmd),
             Command::Iot {
                 file,
                 to,
@@ -2336,6 +2389,64 @@ mod natlabb_cli {
             }
         }
         Ok(())
+    }
+
+    fn gastportal(cmd: crate::GastportalCmd) -> anyhow::Result<()> {
+        use crate::GastportalCmd as C;
+        use natlabb::gastportal::{self, server};
+        let inner = |a: &[&str]| server::main(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let built = |t: &Topology| -> anyhow::Result<()> {
+            only_here(t, "Gästportalen")?;
+            if !is_root() {
+                bail!("Kör med sudo: sudo natlabb gastportal lista FIL");
+            }
+            Ok(())
+        };
+        match cmd {
+            C::Server { dir } => inner(&["server", &dir]),
+            C::Visa { dir } => inner(&["visa", &dir]),
+            C::Koppla { dir, iface, ip } => inner(&["koppla", &dir, &iface, &ip]),
+            C::Lista { file, json } => {
+                let t = load_checked(&file)?;
+                built(&t)?;
+                let guests = gastportal::live(&t, &run_in(&t))?;
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&guests)?);
+                } else {
+                    for line in gastportal::guest_lines(&guests) {
+                        say!("{}", trl(&line));
+                    }
+                }
+                Ok(())
+            }
+            C::KopplaFran { file, router, adress } => {
+                let t = load_checked(&file)?;
+                built(&t)?;
+                let guests = gastportal::live(&t, &run_in(&t))?;
+                let argv = gastportal::disconnect(&t, &guests, &router, adress).map_err(anyhow::Error::msg)?;
+                run_in(&t)(&argv)?;
+                say!("{adress} är frånkopplad.");
+                Ok(())
+            }
+            C::Koder {
+                file,
+                router,
+                iface,
+                count,
+                single,
+                until,
+            } => {
+                let mut t = Topology::load(&file)?;
+                let codes = gastportal::add_codes(&mut t, &router, iface.as_deref(), count, single, &until)
+                    .map_err(anyhow::Error::msg)?;
+                t.save(&file)?;
+                for c in codes {
+                    say!("{}", c);
+                }
+                say_err!("Sparade i filen. Bygg om nätet för att koderna ska gälla.");
+                Ok(())
+            }
+        }
     }
 
     fn trafik(

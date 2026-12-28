@@ -150,6 +150,7 @@ catalog![
     "sdwan",
     "wifi_roam",
     "zerotrust",
+    "gastportal",
     "siem",
     "matvarden",
     "samtid",

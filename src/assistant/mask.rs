@@ -44,6 +44,14 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         f(&mut c.token);
     }
     for n in &mut t.nodes {
+        for p in &mut n.ns.portals {
+            for c in &mut p.codes {
+                f(&mut c.code);
+            }
+            for a in &mut p.accounts {
+                f(&mut a.password);
+            }
+        }
         if let Some(p) = &mut n.ns.phone {
             f(&mut p.password);
         }

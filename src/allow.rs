@@ -470,6 +470,18 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
             };
         }
+        // Gästportalen (se `crate::gastportal`): servern, listan över de
+        // inloggade och frånkoppling. Allt i routerns namnrymd.
+        if let [_, c, rest @ ..] = argv
+            && c == crate::gastportal::COMMAND
+        {
+            need_ns(ctx, "gästportalen")?;
+            return if crate::gastportal::args_ok(rest) {
+                Ok(())
+            } else {
+                Err("gastportal tar server eller visa med en portalkatalog, eller koppla med gränssnitt och adress".into())
+            };
+        }
         // IoT-agenten: sensorer, styrdon, regelmotorn och kommandon. Allt i
         // en nods namnrymd, och inställningarna läses ur stdin.
         if let [_, c, rest @ ..] = argv
@@ -2991,6 +3003,8 @@ enum Script {
     MqttSetup,
     MqttStart,
     IotSetup,
+    PortalSetup,
+    PortalStart,
     IotStart,
     IotSend,
     Dot1xSwitchSetup,
@@ -3362,6 +3376,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::iot::broker::send_script(), Script::IotSend),
             (crate::iot::device::setup_script(), Script::IotSetup),
             (crate::iot::device::start_script(), Script::IotStart),
+            (crate::gastportal::setup_script(), Script::PortalSetup),
+            (crate::gastportal::start_script(), Script::PortalStart),
             (crate::radius::start_script(), Script::RadiusStart),
             (crate::dot1x::switch_setup_script(), Script::Dot1xSwitchSetup),
             (
@@ -4297,6 +4313,22 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IoT-startskriptet tar en enhetskatalog och programmet".into()),
+        },
+        Script::PortalSetup => match rest {
+            [n, dir, config] if n == crate::gastportal::SETUP_NAME && crate::gastportal::dir_ok(dir) => {
+                base64_ok(config)
+            }
+            _ => Err("portalskriptet tar en portalkatalog och en fil".into()),
+        },
+        Script::PortalStart => match rest {
+            [n, dir, exe]
+                if n == crate::gastportal::START_NAME
+                    && crate::gastportal::dir_ok(dir)
+                    && *exe == crate::rstpd::exe() =>
+            {
+                Ok(())
+            }
+            _ => Err("portalens startskript tar en portalkatalog och programmet".into()),
         },
         Script::IotSend => match rest {
             [n, dir, exe, topic, payload]

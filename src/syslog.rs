@@ -99,6 +99,9 @@ pub fn server_config(n: &Node) -> String {
 pub fn sources(n: &Node) -> Vec<(String, String)> {
     let root = format!("{}/", crate::services::node_dir(&n.name));
     let mut out = vec![("link".to_string(), "/var/log/events.log".to_string())];
+    if crate::gastportal::enabled(n) {
+        out.push(("gastportal".to_string(), "/var/log/node/portal/portal.log".to_string()));
+    }
     for (i, s) in n.ns.services.iter().enumerate() {
         if is_syslog(s) {
             continue;

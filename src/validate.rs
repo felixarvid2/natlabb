@@ -137,6 +137,16 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     for (node, message) in crate::zerotrust::problems(t) {
         push(&mut out, Severity::Warning, Some(node), None, message);
     }
+    for n in &t.nodes {
+        for p in crate::gastportal::problems(t, n) {
+            let severity = if p.error {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            push(&mut out, severity, Some(n.id), None, p.text);
+        }
+    }
     crate::machines::validate(t, &mut out);
     // Resten ser varje bond som en enda kabel.
     let logical = bond::logical(t);
