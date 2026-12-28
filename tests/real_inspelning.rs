@@ -169,7 +169,10 @@ fn it_recording_follows_a_broken_link() {
     let rec = wait_for(&recording, "avbrottet", |r| {
         r.events.iter().any(|e| e.kind == EventKind::LinkDown)
             && r.events.iter().any(|e| e.kind == EventKind::NeighborLost)
-            && !full(&r.state_at(r.duration))
+            // Grannen kan vara borta en avläsning innan rutten är det.
+            && !inspelning::routes(&r.state_at(r.duration), "inspr1")
+                .iter()
+                .any(|x| x.dst == "10.93.2.0/24")
     });
     let during = rec.duration;
 
@@ -219,10 +222,9 @@ fn it_recording_follows_a_broken_link() {
             .any(|r| r.dst == "10.93.2.0/24")
     );
     let diff = rec.diff(before, during).lines().join("\n");
-    assert!(
-        diff.contains("10.93.2.0/24") && diff.contains("OSPF-grannen"),
-        "{diff}"
-    );
+    // Jämförelsen är ögonblicksbildernas: kabeln nämns, inte rutterna som
+    // försvinner med den.
+    assert!(diff.contains("eth1") && diff.contains("OSPF-grannen"), "{diff}");
 
     // Kommandoraden visar samma sak.
     let o = run(&[

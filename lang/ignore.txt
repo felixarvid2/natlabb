@@ -292,7 +292,8 @@ SELECT 'CREATE ROLE "{user}" LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE
 {{{{ {var} }}}}
 installera paket
 {var} | length > 0
-Allow: POST\n
+Allow: POST
+\n
 400 Bad Request
 400 Bad Request
 --- logg ---
@@ -389,3 +390,6 @@ return 502 "backenden har ingen adress\n";
     server {{\n{listen}        server_name _;\n{cert}        location / {{\n            set $nl_app "?";\n            set $nl_reason "okänd adress";\n            return 404 "nekad: $nl_reason\n";\n        }}\n    }}\n
 return 502 "backenden har ingen adress\n";
     server {{\n{listen}        server_name {dns};\n{cert}        location / {{\n            set $nl_app "{app}";\n            set $nl_reason $nl_dec{i};\n            if ($nl_res != "tillåten") {{\n                return 403 "nekad: $nl_reason\n";\n            }}\n            {pass}\n        }}\n    }}\n
+## Nyckel i gränssnittet och en text som redan är översatt
+insp_alla
+{reason}
