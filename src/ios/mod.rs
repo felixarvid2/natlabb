@@ -21,6 +21,7 @@ pub mod ifname;
 mod routemap;
 mod running;
 mod show;
+mod ssh;
 mod switching;
 pub mod table;
 #[cfg(test)]
@@ -46,6 +47,8 @@ pub enum Reply {
     Save,
     /// Stäng kommandoraden (`exit` utanför konfigurationen).
     Close,
+    /// `enable` i en SSH-session: fråga om lösenordet (se [`Vty`]).
+    Enable,
 }
 
 type Render = Box<dyn FnOnce(&[Output]) -> String + Send>;
@@ -189,6 +192,25 @@ pub(crate) struct PoolDraft {
     pub lease_secs: u32,
 }
 
+/// Det en SSH-session vet om sig själv och de andra. I fönstret saknas det.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vty {
+    /// Linjen (0-4).
+    pub line: usize,
+    /// Sessionerna på enheten.
+    pub sessions: Vec<VtyRow>,
+    /// Sekunder sedan servern startade.
+    pub uptime: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VtyRow {
+    pub line: usize,
+    pub user: String,
+    pub peer: String,
+    pub idle: u64,
+}
+
 /// En kommandorad mot en enhet.
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -197,6 +219,12 @@ pub struct Session {
     /// Bara läsning: `configure` och `write` nekas.
     pub read_only: bool,
     pub history: Vec<String>,
+    /// Satt i en SSH-session.
+    pub vty: Option<Vty>,
+    /// `terminal length` (styr `--More--` över SSH).
+    pub length: Option<u16>,
+    /// Inne i `line vty`.
+    pub(crate) vty_line: bool,
     /// DHCP-poolernas namn och gränssnitt, så länge kommandoraden är öppen.
     pub(crate) pools: BTreeMap<String, String>,
     pub(crate) drafts: BTreeMap<String, PoolDraft>,
@@ -506,6 +534,9 @@ impl Session {
             mode: Mode::User,
             read_only: false,
             history: Vec::new(),
+            vty: None,
+            length: None,
+            vty_line: false,
             pools: BTreeMap::new(),
             drafts: BTreeMap::new(),
             excluded: BTreeSet::new(),
@@ -751,8 +782,16 @@ pub fn apply(t: &Topology, edits: &[Edit], note: &str) -> Result<(Topology, Stri
 /// Raden som den får visas: lösenord döljs.
 pub fn masked(line: &str) -> String {
     let mut words: Vec<&str> = line.split(' ').collect();
+    // `username x secret y` och `enable secret y`, även förkortade.
+    let first = words.iter().find(|w| !w.is_empty()).copied().unwrap_or_default();
+    let account = first.len() >= 2
+        && ("username".starts_with(&first.to_ascii_lowercase())
+            || "enable".starts_with(&first.to_ascii_lowercase()));
     if let Some(i) = words.iter().position(|w| {
-        (w.len() >= 4 && "password".starts_with(w)) || *w == "shared-key" || *w == "authentication"
+        (w.len() >= 4 && "password".starts_with(w))
+            || (account && w.len() >= 2 && ("secret".starts_with(w) || "password".starts_with(w)))
+            || *w == "shared-key"
+            || *w == "authentication"
     }) && i + 1 < words.len()
     {
         words.truncate(i + 1);

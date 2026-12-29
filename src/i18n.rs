@@ -155,6 +155,7 @@ catalog![
     "matvarden",
     "samtid",
     "spela",
+    "ssh",
     "labbtest"
 ];
 

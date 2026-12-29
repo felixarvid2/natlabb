@@ -1803,6 +1803,9 @@ pub struct Node {
     /// Mätvärden till Prometheus, se `crate::matvarden`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<crate::matvarden::Metrics>,
+    /// SSH till kommandoraden på routrar och switchar, se `crate::ssh`.
+    #[serde(default, skip_serializing_if = "Ssh::is_empty")]
+    pub ssh: Ssh,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -1821,6 +1824,44 @@ pub struct Node {
     /// Datorn noden ligger på (`Topology::machines`). `None` = den här.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<u32>,
+}
+
+/// SSH till kommandoraden: avstängt tills `enabled` sätts, och bara för
+/// de här användarna (se `crate::ssh`). Lösenorden är labbhemligheter.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Ssh {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<SshUser>,
+    /// Lösenordet för `enable` över SSH. Tomt = `enable` går inte för den
+    /// som inte redan har nivå 15.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub enable_secret: String,
+}
+
+impl Ssh {
+    pub fn is_empty(&self) -> bool {
+        *self == Ssh::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SshUser {
+    pub name: String,
+    #[serde(default)]
+    pub password: String,
+    /// 15 ger `#` direkt, lägre ger `>` (som `username ... privilege N`).
+    #[serde(default = "ssh_privilege", skip_serializing_if = "ssh_default_privilege")]
+    pub privilege: u8,
+}
+
+fn ssh_privilege() -> u8 {
+    1
+}
+
+fn ssh_default_privilege(v: &u8) -> bool {
+    *v == 1
 }
 
 /// Vilket containerprogram som kör containern.
@@ -3172,6 +3213,7 @@ impl Topology {
             appliance: Appliance::None,
             lldp: false,
             flow_export: None,
+            ssh: Default::default(),
             metrics: None,
             ns,
             switch: SwitchConfig::default(),

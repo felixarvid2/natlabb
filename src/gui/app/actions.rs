@@ -23,6 +23,7 @@ impl App {
                 self.prefs.last_file = Some(path.clone());
                 self.path = Some(path);
                 self.dirty = false;
+                self.ssh_saved(&data_lab);
                 true
             }
             Err(e) => {

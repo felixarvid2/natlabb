@@ -2185,8 +2185,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 - **VLAN-namn**: `vlan 10` och `name Kontor`. Namnen syns i `show vlan brief`, inspektorn, verktygstipset på ritningen och rapporten.
 - **Policybaserad routing**: `route-map NAMN permit|deny SEQ` med `match ip address`, `match ip dscp`, `set ip next-hop`, `set ip default next-hop` och `set interface Null0`, och `ip policy route-map NAMN` på gränssnittet. `set ip next-hop` går före routingtabellen; `default next-hop` bara när bara standardrutten passar; `deny`, eller en rad utan `set`, ger vanlig routing. Raderna blir `ip rule` från prioritet 1000 och träffarna visas i `show route-map`. `match ip address` tar en eller flera [access-listor](#access-listor-acl). Saknas listan, eller använder den något som inte går att välja väg efter (`established`, ICMP-typ, DSCP, andra protokoll än tcp, udp och icmp, eller en gles mask), används klausulen inte och valideringen säger varför. `match length` stöds inte. BGP:s route-maps (från reglerna i inspektorn) är något annat och listas för sig.
 - **standby/vrrp** blir VRRP (som vid import): `ip`, `priority`, `preempt`, `timers` och `track`. Grupp 0 finns inte. I `show running-config` står de som kommentarer.
-- **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` säger att det inte finns några inloggade. `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
-- Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord för kommandoraden. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
+- **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` visar de inloggade över [SSH](#ssh-till-routrar-och-switchar) (i fönstret finns inga). `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
+- Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord på konsolen. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
 
 <!-- kommandon: genereras ur src/ios/table.rs; testet ios::tests::readme_tabellen_ar_aktuell kontrollerar -->
 | Kommando | Läge | Enhet | Vad det gör |
@@ -2201,7 +2201,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `do <line>` | alla config-lägen | båda | Kör ett kommando från # härifrån |
 | `write [memory]` | # | båda | Spara labbfilen |
 | `copy running-config startup-config` | # | båda | Spara labbfilen |
-| `terminal length <num>` | >, # | båda | Ingen verkan: allt visas på en gång |
+| `terminal length <num>` | >, # | båda | Rader per sida över SSH (0: allt på en gång) |
+| `terminal width <num>` | >, # | båda | Ingen verkan: raderna bryts inte |
 | `ping <host> [repeat <num>]` | >, # | båda | Skicka ICMP från enheten |
 | `traceroute <host>` | >, # | båda | Visa vägen till en adress |
 | `show version` | >, # | båda | Enheten och programmets version |
@@ -2261,7 +2262,11 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip policy` | >, # | båda | Gränssnitten med ip policy |
 | `show clock` | >, # | båda | Datorns klocka |
 | `show users` | >, # | båda | Vem som är inloggad |
+| `show ssh` | >, # | båda | SSH-sessionerna |
+| `show ip ssh` | >, # | båda | Är SSH på? |
 | `show lldp` | >, # | båda | Är LLDP på? |
+| `show ipv6 interface` | >, # | båda | Se show ipv6 interface brief |
+| `show cdp` | >, # | båda | CDP finns inte i Nätlabb |
 | `show cdp neighbors` | >, # | båda | Grannar (LLDP, annars ritningens kablar) |
 | `show interfaces description` | >, # | båda | Portarnas läge och texter |
 | `show interfaces switchport` | >, # | switch | Portarnas VLAN-läge i ritningen |
@@ -2373,7 +2378,17 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `monitor session <num> source interface <if> [{rx\|tx\|both}]` | config | switch | Spegla en port |
 | `monitor session <num> destination interface <if>` | config | switch | Porten som får kopiorna |
 | `no monitor session <num>` | config | switch | Ta bort speglingen |
-| `line {console\|vty} <num> [<num>]` | config | båda | Linje (inget går att ställa in där) |
+| `line {console\|vty} <num> [<num>]` | config | båda | Linje (vty: inloggning över SSH) |
+| `login local` | config-line | båda | Ingen verkan: SSH frågar alltid efter en användare |
+| `transport input {ssh\|none}` | config-line | båda | SSH på eller av |
+| `username <name> [privilege <num>] {secret\|password} <line>` | config | båda | Användare för SSH (privilege 15 ger #) |
+| `no username <name>` | config | båda | Ta bort en användare |
+| `enable secret <line>` | config | båda | Lösenordet för enable över SSH |
+| `no enable secret` | config | båda | Inget enable-lösenord |
+| `ip ssh version <num>` | config | båda | Ingen verkan: alltid version 2 |
+| `crypto key generate rsa` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `crypto key generate rsa modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `crypto key generate rsa general-keys modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
 | `ip address <ip> <ip> [secondary]` | config-if | router | Adress och nätmask |
 | `no ip address` | config-if | router | Ta bort IPv4-adresserna |
 | `ipv6 address <prefix6>` | config-if | router | IPv6-adress med prefix |
@@ -2493,6 +2508,72 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `default-router <ip>` | dhcp-config | router | Klienternas gateway |
 | `dns-server <ip> [<ip>]` | dhcp-config | router | Klienternas DNS-servrar |
 | `lease <num> [<num>] [<num>]` | dhcp-config | router | Lånetid: dagar, timmar, minuter |
+
+### SSH till routrar och switchar
+
+Samma kommandorad går att nå med `ssh`, **Netmiko** (`device_type="cisco_ios"`) och **Ansible** (`cisco.ios`, `network_cli`). Det är Nätlabbs egen server, inte OpenSSH: det finns inget skal på datorn bakom, och användarna finns bara i labbet.
+
+**Slå på.** Kryssa i **SSH** i inspektorn för en router eller switch och lägg till en användare med lösenord, eller på kommandoraden:
+
+```
+username admin privilege 15 secret ETT-BRA-LOSENORD
+enable secret ETT-TILL
+line vty 0 4
+ transport input ssh
+```
+
+Det finns inget standardlösenord, och `privilege 15` börjar direkt i `#`. En fil som bara öppnas startar ingenting: servern startar när du själv har slagit på SSH eller tryckt **Bygg** (F5). Utan fönster: `sudo natlabb ssh-server lab.json` (nätet ska vara byggt; Ctrl+C avslutar; att starta den godkänner filens användare).
+
+**Nå enheten.**
+
+- Från en dator i labbet: `ssh admin@10.0.0.1` (port 22 på någon av enhetens adresser). En switch nås på sitt SVI (`interface vlan N`).
+- Från den egna datorn: en port per enhet på 127.0.0.1, från 2201. Inspektorn visar den och **Kopiera exempel** ger färdig text.
+
+**Netmiko** (lösenordet i `NATLABB_SSH_PASSWORD`):
+
+```python
+import os
+from netmiko import ConnectHandler
+
+d = ConnectHandler(device_type="cisco_ios", host="10.66.0.1",
+    username="admin", password=os.environ["NATLABB_SSH_PASSWORD"])
+print(d.send_command("show ip interface brief"))
+d.send_config_set(["ip route 10.88.0.0 255.255.255.0 10.66.0.2"])
+d.save_config()
+```
+
+**Ansible**, `hosts.yml` och `play.yml`:
+
+```yaml
+all:
+  hosts:
+    sshr1:
+      ansible_host: 10.66.0.1
+      ansible_user: admin
+      ansible_password: "{{ lookup('env', 'NATLABB_SSH_PASSWORD') }}"
+      ansible_connection: ansible.netcommon.network_cli
+      ansible_network_os: cisco.ios.ios
+```
+
+```yaml
+- hosts: all
+  gather_facts: false
+  tasks:
+    - cisco.ios.ios_command:
+        commands: ["show ip interface brief", "show version"]
+    - cisco.ios.ios_config:
+        lines: ["ip route 10.77.0.0 255.255.255.0 10.66.0.2"]
+    - cisco.ios.ios_facts:
+        gather_subset: [default, interfaces]
+```
+
+Klienten frågar om värdnyckeln första gången; den sparas per labb och enhet i Nätlabbs tillståndskatalog, inte i labbfilen, så den är densamma efter ett nytt bygge. På en långsam dator kan Ansible behöva längre tidsgränser (`ANSIBLE_PERSISTENT_CONNECT_TIMEOUT`, `ANSIBLE_PERSISTENT_COMMAND_TIMEOUT`).
+
+**Ändringar** går samma väg som i fönstret: in i ritningen (ett ångra-steg per konfigurationsblock) och byggs i nätet. Statiska rutter läggs om utan att sessionen märker det. En ändring som bygger om själva enheten (eller kabeln sessionen går genom) bryter anslutningen. Bygger den om mycket, som ett namnbyte på en router med många kablar, frågar fönstret som vanligt först; klienten får besked direkt. Sitter enheten i ett nät som når datorns riktiga nät, eller är ändringen riskfylld, måste den godkännas i fönstret (och nekas av `ssh-server`). `write memory` sparar labbfilen.
+
+**Skydd.** Avstängt tills du slår på det. Bara lösenord, med två sekunders väntan efter fel, utelåsning efter fem fel från en adress (trettio på enheten) i fem minuter, högst fem sessioner per enhet, 30 sekunder att logga in och tio minuters tystnad. Ingen portvidarebefordran, agent, X11, sftp eller miljö. En session ändrar bara sin egen enhet. Reläet i enhetens namnrymd kör inte som root och kopierar bara byte; protokollet tolkas i Nätlabbs vanliga process. Inloggningar loggas i fliken Logg och till enhetens loggserver. Lösenorden står i labbfilen (dolda i utskrifter, rapporter och för assistenten): dela inte filen om de är hemliga.
+
+**Saknas.** Nycklar i stället för lösenord, `scp`, `loopback`-gränssnitt, enheter på andra datorer i ett delat labb, och SSH följer inte med till containerlab eller Ansible-exporten. `show version` säger ärligt att det är Nätlabb, så `ansible_net_model` är tom. `ios_facts` får inga IPv6-adresser.
 
 ## Kommandoraden
 

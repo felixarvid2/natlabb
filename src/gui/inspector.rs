@@ -40,6 +40,8 @@ mod qos_ui;
 mod routing;
 #[path = "inspector_sr.rs"]
 mod sr_ui;
+#[path = "inspector_ssh.rs"]
+mod ssh_ui;
 #[path = "inspector_tunnel.rs"]
 mod tunnel;
 #[path = "inspector_voip.rs"]
@@ -79,6 +81,8 @@ pub struct InspectorInfo<'a> {
     pub k8s: &'a HashMap<String, Result<crate::k8s::Status, String>>,
     /// Gäst i någon annans ritning: det bara värden får ändra är skrivskyddat.
     pub guest: bool,
+    /// Portarna på 127.0.0.1 där SSH-servern lyssnar.
+    pub ssh_ports: &'a std::collections::BTreeMap<NodeId, u16>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -942,6 +946,9 @@ fn node_view(
         }
     }
     k8s_section::section(ui, topo, id, info, actions);
+    if !info.guest {
+        ssh_ui::section(ui, topo, id, info);
+    }
     flode_ui::section(ui, topo, id, info, actions);
     mat_ui::section(ui, topo, id, info, actions);
     portal_section::section(ui, topo, id, actions);
@@ -2965,6 +2972,7 @@ mod tests {
             let links: Vec<_> = topo.links.iter().map(|l| Selection::Link(l.id)).collect();
             for selection in nodes.into_iter().chain(links) {
                 let info = InspectorInfo {
+                    ssh_ports: &Default::default(),
                     guest: false,
                     applied: false,
                     status: &Default::default(),
