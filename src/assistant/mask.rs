@@ -58,6 +58,10 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(c) = &mut n.ns.iot {
             f(&mut c.password);
         }
+        for u in &mut n.ssh.users {
+            f(&mut u.password);
+        }
+        f(&mut n.ssh.enable_secret);
         for s in &mut n.ns.services {
             for v in [
                 &mut s.db_password,
@@ -474,6 +478,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             ap,
             isis,
             mpls,
+            ssh,
             ..
         } = e
         else {
@@ -482,6 +487,21 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
+        if let Some(s) = ssh {
+            let keep = |v: &mut String, old: &str| {
+                if v.is_empty() || v == HIDDEN {
+                    *v = old.to_string();
+                }
+            };
+            for u in s.users.iter_mut().flatten() {
+                if let Some(o) = n.ssh.users.iter().find(|o| o.name == u.name) {
+                    keep(&mut u.password, &o.password);
+                }
+            }
+            if let Some(v) = s.enable_secret.as_mut().filter(|v| *v == HIDDEN) {
+                keep(v, &n.ssh.enable_secret);
+            }
+        }
         if let Some(c) = pppoe.as_mut().filter(|c| c.password.is_empty())
             && let Some(o) = &n.ns.pppoe
             && o.username == c.username.trim()
@@ -585,6 +605,13 @@ pub(crate) mod tests {
         };
         let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
         plant(&mut t.notes);
+        let ssh = &mut t.node_mut(sw).unwrap().ssh;
+        ssh.users = vec![crate::model::SshUser {
+            name: "ada".into(),
+            ..Default::default()
+        }];
+        plant(&mut ssh.users[0].password);
+        plant(&mut ssh.enable_secret);
         plant(&mut crate::k8s::cluster_mut(&mut t, "kluster").token);
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
@@ -711,7 +738,9 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 22] = [
+        const MASKED: [(&str, &str); 24] = [
+            ("Ssh", "enable_secret"),
+            ("SshUser", "password"),
             ("IotConfig", "password"),
             ("PhoneConfig", "password"),
             ("Ssid", "password"),
@@ -738,7 +767,9 @@ pub(crate) mod tests {
         // Publika nycklar och BGP:s communities är inga hemligheter.
         // IoT-agentens inställningar byggs ur ritningen och sparas inte i den.
         // `Spec` är VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
-        const OPEN: [(&str, &str); 6] = [
+        const OPEN: [(&str, &str); 7] = [
+            // En klients ändring, som `Edit`: maskeras där ändringar maskeras.
+            ("SshSettings", "enable_secret"),
             ("Spec", "password"),
             ("DeviceConfig", "password"),
             ("EngineConfig", "password"),
@@ -925,6 +956,19 @@ pub(crate) mod tests {
                     .unwrap(),
                 );
             }
+        }
+        for n in t.nodes.iter().filter(|n| !n.ssh.is_empty()) {
+            let users: Vec<_> = n
+                .ssh
+                .users
+                .iter()
+                .map(|u| serde_json::json!({"name": u.name, "password": HIDDEN}))
+                .collect();
+            edits.push(
+                serde_json::from_value(serde_json::json!({"op": "set_device", "name": n.name,
+                    "ssh": {"users": users, "enable_secret": HIDDEN}}))
+                .unwrap(),
+            );
         }
         edits.push(
             serde_json::from_value(

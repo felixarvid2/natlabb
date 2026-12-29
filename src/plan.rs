@@ -1711,26 +1711,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
         for r in &n.ns.routes {
-            let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
-            if dest.is_empty() || (n.ns.disable_ipv6 && (is_v6(dest) || is_v6(via))) {
-                continue;
+            if let Some(a) = static_route(n, r, verb) {
+                c2.push(in_ns(ns, &a));
             }
-            let mut a = vec!["ip", "route", verb, dest];
-            if !via.is_empty() {
-                a.extend(["via", via]);
-            }
-            if !dev.is_empty() {
-                a.extend(["dev", dev]);
-            }
-            if vrf::defined(n, &r.vrf) {
-                a.extend(["vrf", &r.vrf]);
-            } else if !r.vrf.is_empty() {
-                // VRF:en finns inte: rutten ska inte hamna i fel tabell.
-                continue;
-            }
-            // `proto static` så att routtabellen kan visa dem som statiska.
-            a.extend(["proto", "static"]);
-            c2.push(in_ns(ns, &a));
         }
         // Utan ny namnrymd kan gatewayen ligga tillfälligt onåbar: tolerera.
         c.extend(c2.into_iter().map(|x| if fresh { x } else { ign(x) }));
@@ -2329,6 +2312,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Loggkällor till SIEM", c));
     steps.extend(step("Flödesexport", flow_up(t, sel)));
+    let c = crate::ssh::setups(t, opts.tap_owner_uid)
+        .into_iter()
+        .filter(|s| sel.node(s.node) || sel.ssh.contains(&s.node))
+        .map(|s| in_ns_v(Some(&s.name), s.start))
+        .collect();
+    steps.extend(step("SSH-relä", c));
     let mut c = Vec::new();
     for s in matvarden::setups(t) {
         if sel.node(s.node) || sel.metrics.contains(&s.node) {
@@ -2980,6 +2969,8 @@ struct Sel {
     metrics: HashSet<NodeId>,
     /// Prometheus-servrar vars mål eller regler ska skrivas om.
     metrics_files: HashSet<NodeId>,
+    /// Orörda noder vars SSH-relä ska startas eller stoppas.
+    ssh: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -3030,6 +3021,7 @@ impl Sel {
             fw: HashSet::new(),
             metrics: HashSet::new(),
             metrics_files: HashSet::new(),
+            ssh: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -3091,6 +3083,7 @@ impl Sel {
             fw: nodes(&self.fw),
             metrics: nodes(&self.metrics),
             metrics_files: nodes(&self.metrics_files),
+            ssh: nodes(&self.ssh),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -3118,6 +3111,87 @@ impl Sel {
     }
 }
 
+/// `ip route VERB ...` för en statisk rutt, om den ska läggas in.
+fn static_route<'a>(n: &Node, r: &'a crate::model::Route, verb: &'a str) -> Option<Vec<&'a str>> {
+    let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
+    if dest.is_empty() || (n.ns.disable_ipv6 && (is_v6(dest) || is_v6(via))) {
+        return None;
+    }
+    let mut a = vec!["ip", "route", verb, dest];
+    if !via.is_empty() {
+        a.extend(["via", via]);
+    }
+    if !dev.is_empty() {
+        a.extend(["dev", dev]);
+    }
+    if vrf::defined(n, &r.vrf) {
+        a.extend(["vrf", &r.vrf]);
+    } else if !r.vrf.is_empty() {
+        // VRF:en finns inte: rutten ska inte hamna i fel tabell.
+        return None;
+    }
+    // `proto static` så att routtabellen kan visa dem som statiska.
+    a.extend(["proto", "static"]);
+    Some(a)
+}
+
+/// Samma plats i kärnans routtabell: där får bara en statisk rutt plats.
+fn route_slot(r: &crate::model::Route) -> (&str, &str) {
+    let dest = match r.dest.trim() {
+        "0.0.0.0/0" => "default",
+        "default" if is_v6(&r.via) => "::/0",
+        d => d,
+    };
+    (dest, r.vrf.as_str())
+}
+
+/// Ändrade statiska rutter på routrar som inte byggs om: de borttagna tas
+/// bort, de nya läggs in, och det som en borttagen rutt skymde kommer tillbaka.
+fn route_changes(old: &Topology, new: &Topology, ids: &[NodeId]) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for id in ids {
+        let (Some(o), Some(n)) = (old.node(*id), new.node(*id)) else {
+            continue;
+        };
+        if !new.is_here(n.id) {
+            continue;
+        }
+        let ns = Some(n.name.as_str());
+        let gone: Vec<_> = o.ns.routes.iter().filter(|r| !n.ns.routes.contains(r)).collect();
+        for r in &gone {
+            if let Some(a) = static_route(o, r, "del") {
+                c.push(ign(in_ns(ns, &a)));
+            }
+        }
+        let freed: HashSet<_> = gone.iter().map(|r| route_slot(r)).collect();
+        for (gw, slot) in [(&n.ns.gateway, "default"), (&n.ns.gateway6, "::/0")] {
+            let gw = gw.trim();
+            if !gw.is_empty() && !(n.ns.disable_ipv6 && is_v6(gw)) && freed.contains(&(slot, "")) {
+                c.push(in_ns(
+                    ns,
+                    &["ip", "route", "replace", "default", "via", gw, "proto", "static"],
+                ));
+            }
+        }
+        // En ny rutt får inte heller skymma den som står sist med samma mål.
+        let added: HashSet<_> =
+            n.ns.routes
+                .iter()
+                .filter(|r| !o.ns.routes.contains(r))
+                .map(route_slot)
+                .collect();
+        for r in &n.ns.routes {
+            if !freed.contains(&route_slot(r)) && !added.contains(&route_slot(r)) {
+                continue;
+            }
+            if let Some(a) = static_route(n, r, "replace") {
+                c.push(in_ns(ns, &a));
+            }
+        }
+    }
+    c
+}
+
 /// Kommandona som tar datorn från `old` (det som är byggt) till `new`, och rör bara det som ändrats.
 ///
 /// Objekt identifieras med id och byggs om i sin helhet när något utom
@@ -3131,6 +3205,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
     let mut roas_changed: Vec<NodeId> = Vec::new();
+    let mut rerouted: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
@@ -3145,6 +3220,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.lldp = n.lldp;
                 // Flödesexporten startas om för sig.
                 o2.flow_export = n.flow_export.clone();
+                // SSH: servern läser inställningarna själv, reläet startas för sig.
+                o2.ssh = n.ssh.clone();
                 // Grafanas filer och monteringar ligger fast: byt ut noden.
                 if n.container.grafana
                     && crate::matvarden::grafana::data_source(old, o)
@@ -3252,6 +3329,16 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 let secure_changed = opts.ovs_userspace
                     && n.kind == NodeKind::OvsSwitch
                     && dot1x::ports(old, o).is_empty() != dot1x::ports(new, n).is_empty();
+                // Statiska rutter på en router läggs om utan att den byggs
+                // om, så att en SSH-session mot den överlever.
+                if n.kind == NodeKind::Router
+                    && !wan::enabled(o)
+                    && !wan::enabled(n)
+                    && o.ns.routes != n.ns.routes
+                {
+                    o2.ns.routes = n.ns.routes.clone();
+                    rerouted.push(o.id);
+                }
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n
                     || secure_changed
@@ -3486,6 +3573,23 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         })
         .map(|(_, n)| n.id)
         .collect();
+
+    // SSH-reläet startas och stoppas när det ska lyssna på något annat.
+    let ssh: HashSet<NodeId> = {
+        let relays = |t: &Topology| -> std::collections::HashMap<NodeId, Vec<String>> {
+            crate::ssh::setups(t, opts.tap_owner_uid)
+                .into_iter()
+                .map(|s| (s.node, s.start))
+                .collect()
+        };
+        let (a, b) = (relays(old), relays(new));
+        new.nodes
+            .iter()
+            .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+            .filter(|n| a.get(&n.id) != b.get(&n.id))
+            .map(|n| n.id)
+            .collect()
+    };
 
     // Flödesexporten startas om när den, insamlaren eller kablarna ändras.
     let flow: HashSet<NodeId> = new
@@ -3838,6 +3942,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             fw: fw.clone(),
             metrics: metrics.clone(),
             metrics_files: metrics_files.clone(),
+            ssh: ssh.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3915,6 +4020,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             fw: fw.clone(),
             metrics: metrics.clone(),
             metrics_files: metrics_files.clone(),
+            ssh: ssh.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3964,6 +4070,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     };
     let (queues, old_queues) = qos_changes(old, new, opts, &dl);
     // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
+    let restored = dn.clone();
     let mut restore = build_sel(
         old,
         opts,
@@ -3985,6 +4092,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             fw,
             metrics,
             metrics_files,
+            ssh,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -4006,14 +4114,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             c.ignore_error = true;
         }
     }
+    rerouted.retain(|id| !restored.contains(id));
+    let routes = step("Statiska rutter", route_changes(old, new, &rerouted));
+    let mut old_routes = route_changes(new, old, &rerouted);
+    for c in &mut old_routes {
+        c.ignore_error = true;
+    }
     let mut steps = down.steps;
     steps.extend(step("Kubernetes: glöm noder", forget));
     steps.extend(up.steps);
+    steps.extend(routes);
     steps.extend(up_roas);
     steps.extend(step("ARP-tabeller", stale_neighbours));
     // Före rivningen: saknas något har ingenting ändrats.
     wifi_preflight(&mut steps);
     restore.extend(restore_roas);
+    restore.extend(step("Statiska rutter", old_routes));
     restore.extend(step(QOS_STEP, old_queues));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
@@ -4292,6 +4408,30 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggkällor till SIEM", c));
+
+    // SSH-reläerna.
+    let mut c = Vec::new();
+    for s in crate::ssh::setups(t, None) {
+        let Some(n) = t.node(s.node) else { continue };
+        if !(dirty(s.node) || sel.ssh.contains(&s.node)) {
+            continue;
+        }
+        c.push(ign(cmd_v(crate::ssh::stop_argv(&s.name))));
+        c.push(ign(cmd(&["rm", "-rf", &crate::ssh::relay_dir(&s.name)])));
+        // Nodens mapp bort om inget annat har något i den.
+        let alone = !has_services(n)
+            && gre::teardown_argv(n).is_empty()
+            && n.flow_export.is_none()
+            && n.metrics.is_none()
+            && n.ns.syslog_server.is_empty()
+            && !n.lldp;
+        if alone {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&s.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("SSH-relä", c));
 
     // Flödesexportörerna stoppas före tjänsterna och bryggorna.
     let mut c = Vec::new();

@@ -112,6 +112,7 @@ pub mod snoop;
 pub mod span;
 pub mod speedtest;
 pub mod sr;
+pub mod ssh;
 pub mod stats;
 pub mod status;
 #[cfg(test)]

@@ -367,6 +367,10 @@ pub(super) fn users(_: &mut Env, _: &[String]) -> R {
 // ---------------------------------------------------------------- grannar
 
 pub(super) fn lldp_status(e: &mut Env, _: &[String]) -> R {
+    // Automationen (ios_facts) känner bara igen den engelska raden.
+    if e.s.vty.is_some() && !crate::lldp::applies(e.node()) {
+        return text("% LLDP is not enabled");
+    }
     text(if crate::lldp::applies(e.node()) {
         "LLDP är påslaget (lldp run)."
     } else {

@@ -68,6 +68,8 @@ mod sdwan_feat;
 mod siem_feat;
 #[path = "../speedtest_feat.rs"]
 mod speedtest_feat;
+#[path = "../ssh_feat.rs"]
+mod ssh_feat;
 #[path = "../trace_feat.rs"]
 mod trace_feat;
 #[path = "../trafik_feat.rs"]
@@ -199,6 +201,7 @@ impl eframe::App for App {
                     self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
                     let data_lab = self.journal_key();
                     let info = InspectorInfo {
+                        ssh_ports: &self.ssh.served.ports,
                         guest: self.samtid_guest(),
                         data_lab: &data_lab,
                         k8s: &self.k8s.status,
@@ -355,6 +358,10 @@ impl eframe::App for App {
         }
         // Ändringar: ångra-steg, smutsflagga, kontroller.
         if self.topo != before {
+            // Det användaren själv ändrar får SSH servera.
+            if !self.feat.from_ai && self.skip != Skip::Reset && !guest {
+                self.ssh_edited(&before);
+            }
             if std::mem::take(&mut self.feat.from_ai) {
                 // AI-ändringar får inga automatiska adresser.
             } else if self.skip == Skip::None {
@@ -399,6 +406,7 @@ impl eframe::App for App {
             self.pending_since = None;
         }
         self.samtid_guard();
+        self.ssh_tick(&ctx);
         self.direct_tick(&ctx);
         let title = self.title();
         if title != self.last_title {

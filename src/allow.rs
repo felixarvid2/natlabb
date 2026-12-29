@@ -578,6 +578,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 };
             }
         }
+        // SSH-reläet i en enhets namnrymd (se `crate::ssh`).
+        if argv.get(1).is_some_and(|c| c == crate::ssh::RELAY_COMMAND) {
+            return if ctx.in_ns && crate::ssh::relay_args(&argv[2..]).is_some() {
+                Ok(())
+            } else {
+                Err("ssh-rela körs i en namnrymd med planens argument".into())
+            };
+        }
         // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -609,6 +617,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let prog = prog_name(first)?;
     let args = &argv[1..];
     match prog {
+        // SSH-inloggningar till enhetens loggserver.
+        "logger" => {
+            need_ns(ctx, "logger")?;
+            if crate::ssh::logger_args_ok(args) {
+                Ok(())
+            } else {
+                Err("logger får bara skicka SSH-loggar till en loggserver".into())
+            }
+        }
         "ip" => ip(ctx, args),
         "bridge" => bridge(ctx, args),
         "ovs-vsctl" => ovs_vsctl(ctx, args),

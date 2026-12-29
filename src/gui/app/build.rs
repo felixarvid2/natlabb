@@ -8,6 +8,7 @@ impl App {
         if self.faulttest_blocks() {
             return;
         }
+        self.ssh_built_by_user();
         if self.mode == Mode::Direct {
             // Bygger direkt: F5 bygger väntande ändringar utan paus.
             if !direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo) {
