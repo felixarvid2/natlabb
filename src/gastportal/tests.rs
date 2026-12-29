@@ -575,3 +575,19 @@ fn inget_slapps_vidare_utan_mal_eller_inloggning() {
         "{relay:?}"
     );
 }
+
+#[test]
+fn used_codes_are_saved_even_when_the_file_is_full() {
+    let path = std::env::temp_dir().join(format!("natlabb-portal-{}", std::process::id()));
+    std::fs::write(&path, format!("{}\n", "s\tx".repeat(400_000))).unwrap();
+    let file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let (mut a, _) = app(|_| {});
+    a.state = std::sync::Mutex::new(State::new("", Some(file)));
+    let before = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(login(&a, GUEST, "code=ENGANG77").status, 200);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(State::new(&text, None).used.contains("ENGANG77"));
+    // Sessionsraden skrivs inte när filen är full.
+    assert_eq!(text.len() as u64, before + "k\tENGANG77\n".len() as u64);
+}

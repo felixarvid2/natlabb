@@ -2567,7 +2567,7 @@ line vty 0 4
  transport input ssh
 ```
 
-Det finns inget standardlösenord, och `privilege 15` börjar direkt i `#`. En fil som bara öppnas startar ingenting: servern startar när du själv har slagit på SSH eller tryckt **Bygg** (F5). Utan fönster: `sudo natlabb ssh-server lab.json` (nätet ska vara byggt; Ctrl+C avslutar; att starta den godkänner filens användare).
+Det finns inget standardlösenord, och `privilege 15` börjar direkt i `#`. En fil som bara öppnas startar ingenting: servern startar när du själv har slagit på SSH. Kommer inloggningarna från en fil, en gäst i en delad ritning eller AI:n frågar Nätlabb vid **Bygg** (F5) om de ska släppas in, och visar vilka de är. Utan fönster: `sudo natlabb ssh-server lab.json` (nätet ska vara byggt; Ctrl+C avslutar; att starta den godkänner filens användare).
 
 **Nå enheten.**
 

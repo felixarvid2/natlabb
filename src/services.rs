@@ -460,6 +460,28 @@ pub fn base64(text: &str) -> String {
 }
 
 /// Som `base64`, för godtyckliga byte.
+/// Texten i ett base64-kodat innehåll, som [`base64`] skrev det.
+pub fn unbase64(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for c in s.trim_end_matches('=').as_bytes().chunks(4) {
+        let mut n = 0u32;
+        for i in 0..4 {
+            let v = match c.get(i) {
+                None => 0,
+                Some(b @ b'A'..=b'Z') => b - b'A',
+                Some(b @ b'a'..=b'z') => b - b'a' + 26,
+                Some(b @ b'0'..=b'9') => b - b'0' + 52,
+                Some(b'+') => 62,
+                Some(b'/') => 63,
+                Some(_) => return None,
+            };
+            n = n << 6 | u32::from(v);
+        }
+        out.extend_from_slice(&n.to_be_bytes()[1..c.len()]);
+    }
+    String::from_utf8(out).ok().filter(|t| base64(t) == s)
+}
+
 pub fn base64_bytes(b: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(b.len().div_ceil(3) * 4);

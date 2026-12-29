@@ -90,7 +90,7 @@ fn radiusd_conf(d: &str, nac: bool) -> String {
         (
             "  pap {\n  }\n",
             "      use_tunneled_reply = yes\n",
-            "    if (&Service-Type == Call-Check) {\n      files\n      pap\n    }\n",
+            "    if (&Service-Type == Call-Check) {\n      update reply {\n        &Message-Authenticator := 0x00\n      }\n      files\n      pap\n    }\n",
             "    Auth-Type PAP {\n      pap\n    }\n",
         )
     } else {
@@ -179,19 +179,49 @@ fn radiusd_conf(d: &str, nac: bool) -> String {
     )
 }
 
+const CLIENTS_HEAD: &str = "# Nätlabb: switcharna i ritningen.\n";
+
+fn client_block(name: &str, ip: Ipv4Addr, secret: &str) -> String {
+    format!("client {name} {{\n  ipaddr = {ip}\n  secret = {secret}\n}}\n")
+}
+
+/// Är texten en `clients.conf` av planens form? Den läses in i huvudfilen, så
+/// något annat än klienter kunde ladda moduler.
+fn clients_file_ok(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix(CLIENTS_HEAD) else {
+        return false;
+    };
+    let lines: Vec<&str> = rest.lines().collect();
+    let mut again = String::new();
+    for block in lines.chunks(4) {
+        let [name, ip, secret, _] = block else {
+            return false;
+        };
+        let name = name.strip_prefix("client ").and_then(|n| n.strip_suffix(" {"));
+        let ip = ip.strip_prefix("  ipaddr = ").and_then(|i| i.parse().ok());
+        let secret = secret.strip_prefix("  secret = ").filter(|s| secret_ok(s));
+        let (Some(name), Some(ip), Some(secret)) = (name, ip, secret) else {
+            return false;
+        };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        again.push_str(&client_block(name, ip, secret));
+    }
+    again == rest
+}
+
 /// Filerna i tjänstekatalogens `raddb/`.
 pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
     let s = &n.ns.services[index];
     let d = crate::services::paths(&n.name, index).dir;
     let secret = secret_or_default(&s.radius_secret);
-    let mut clients_conf = String::from("# Nätlabb: switcharna i ritningen.\n");
+    let mut clients_conf = String::from(CLIENTS_HEAD);
     // Utan någon klient vägrar FreeRADIUS starta, så noden själv finns alltid.
     let mut all = vec![("local".to_string(), Ipv4Addr::LOCALHOST)];
     all.extend(clients(t, n));
     for (name, ip) in all {
-        clients_conf.push_str(&format!(
-            "client {name} {{\n  ipaddr = {ip}\n  secret = {secret}\n}}\n"
-        ));
+        clients_conf.push_str(&client_block(&name, ip, secret));
     }
     let mut users = String::from("# Nätlabb: användarna.\n");
     for (name, _, password) in crate::mail::accounts(s) {
@@ -234,6 +264,20 @@ fn vlan_reply(vlan: Option<u16>) -> String {
              \tTunnel-Private-Group-Id := \"{v}\"\n"
         ),
         None => String::new(),
+    }
+}
+
+/// Får `content` (base64) skrivas i filen `name` i `dir`? Huvudfilen och
+/// `clients.conf` kan ladda moduler som kör kommandon, så där godtas bara det
+/// som planen skriver.
+pub fn content_ok(dir: &str, name: &str, content: &str) -> bool {
+    let Some(text) = crate::services::unbase64(content) else {
+        return false;
+    };
+    match name {
+        "radiusd.conf" => [false, true].iter().any(|nac| radiusd_conf(dir, *nac) == text),
+        "clients.conf" => clients_file_ok(&text),
+        _ => true,
     }
 }
 

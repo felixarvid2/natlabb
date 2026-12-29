@@ -604,7 +604,17 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
-                Some(c) if c == crate::nac::COMMAND => crate::nac::args_ok(&argv[2..]),
+                Some(c) if c == crate::nac::COMMAND => match crate::nac::start_args(&argv[2..]) {
+                    Some(a) => {
+                        // Vakten byter VLAN på portarna: bara labbets egna.
+                        protect(ctx, &a.bridge, "nätåtkomst")?;
+                        for d in a.ports.iter().flat_map(|p| p.devs.iter().chain([&p.name])) {
+                            protect_attach(ctx, d, "nätåtkomst")?;
+                        }
+                        true
+                    }
+                    None => false,
+                },
                 Some(c) if c == crate::snoop::COMMAND => crate::snoop::args_ok(&argv[2..]),
                 Some(c) if c == crate::lldp::COMMAND => crate::lldp::args_ok(&argv[2..]),
                 _ => false,
@@ -4376,6 +4386,9 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                     return Err(format!("RADIUS-skriptet får inte skriva {}", short(&pair[0])));
                 }
                 base64_ok(&pair[1])?;
+                if !crate::radius::content_ok(dir, &pair[0], &pair[1]) {
+                    return Err(format!("{} är inte den som planen skriver", short(&pair[0])));
+                }
             }
             Ok(())
         }
@@ -4402,6 +4415,9 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             for port in pairs.chunks(3) {
                 if !port[0].split(',').all(crate::dot1x::iface_ok) {
                     return Err(format!("\"{}\" är inget giltigt portnamn", short(&port[0])));
+                }
+                for d in port[0].split(',') {
+                    protect_attach(ctx, d, "802.1X")?;
                 }
                 if !crate::dot1x::ovs_port_field_ok(&port[1]) {
                     return Err("802.1X-portens Open vSwitch-fält är fel".into());

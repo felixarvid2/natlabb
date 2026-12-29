@@ -110,8 +110,16 @@ impl State {
         }
     }
 
-    fn save(&mut self, line: &str) {
-        // Sessionsraderna får inte växa utan gräns.
+    /// En förbrukad kod skrivs alltid: annars gällde den igen efter en
+    /// omstart. De är högst lika många som koderna i ritningen.
+    fn save_used(&mut self, code: &str) {
+        if let Some(f) = &mut self.file {
+            let _ = writeln!(f, "k\t{code}");
+        }
+    }
+
+    /// Sessionsraderna får inte växa utan gräns.
+    fn save_session(&mut self, line: &str) {
         if let Some(f) = &mut self.file
             && f.metadata().is_ok_and(|m| m.len() < 1024 * 1024)
         {
@@ -615,10 +623,10 @@ fn login(
         return again(503, text);
     };
     if let Some(c) = used_code {
-        state.save(&format!("k\t{c}"));
+        state.save_used(&c);
         state.used.insert(c);
     }
-    state.save(&format!(
+    state.save_session(&format!(
         "s\t{}\t{ip}\t{mac}\t{}\t{user}",
         p.iface,
         p.method.word()
