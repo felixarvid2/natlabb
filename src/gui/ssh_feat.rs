@@ -31,6 +31,8 @@ pub(in crate::gui) struct SshState {
     waiting: Vec<(Answer, Topology, String, Instant)>,
     pending: VecDeque<(By, Vec<crate::control::Edit>, String)>,
     syslog: (Instant, u32),
+    /// Katalogen för värdnycklarna.
+    keys: Option<std::path::PathBuf>,
 }
 
 impl Default for SshState {
@@ -48,6 +50,7 @@ impl Default for SshState {
             waiting: Vec::new(),
             pending: VecDeque::new(),
             syslog: (Instant::now(), 0),
+            keys: crate::ssh::keys::state_dir(),
         }
     }
 }
@@ -112,7 +115,7 @@ impl App {
         if self.ssh.running.is_none() {
             let repaint = ctx.clone();
             let (broker, asks) = Broker::new(Box::new(move || repaint.request_repaint()));
-            let Some(state) = crate::ssh::keys::state_dir() else {
+            let Some(state) = self.ssh.keys.clone() else {
                 return;
             };
             match Server::start(broker.clone(), state) {
@@ -526,5 +529,84 @@ mod tests {
         assert_eq!(app.ssh_wanted().devices.len(), 1);
         app.backend = Backend::DryRun;
         assert!(app.ssh_wanted().devices.is_empty());
+    }
+
+    struct Accept;
+
+    impl russh::client::Handler for Accept {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    /// Fönstrets server från början till slut: en klient på 127.0.0.1 ändrar,
+    /// appen tar emot ändringen i sin egen tråd och klienten får svaret.
+    #[test]
+    fn fonstrets_server_tar_emot_en_andring() {
+        let (mut app, ctx, r1, _) = app();
+        let keys = std::env::temp_dir().join(format!("natlabb-sshgui-{}", std::process::id()));
+        app.ssh.keys = Some(keys.clone());
+        app.topo.node_mut(r1).unwrap().name = format!("gui{}", std::process::id());
+        app.backend = Backend::Direct;
+        app.exec = None;
+        app.applied = Some(app.topo.clone());
+        app.ssh_built_by_user();
+        app.ssh_serve(&ctx);
+        let port = app.ssh.served.ports[&r1];
+
+        let client = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let config = std::sync::Arc::new(russh::client::Config::default());
+                let mut c = russh::client::connect(config, ("127.0.0.1", port), Accept)
+                    .await
+                    .unwrap();
+                assert!(
+                    c.authenticate_password("admin", "hemligt")
+                        .await
+                        .unwrap()
+                        .success()
+                );
+                let mut channel = c.channel_open_session().await.unwrap();
+                channel
+                    .exec(true, "conf t\nip route 10.9.0.0 255.255.0.0 10.0.0.9")
+                    .await
+                    .unwrap();
+                let mut status = None;
+                while let Some(msg) = channel.wait().await {
+                    match msg {
+                        russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                        russh::ChannelMsg::Close => break,
+                        _ => {}
+                    }
+                }
+                status
+            })
+        });
+        for _ in 0..2000 {
+            if client.is_finished() {
+                break;
+            }
+            app.ssh_serve(&ctx);
+            app.ssh_asks(&ctx);
+            app.ssh_waiting(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(client.join().unwrap(), Some(0));
+        assert_eq!(app.topo.node(r1).unwrap().ns.routes.len(), 1);
+        assert_eq!(app.undo.len(), 1);
+        // Inget byggt nät kvar: servern stängs.
+        app.applied = None;
+        app.ssh_serve(&ctx);
+        assert!(app.ssh.running.is_none());
+        let _ = std::fs::remove_dir_all(keys);
     }
 }

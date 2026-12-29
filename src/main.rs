@@ -620,7 +620,6 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Intern: vidarekopplar 127.0.0.1 till Grafana i labbet.
     /// Kör SSH-servern för labbet utan fönster (Ctrl+C avslutar).
     SshServer { file: PathBuf },
     /// Reläet för SSH i en enhets namnrymd (startas av planen).
@@ -629,6 +628,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: vidarekopplar 127.0.0.1 till Grafana i labbet.
     #[command(hide = true, name = "grafana-vidare")]
     GrafanaVidare {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

@@ -485,6 +485,13 @@ impl russh::client::Handler for Client {
     }
 }
 
+async fn connect(port: u16) -> russh::client::Handle<Client> {
+    let config = Arc::new(russh::client::Config::default());
+    russh::client::connect(config, ("127.0.0.1", port), Client)
+        .await
+        .unwrap()
+}
+
 /// Hela vägen mot servern på 127.0.0.1, med russh som klient.
 #[test]
 fn servern_tar_emot_losenord_och_nekar_resten() {
@@ -517,13 +524,7 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let connect = || async {
-            let config = Arc::new(russh::client::Config::default());
-            russh::client::connect(config, ("127.0.0.1", port), Client)
-                .await
-                .unwrap()
-        };
-        let mut wrong = connect().await;
+        let mut wrong = connect(port).await;
         assert!(
             !wrong
                 .authenticate_password("admin", "fel")
@@ -531,10 +532,10 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
                 .unwrap()
                 .success()
         );
-        let mut none = connect().await;
+        let mut none = connect(port).await;
         assert!(!none.authenticate_none("admin").await.is_ok_and(|r| r.success()));
 
-        let mut c = connect().await;
+        let mut c = connect(port).await;
         assert!(
             c.authenticate_password("admin", "hemligt123")
                 .await
@@ -566,7 +567,7 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         assert_eq!(status, Some(0));
 
         // Användaren tas bort: den öppna sessionen kopplas ner.
-        let mut c = connect().await;
+        let mut c = connect(port).await;
         assert!(
             c.authenticate_password("admin", "hemligt123")
                 .await

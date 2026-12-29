@@ -109,5 +109,6 @@
  "CDP finns inte i Nätlabb; se show lldp neighbors.": "Nätlabb has no CDP; see show lldp neighbors.",
  "CDP finns inte i Nätlabb": "Nätlabb has no CDP",
  "Använd show ipv6 interface brief.": "Use show ipv6 interface brief.",
- "Se show ipv6 interface brief": "See show ipv6 interface brief"
+ "Se show ipv6 interface brief": "See show ipv6 interface brief",
+ "Kör SSH-servern för labbet utan fönster (Ctrl+C avslutar)": "Run the lab's SSH server without the window (Ctrl+C quits)"
 }
