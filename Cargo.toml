@@ -34,5 +34,7 @@ yaml-rust2 = { version = "0.13", default-features = false }
 ring = "0.17"
 # MQTT över TLS (se src/iot). Finns redan i trädet genom ureq.
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
+russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
 
 [dev-dependencies]

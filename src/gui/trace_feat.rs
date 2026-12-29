@@ -58,7 +58,7 @@ impl App {
         }
     }
 
-    fn start_trace(&mut self, path: Option<(NodeId, String)>, live: bool) {
+    pub(super) fn start_trace(&mut self, path: Option<(NodeId, String)>, live: bool) {
         let topo = self.topo.clone();
         let applied = self.applied.clone();
         let exec = self.live_exec();

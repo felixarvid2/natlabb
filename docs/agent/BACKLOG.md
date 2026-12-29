@@ -1470,15 +1470,26 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 
 ## Labbtester, SSH till enheterna och nätåtkomst efter användare
 
-- [ ] (claimed: claude) Labbtester: skriv vad som ska gälla i labbet och prova allt med ett klick eller `natlabb test`.
+- [x] Labbtester: skriv vad som ska gälla i labbet och prova allt med ett klick eller `natlabb test`.
   Krav av samma slag som uppdragens mål (når, når inte, port, namn, rutt, väg, granne, HTTPS). Sparas i labbfilen, provas mot
   ritningen och det byggda nätet, visar vad som gick sönder sedan förra gången och går att köra i ett skript.
-- [ ] (claimed: claude) SSH till routrar och switchar: samma kommandorad som i fönstret, så att Netmiko och Ansible kan öva mot labbet.
+  Klart: fönstret Labbtester, `natlabb test` (utgångskod 0/1/2, JSON, JUnit), `natlabb_test` och `set_test`/`remove_test`,
+  förslag, rapport och tester i mallarna brandvagg, acl och ospf. Riktigt test `tests/real_labbtest.rs` kört i VM på 6.8 och
+  7.0. Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen; inget går att köra inne i en VM; `natlabb test`
+  provar inte nätet för labb på flera datorer; "når inte" på en port blir godkänt också när tjänsten inte kör.
+- [x] SSH till routrar och switchar: samma kommandorad som i fönstret, så att Netmiko och Ansible kan öva mot labbet.
   Egna användare per enhet, inget standardlösenord, avstängt från början. SSH-servern körs i Nätlabb som vanlig användare, och
   bara ett litet relä i enhetens namnrymd kör som root.
+  Klart: egen SSH-server (russh) med relä per enhet, `natlabb ssh-server FIL`, användare och `enable secret`, kommandon,
+  inspektorn, godkännande för ändringar mot datorns nät; statiska rutter på en router bygger inte längre om den. Netmiko
+  och Ansible (`ios_command`, `ios_config`, `ios_facts`) provade för hand i en VM; `tests/real_ssh.rs` körd på kärnorna 6.8
+  och 7.0. Gränser: bara lösenord; andra ändringar som bygger om enheten bryter sessionen; `ios_facts` får inga IPv6-adresser;
+  inga enheter på andra datorer; utelämnas i containerlab- och Ansible-exporten; fönstrets server är provad med OpenSSH
+  mot ett byggt nät.
 - [x] Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
   Klart: VLAN per konto ur RADIUS-svaret (signaturen kontrolleras av tjänsten `nac-vakt`), MAC-inloggning, gäst- och nekad-VLAN
   per port, fast MAC-adress, kommandorad, import, inspektor, rapport, ögonblicksbild och mallen `natatkomst`. Gränser: trunk,
   röst-VLAN och QinQ går inte, bara IPv4-DHCP börjar om när porten öppnas, inloggningarna skickas inte till loggserver eller SIEM.
   Riktigt test `tests/real_natatkomst.rs` (Linuxbrygga och Open vSwitch) och de gamla 802.1X-testerna körda på 6.8 och 7.0.
-- [ ] (claimed: claude) Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
+- [x] Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
+  Klart: portal per routergränssnitt (villkor, besökskod, konto), egen nftables-tabell med adress+MAC och livstid, webbserver utan rättigheter, inspektor, fönster, CLI, `show ip admission`, mallen `gastnat` och `tests/real_gastportal.rs` (kört på 6.8 och 7.0). Inte gjort: RADIUS/LDAP, DHCP 114/RFC 8908 (kräver https), namn i undantagen, delade labb, export till Ansible/containerlab.

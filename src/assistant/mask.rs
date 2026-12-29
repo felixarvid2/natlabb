@@ -44,12 +44,24 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         f(&mut c.token);
     }
     for n in &mut t.nodes {
+        for p in &mut n.ns.portals {
+            for c in &mut p.codes {
+                f(&mut c.code);
+            }
+            for a in &mut p.accounts {
+                f(&mut a.password);
+            }
+        }
         if let Some(p) = &mut n.ns.phone {
             f(&mut p.password);
         }
         if let Some(c) = &mut n.ns.iot {
             f(&mut c.password);
         }
+        for u in &mut n.ssh.users {
+            f(&mut u.password);
+        }
+        f(&mut n.ssh.enable_secret);
         for s in &mut n.ns.services {
             for v in [
                 &mut s.db_password,
@@ -240,6 +252,24 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 .find(|c| &c.name == cluster)
                 .map(|c| c.token.as_str()),
         ),
+        Edit::SetPortals { device, portals } => {
+            let Some(n) = t.nodes.iter().find(|n| &n.name == device) else {
+                return;
+            };
+            for p in portals {
+                let Some(old) = n.ns.portals.iter().find(|o| o.iface == p.iface) else {
+                    continue;
+                };
+                // Koderna har inget namn: platsen i listan avgör vilken det var.
+                for (i, c) in p.codes.iter_mut().enumerate() {
+                    back(&mut c.code, old.codes.get(i).map(|o| o.code.as_str()));
+                }
+                for a in &mut p.accounts {
+                    let old = old.accounts.iter().find(|o| o.user == a.user);
+                    back(&mut a.password, old.map(|o| o.password.as_str()));
+                }
+            }
+        }
         Edit::SetDevice {
             name,
             nft,
@@ -423,6 +453,19 @@ pub fn refuse_hidden(edits: &[Edit]) -> Result<(), String> {
 /// konton som redan finns sitt lösenord om inget nytt anges.
 pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
     for e in edits {
+        // Ett konto utan lösenord i en ny portallista behåller sitt.
+        if let Edit::SetPortals { device, portals } = e
+            && let Some(n) = t.nodes.iter().find(|n| &n.name == device)
+        {
+            for p in portals.iter_mut() {
+                let old = n.ns.portals.iter().find(|o| o.iface == p.iface);
+                for a in p.accounts.iter_mut().filter(|a| a.password.is_empty()) {
+                    if let Some(o) = old.and_then(|o| o.accounts.iter().find(|o| o.user == a.user)) {
+                        a.password = o.password.clone();
+                    }
+                }
+            }
+        }
         let Edit::SetDevice {
             name,
             service_accounts,
@@ -435,6 +478,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             ap,
             isis,
             mpls,
+            ssh,
             ..
         } = e
         else {
@@ -443,6 +487,21 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
+        if let Some(s) = ssh {
+            let keep = |v: &mut String, old: &str| {
+                if v.is_empty() || v == HIDDEN {
+                    *v = old.to_string();
+                }
+            };
+            for u in s.users.iter_mut().flatten() {
+                if let Some(o) = n.ssh.users.iter().find(|o| o.name == u.name) {
+                    keep(&mut u.password, &o.password);
+                }
+            }
+            if let Some(v) = s.enable_secret.as_mut().filter(|v| *v == HIDDEN) {
+                keep(v, &n.ssh.enable_secret);
+            }
+        }
         if let Some(c) = pppoe.as_mut().filter(|c| c.password.is_empty())
             && let Some(o) = &n.ns.pppoe
             && o.username == c.username.trim()
@@ -546,6 +605,13 @@ pub(crate) mod tests {
         };
         let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
         plant(&mut t.notes);
+        let ssh = &mut t.node_mut(sw).unwrap().ssh;
+        ssh.users = vec![crate::model::SshUser {
+            name: "ada".into(),
+            ..Default::default()
+        }];
+        plant(&mut ssh.users[0].password);
+        plant(&mut ssh.enable_secret);
         plant(&mut crate::k8s::cluster_mut(&mut t, "kluster").token);
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
@@ -561,6 +627,15 @@ pub(crate) mod tests {
         plant(&mut t.node_mut(db).unwrap().ns.services[0].sql);
         plant(&mut t.node_mut(gw).unwrap().ns.services[0].ipsec_psk);
         plant(&mut t.node_mut(web).unwrap().ns.services[0].community);
+        let mut portal = crate::gastportal::Portal {
+            iface: "eth0".into(),
+            codes: vec![Default::default()],
+            accounts: vec![Default::default()],
+            ..Default::default()
+        };
+        plant(&mut portal.codes[0].code);
+        plant(&mut portal.accounts[0].password);
+        t.node_mut(gw).unwrap().ns.portals = vec![portal];
         let mut neighbor = crate::frr::BgpNeighbor::default();
         plant(&mut neighbor.password);
         t.node_mut(gw).unwrap().ns.routing.bgp = Some(crate::frr::Bgp {
@@ -663,7 +738,9 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 22] = [
+        const MASKED: [(&str, &str); 24] = [
+            ("Ssh", "enable_secret"),
+            ("SshUser", "password"),
             ("IotConfig", "password"),
             ("PhoneConfig", "password"),
             ("Ssid", "password"),
@@ -690,7 +767,9 @@ pub(crate) mod tests {
         // Publika nycklar och BGP:s communities är inga hemligheter.
         // IoT-agentens inställningar byggs ur ritningen och sparas inte i den.
         // `Spec` är VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
-        const OPEN: [(&str, &str); 6] = [
+        const OPEN: [(&str, &str); 7] = [
+            // En klients ändring, som `Edit`: maskeras där ändringar maskeras.
+            ("SshSettings", "enable_secret"),
             ("Spec", "password"),
             ("DeviceConfig", "password"),
             ("EngineConfig", "password"),
@@ -852,6 +931,13 @@ pub(crate) mod tests {
                 e["command"] = m.container.command.clone().into();
             }
             edits.push(serde_json::from_value::<Edit>(e).unwrap());
+            if !m.ns.portals.is_empty() {
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_portals", "device": m.name,
+                        "portals": m.ns.portals}))
+                    .unwrap(),
+                );
+            }
         }
         for l in &masked.links {
             if let Some(login) = &l.b.iface.wifi {
@@ -870,6 +956,19 @@ pub(crate) mod tests {
                     .unwrap(),
                 );
             }
+        }
+        for n in t.nodes.iter().filter(|n| !n.ssh.is_empty()) {
+            let users: Vec<_> = n
+                .ssh
+                .users
+                .iter()
+                .map(|u| serde_json::json!({"name": u.name, "password": HIDDEN}))
+                .collect();
+            edits.push(
+                serde_json::from_value(serde_json::json!({"op": "set_device", "name": n.name,
+                    "ssh": {"users": users, "enable_secret": HIDDEN}}))
+                .unwrap(),
+            );
         }
         edits.push(
             serde_json::from_value(

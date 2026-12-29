@@ -151,10 +151,13 @@ catalog![
     "sdwan",
     "wifi_roam",
     "zerotrust",
+    "gastportal",
     "siem",
     "matvarden",
     "samtid",
-    "spela"
+    "spela",
+    "ssh",
+    "labbtest"
 ];
 
 fn files() -> Vec<(String, String)> {

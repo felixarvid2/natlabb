@@ -166,6 +166,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_list_containers" => "Listar containrar".into(),
         "natlabb_kubernetes" => "Läser Kubernetes".into(),
         "natlabb_sdwan" => "Läser SD-WAN".into(),
+        "natlabb_test" => "Kör labbtesterna".into(),
         "natlabb_siem" => "Läser SIEM:et".into(),
         "natlabb_netbox" => "Läser NetBox".into(),
         "natlabb_export" => format!("Exporterar ritningen ({})", s("format")),

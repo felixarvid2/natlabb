@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, acl, config, routemap, show, switching, tunnel};
+use super::{Env, Mode, Reply, acl, config, routemap, show, ssh, switching, tunnel};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -105,7 +105,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(CONFIG | SUB, Any, "do <line>", "Kör ett kommando från # härifrån", config::nothing),
     set(PRIV, Any, "write [memory]", "Spara labbfilen", config::write),
     set(PRIV, Any, "copy running-config startup-config", "Spara labbfilen", config::write),
-    cmd(EXEC, Any, "terminal length <num>", "Ingen verkan: allt visas på en gång", config::nothing),
+    cmd(EXEC, Any, "terminal length <num>", "Rader per sida över SSH (0: allt på en gång)", ssh::terminal_length),
+    cmd(EXEC, Any, "terminal width <num>", "Ingen verkan: raderna bryts inte", ssh::terminal_width),
 
     // Prova nätet.
     cmd(EXEC, Any, "ping <host> [repeat <num>]", "Skicka ICMP från enheten", show::ping),
@@ -159,6 +160,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show standby [brief]", "VRRP-grupperna (virtuell gateway)", show::vrrp),
     cmd(EXEC, Any, "show vrrp [brief]", "VRRP-grupperna", show::vrrp),
     cmd(EXEC, Router, "show ip dhcp binding", "Utdelade DHCP-adresser", show::dhcp_bindings),
+    cmd(EXEC, Router, "show ip admission", "Gästportalens inloggade", show::admission),
     cmd(EXEC, Router, "show ip dhcp pool", "DHCP-poolerna", show::dhcp_pools),
     cmd(EXEC, Switch, "show ip dhcp snooping", "DHCP snooping och betrodda portar", show::snooping),
     cmd(EXEC, Switch, "show ipv6 nd raguard", "RA Guard, DHCPv6 Guard och kastade paket", show::ra_guard),
@@ -167,8 +169,12 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show route-map [<name>]", "route-maps för policyrouting och BGP, med träffar", routemap::show_route_map),
     cmd(EXEC, Any, "show ip policy", "Gränssnitten med ip policy", routemap::show_ip_policy),
     cmd(EXEC, Any, "show clock", "Datorns klocka", switching::clock),
-    cmd(EXEC, Any, "show users", "Vem som är inloggad", switching::users),
+    cmd(EXEC, Any, "show users", "Vem som är inloggad", ssh::show_users),
+    cmd(EXEC, Any, "show ssh", "SSH-sessionerna", ssh::show_ssh),
+    cmd(EXEC, Any, "show ip ssh", "Är SSH på?", ssh::show_ip_ssh),
     cmd(EXEC, Any, "show lldp", "Är LLDP på?", switching::lldp_status),
+    cmd(EXEC, Any, "show ipv6 interface", "Se show ipv6 interface brief", ssh::show_ipv6_interface),
+    cmd(EXEC, Any, "show cdp", "CDP finns inte i Nätlabb", ssh::show_cdp),
     cmd(EXEC, Any, "show cdp neighbors", "Grannar (LLDP, annars ritningens kablar)", switching::cdp),
     cmd(EXEC, Any, "show interfaces description", "Portarnas läge och texter", switching::descriptions),
     cmd(EXEC, Switch, "show interfaces switchport", "Portarnas VLAN-läge i ritningen", switching::switchport),
@@ -284,7 +290,17 @@ pub static COMMANDS: &[Cmd] = &[
     set(CONFIG, Switch, "monitor session <num> source interface <if> [{rx|tx|both}]", "Spegla en port", config::monitor_source),
     set(CONFIG, Switch, "monitor session <num> destination interface <if>", "Porten som får kopiorna", config::monitor_destination),
     set(CONFIG, Switch, "no monitor session <num>", "Ta bort speglingen", config::no_monitor),
-    cmd(CONFIG, Any, "line {console|vty} <num> [<num>]", "Linje (inget går att ställa in där)", config::line),
+    cmd(CONFIG, Any, "line {console|vty} <num> [<num>]", "Linje (vty: inloggning över SSH)", ssh::line_mode),
+    cmd(LINE, Any, "login local", "Ingen verkan: SSH frågar alltid efter en användare", ssh::login_local),
+    set(LINE, Any, "transport input {ssh|none}", "SSH på eller av", ssh::transport_input),
+    set(CONFIG, Any, "username <name> [privilege <num>] {secret|password} <line>", "Användare för SSH (privilege 15 ger #)", ssh::username),
+    set(CONFIG, Any, "no username <name>", "Ta bort en användare", ssh::no_username),
+    set(CONFIG, Any, "enable secret <line>", "Lösenordet för enable över SSH", ssh::enable_secret),
+    set(CONFIG, Any, "no enable secret", "Inget enable-lösenord", ssh::no_enable_secret),
+    cmd(CONFIG, Any, "ip ssh version <num>", "Ingen verkan: alltid version 2", ssh::ssh_version),
+    cmd(CONFIG, Any, "crypto key generate rsa", "Ingen verkan: Nätlabb skapar värdnycklarna", ssh::generate_key),
+    cmd(CONFIG, Any, "crypto key generate rsa modulus <num>", "Ingen verkan: Nätlabb skapar värdnycklarna", ssh::generate_key),
+    cmd(CONFIG, Any, "crypto key generate rsa general-keys modulus <num>", "Ingen verkan: Nätlabb skapar värdnycklarna", ssh::generate_key),
 
     // Gränssnitt.
     set(IF, Router, "ip address <ip> <ip> [secondary]", "Adress och nätmask", config::ip_address),
@@ -483,11 +499,9 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
 const UNSUPPORTED: &[(&str, &str)] = &[
     ("match length", "Paketlängden går inte att välja väg efter här."),
     ("ip address dhcp", "Välj DHCP på gränssnittet i inspektorn."),
-    ("enable secret", "Kommandoraden har inga lösenord."),
-    ("enable password", "Kommandoraden har inga lösenord."),
+    ("enable password", "Använd enable secret."),
     ("service", ""),
     ("banner", ""),
-    ("username", ""),
     ("aaa", ""),
     ("crypto", "VPN och IPsec ställs in i inspektorn."),
     ("snmp-server", "SNMP ställs in som tjänst i inspektorn."),
@@ -519,7 +533,7 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 /// Är raden ett känt kommando som saknas? Orden får vara förkortade.
 pub(crate) fn unsupported(mode: &Mode, words: Vec<String>) -> Option<&'static str> {
     if *mode == Mode::Line {
-        return Some("Linjer har inga inställningar här; exit går tillbaka.");
+        return Some("Linjer har bara login local och transport input; exit går tillbaka.");
     }
     UNSUPPORTED.iter().find_map(|(pattern, why)| {
         let p: Vec<&str> = pattern.split(' ').collect();

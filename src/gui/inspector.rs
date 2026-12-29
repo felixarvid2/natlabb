@@ -40,6 +40,8 @@ mod qos_ui;
 mod routing;
 #[path = "inspector_sr.rs"]
 mod sr_ui;
+#[path = "inspector_ssh.rs"]
+mod ssh_ui;
 #[path = "inspector_tunnel.rs"]
 mod tunnel;
 #[path = "inspector_voip.rs"]
@@ -79,6 +81,8 @@ pub struct InspectorInfo<'a> {
     pub k8s: &'a HashMap<String, Result<crate::k8s::Status, String>>,
     /// Gäst i någon annans ritning: det bara värden får ändra är skrivskyddat.
     pub guest: bool,
+    /// Portarna på 127.0.0.1 där SSH-servern lyssnar.
+    pub ssh_ports: &'a std::collections::BTreeMap<NodeId, u16>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -208,6 +212,8 @@ pub enum InspectorAction {
     OpenSdwan,
     /// Öppnar fönstret SIEM.
     OpenSiem,
+    /// Öppnar fönstret med gästportalens inloggade.
+    OpenPortal,
     OpenWireshark {
         link: LinkId,
         node: Option<NodeId>,
@@ -221,6 +227,8 @@ pub enum InspectorAction {
 
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
+#[path = "inspector_portal.rs"]
+mod portal_section;
 #[path = "inspector_sdwan.rs"]
 mod sdwan_section;
 #[path = "inspector_siem.rs"]
@@ -911,7 +919,9 @@ fn node_view(
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
                 ui.label(tr("Namn"));
-                ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                let old = n.name.clone();
+                let field = ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                crate::gui::watch_rename(ui.ctx(), &field, id, &old);
                 ui.end_row();
                 if label != kind.label() {
                     ui.label(tr("Sort"));
@@ -936,8 +946,12 @@ fn node_view(
         }
     }
     k8s_section::section(ui, topo, id, info, actions);
+    if !info.guest {
+        ssh_ui::section(ui, topo, id, info);
+    }
     flode_ui::section(ui, topo, id, info, actions);
     mat_ui::section(ui, topo, id, info, actions);
+    portal_section::section(ui, topo, id, actions);
     sdwan_section::section(ui, topo, id, actions);
     siem_section::section(ui, topo, id, actions);
     if let Some(n) = topo.node_mut(id) {
@@ -3009,6 +3023,7 @@ mod tests {
             let links: Vec<_> = topo.links.iter().map(|l| Selection::Link(l.id)).collect();
             for selection in nodes.into_iter().chain(links) {
                 let info = InspectorInfo {
+                    ssh_ports: &Default::default(),
                     guest: false,
                     applied: false,
                     status: &Default::default(),

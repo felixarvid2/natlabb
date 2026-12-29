@@ -783,6 +783,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DMVPN", n.ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", n.ns.phone.is_some()),
         ("IoT-enheter (MQTT)", n.ns.iot.is_some()),
+        ("gästportal", !n.ns.portals.is_empty()),
     ]
     .into_iter()
     .filter_map(|(what, has)| has.then_some(what))
@@ -834,6 +835,9 @@ pub fn export(t: &Topology) -> Bundle {
                 "{}: Grafanas datakälla och paneler (körs bara i Nätlabb)",
                 n.name
             ));
+        }
+        if std::mem::take(&mut n.ssh).enabled {
+            skipped.push(format!("{}: SSH-servern (körs bara i Nätlabb)", n.name));
         }
         if n.flow_export.take().is_some() {
             skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));

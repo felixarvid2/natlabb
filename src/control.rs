@@ -168,6 +168,41 @@ fn set_sdwan(t: &mut Topology, spec: Option<&SdwanSpec>) -> anyhow::Result<Strin
     Ok(format!("SD-WAN med {n} kontor."))
 }
 
+fn set_test(
+    t: &mut Topology,
+    id: Option<u32>,
+    name: Option<&str>,
+    check: Option<&crate::uppdrag::Check>,
+    enabled: Option<bool>,
+) -> anyhow::Result<String> {
+    use anyhow::{Context, anyhow};
+    let Some(id) = id else {
+        let check = check.context("Ett nytt test behöver check, det som ska gälla.")?;
+        let new = crate::labbtest::add(t, name.unwrap_or(""), check.clone()).map_err(anyhow::Error::msg)?;
+        let text = check.text();
+        if let Some(x) = t.tests.iter_mut().find(|x| x.id == new) {
+            x.enabled = enabled.unwrap_or(true);
+        }
+        return Ok(format!("La till test {new}: {text}"));
+    };
+    let x = t
+        .tests
+        .iter_mut()
+        .find(|x| x.id == id)
+        .ok_or_else(|| anyhow!("Det finns inget test med numret {id}."))?;
+    let mut new = x.clone();
+    if let Some(n) = name {
+        new.name = n.trim().to_string();
+    }
+    if let Some(c) = check {
+        new.check = c.clone();
+    }
+    new.enabled = enabled.unwrap_or(new.enabled);
+    crate::labbtest::valid(&new).map_err(anyhow::Error::msg)?;
+    *x = new;
+    Ok(format!("Ändrade test {id}."))
+}
+
 /// En ändring av ritningen. Enheter anges med namn, så att en AI kan använda dem.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -187,6 +222,23 @@ pub enum Edit {
     RenameDevice {
         name: String,
         new_name: String,
+    },
+    /// Lägg till ett labbtest, eller ändra det med `id`. Ett test påverkar aldrig bygget.
+    SetTest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        /// Eget namn. Tom text: målets text visas.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Vad som ska gälla. Krävs för ett nytt test.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<crate::uppdrag::Check>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+    },
+    /// Ta bort ett labbtest.
+    RemoveTest {
+        id: u32,
     },
     /// Flytta en enhet till en av datorerna i listan (`None` eller tom text:
     /// den här datorn). Datorer och deras ssh-mål läggs bara till av användaren.
@@ -345,6 +397,11 @@ pub enum Edit {
         priority: Option<u16>,
         /// Sekunder, 4-30. 0 = standard (15).
         forward_delay: Option<u8>,
+    },
+    /// Gästportalerna på en router: ersätter listan (tom tar bort dem).
+    SetPortals {
+        device: String,
+        portals: Vec<crate::gastportal::Portal>,
     },
     /// SD-WAN: ersätter hela nätet (`null` tar bort det). Enheterna anges med namn.
     SetSdwan {
@@ -709,6 +766,10 @@ pub enum Edit {
         /// flödesinsamlare. Tom `collector` stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flow_export: Option<FlowSettings>,
+        /// Bara router och switch: SSH till kommandoraden. `users` ersätter
+        /// listan; ett tomt eller dolt lösenord behåller det gamla.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ssh: Option<SshSettings>,
         /// Gör nodens första tjänst till en åtkomstgateway (zero trust) och
         /// ersätter dess användare och program.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -842,6 +903,52 @@ impl PromChange {
              neighbour_down => s.alerts.neighbour_down, loss_percent => s.alerts.loss_percent,
              latency_ms => s.alerts.latency_ms, for_secs => s.alerts.for_secs);
     }
+}
+
+/// Ändringen av SSH-inställningarna i `set_device`.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SshSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<crate::model::SshUser>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_secret: Option<String>,
+}
+
+/// Inställningarna efter ändringen, kontrollerade.
+fn ssh_settings(n: &crate::model::Node, s: &SshSettings) -> anyhow::Result<crate::model::Ssh> {
+    use anyhow::bail;
+    if !crate::ssh::supported(n.kind) {
+        bail!("SSH finns bara på routrar och switchar.");
+    }
+    let mut ssh = n.ssh.clone();
+    if let Some(on) = s.enabled {
+        ssh.enabled = on;
+    }
+    if let Some(users) = &s.users {
+        if users.len() > crate::ssh::USERS_MAX {
+            bail!("Högst {} SSH-användare.", crate::ssh::USERS_MAX);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for u in users {
+            if !crate::ssh::user_name_ok(&u.name) || !seen.insert(u.name.clone()) {
+                bail!("Ogiltigt eller dubbelt SSH-användarnamn.");
+            }
+            if !crate::ssh::password_ok(&u.password) || u.privilege > 15 {
+                bail!("SSH-användaren {} behöver ett lösenord och en nivå 0-15.", u.name);
+            }
+        }
+        ssh.users = users.clone();
+    }
+    if let Some(secret) = &s.enable_secret {
+        if !secret.is_empty() && !crate::ssh::password_ok(secret) {
+            bail!("Ogiltigt enable-lösenord.");
+        }
+        ssh.enable_secret = secret.clone();
+    }
+    Ok(ssh)
 }
 
 /// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
@@ -1112,6 +1219,15 @@ pub enum Request {
         #[serde(default)]
         engine: Option<Engine>,
     },
+    /// Kör labbtesterna (`data` = `labbtest::output::json`). Ändrar ingenting.
+    Test {
+        /// Bara mot ritningen, inte det byggda nätet.
+        #[serde(default)]
+        drawing_only: bool,
+        /// Testets nummer eller namn; utan körs alla påslagna.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<String>,
+    },
     /// SD-WAN-tunnlarnas mätvärden, vald väg per klass och byten (`data`).
     Sdwan,
     /// Noder, poddar och tjänster i det byggda Kubernetes-klustren (`data`).
@@ -1380,6 +1496,35 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             Ok(format!("Ändrade Kubernetes-klustret \"{cluster}\"."))
         }
         Edit::SetSdwan { sdwan } => set_sdwan(t, sdwan.as_ref()),
+        Edit::SetTest {
+            id,
+            name,
+            check,
+            enabled,
+        } => set_test(t, *id, name.as_deref(), check.as_ref(), *enabled),
+        Edit::RemoveTest { id } => {
+            let before = t.tests.len();
+            t.tests.retain(|x| x.id != *id);
+            if t.tests.len() == before {
+                bail!("Det finns inget test med numret {id}.");
+            }
+            Ok(format!("Tog bort test {id}."))
+        }
+        Edit::SetPortals { device, portals } => {
+            let id = find_node(t, device)?;
+            let n = t
+                .node_mut(id)
+                .filter(|n| n.kind == NodeKind::Router && n.creates_netns());
+            let Some(n) = n else {
+                anyhow::bail!("Gästportalen gäller en router, inte {device}.");
+            };
+            if portals.len() > crate::gastportal::MAX_PORTALS {
+                anyhow::bail!("Högst {} portaler per router.", crate::gastportal::MAX_PORTALS);
+            }
+            n.ns.forwarding |= !portals.is_empty();
+            n.ns.portals = portals.clone();
+            Ok(format!("{device} har {} gästportaler.", portals.len()))
+        }
         Edit::RemoveDevice { name } => {
             let id = find_node(t, name)?;
             t.remove_node(id);
@@ -1412,6 +1557,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Det finns redan en enhet som heter \"{new_name}\".");
             }
             t.node_mut(id).unwrap().name = new_name.to_string();
+            crate::labbtest::rename(t, name, new_name);
             if kind == NodeKind::External {
                 // Ett befintligt gränssnitt heter som noden.
                 for l in t.links.iter_mut() {
@@ -2541,6 +2687,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             syslog_server,
             syslog_tcp,
             flow_export,
+            ssh,
             service_zero_trust,
             service_community,
             service_targets,
@@ -2558,6 +2705,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if zero_trust.is_some() && !t.node(id).is_some_and(crate::model::Node::creates_netns) {
                 anyhow::bail!("En åtkomstgateway kräver en dator, server eller router.");
             }
+            let ssh = ssh
+                .as_ref()
+                .map(|s| ssh_settings(t.node(id).unwrap(), s))
+                .transpose()?;
             let flow = flow_export
                 .as_ref()
                 .map(|s| flow_settings(t, id, s))
@@ -3868,6 +4019,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(new) = ssh {
+                parts.push(if new.enabled {
+                    format!("SSH på ({} användare)", new.users.len())
+                } else {
+                    "SSH av".into()
+                });
+                n.ssh = new;
             }
             if let Some(on) = lldp {
                 if *on && !crate::lldp::supported(n.kind) {
@@ -6393,6 +6552,37 @@ mod tests {
 
     fn node<'a>(t: &'a Topology, name: &str) -> &'a crate::model::Node {
         t.nodes.iter().find(|n| n.name == name).unwrap()
+    }
+
+    #[test]
+    fn tester_laggs_till_andras_tas_bort_och_foljer_med_vid_namnbyte() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "pc", "name": "pc1"})).unwrap();
+        apply(&mut t, json!({"op": "add_device", "kind": "pc", "name": "pc2"})).unwrap();
+        let check = json!({"typ": "nar", "fran": "pc1", "till": "pc2"});
+        apply(&mut t, json!({"op": "set_test", "check": check, "name": "ett"})).unwrap();
+        assert_eq!((t.tests[0].id, t.tests[0].enabled), (1, true));
+        apply(&mut t, json!({"op": "set_test", "id": 1, "enabled": false})).unwrap();
+        assert!(!t.tests[0].enabled && t.tests[0].name == "ett");
+        apply(
+            &mut t,
+            json!({"op": "rename_device", "name": "pc1", "new_name": "kontor"}),
+        )
+        .unwrap();
+        assert!(t.tests[0].check.text().contains("kontor"));
+        // Utan check, okänt nummer och farliga värden nekas utan att ändra något.
+        let before = t.tests.clone();
+        for bad in [
+            json!({"op": "set_test"}),
+            json!({"op": "set_test", "id": 9, "enabled": true}),
+            json!({"op": "set_test", "check": {"typ": "nar", "fran": "kontor", "till": "-x"}}),
+            json!({"op": "remove_test", "id": 9}),
+        ] {
+            assert!(apply(&mut t, bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(t.tests, before);
+        apply(&mut t, json!({"op": "remove_test", "id": 1})).unwrap();
+        assert!(t.tests.is_empty());
     }
 
     #[test]

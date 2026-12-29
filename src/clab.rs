@@ -143,6 +143,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DMVPN", ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", ns.phone.is_some()),
         ("IoT-enheter (MQTT)", ns.iot.is_some()),
+        ("gästportal", !ns.portals.is_empty()),
         (
             "internetlänkar och regler",
             ns.wan.is_some() || !ns.policy.is_empty() || !ns.ip_policy.is_empty(),
@@ -270,6 +271,9 @@ pub fn export(t: &Topology) -> Export {
     let mut skipped = Vec::new();
     if !t.traffic.is_empty() {
         skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
+    }
+    for n in t.nodes.iter().filter(|n| n.ssh.enabled) {
+        skipped.push(format!("{}: SSH-servern (körs bara i Nätlabb)", n.name));
     }
     for n in t.nodes.iter().filter(|n| n.flow_export.is_some()) {
         skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));

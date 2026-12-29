@@ -592,6 +592,22 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Kör labbtesterna. Utgångskod 0: allt godkänt, 1: något underkänt, 2: gick inte att prova.
+    Test {
+        file: PathBuf,
+        /// Prova bara mot ritningen, inte det byggda nätet.
+        #[arg(long = "ritning")]
+        drawing_only: bool,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+        /// Skriv också resultatet som JUnit-XML.
+        #[arg(long, value_name = "UTFIL")]
+        junit: Option<PathBuf>,
+        /// Kör bara testet med det här numret eller namnet.
+        #[arg(long = "bara", value_name = "NAMN")]
+        only: Option<String>,
+    },
     /// SIEM: händelser och larm i det byggda nätet.
     Siem {
         file: PathBuf,
@@ -626,6 +642,14 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Kör SSH-servern för labbet utan fönster (Ctrl+C avslutar).
+    SshServer { file: PathBuf },
+    /// Reläet för SSH i en enhets namnrymd (startas av planen).
+    #[command(hide = true, name = "ssh-rela")]
+    SshRela {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: vidarekopplar 127.0.0.1 till Grafana i labbet.
     #[command(hide = true, name = "grafana-vidare")]
     GrafanaVidare {
@@ -651,6 +675,11 @@ enum Command {
     /// Intern: gör talet en IP-telefon skickar.
     #[command(hide = true, name = "telefon-ljud")]
     TelefonLjud { dir: String, number: String },
+    /// Gästportalen: inloggade gäster, frånkoppling och besökskoder.
+    Gastportal {
+        #[command(subcommand)]
+        cmd: GastportalCmd,
+    },
     /// Intern: IoT-enheternas klient och regelmotor i en namnrymd.
     #[command(hide = true, name = "iot-agent")]
     IotAgent { args: Vec<String> },
@@ -660,6 +689,49 @@ enum Command {
     /// Intern: skapar eller tar bort ett simulerat radiokort.
     #[command(hide = true, name = "wifi-radio")]
     WifiRadio { args: Vec<String> },
+}
+
+#[derive(Subcommand)]
+enum GastportalCmd {
+    /// Visa de inloggade gästerna i det byggda nätet (kräver sudo).
+    Lista {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Koppla från en gäst (kräver sudo).
+    KopplaFran {
+        file: PathBuf,
+        router: String,
+        adress: std::net::Ipv4Addr,
+    },
+    /// Skapa besökskoder och spara dem i filen. Bygg om efteråt.
+    Koder {
+        file: PathBuf,
+        router: String,
+        /// Gränssnittet, när routern har flera portaler.
+        #[arg(long = "granssnitt")]
+        iface: Option<String>,
+        /// Antal koder.
+        #[arg(long = "antal", default_value_t = 1)]
+        count: usize,
+        /// Koderna går bara att använda en gång.
+        #[arg(long = "engangs")]
+        single: bool,
+        /// Sista dagen koderna gäller, ÅÅÅÅ-MM-DD.
+        #[arg(long = "giltig-till", default_value = "")]
+        until: String,
+    },
+    /// Intern: portalens program i routerns namnrymd.
+    #[command(hide = true)]
+    Server { dir: String },
+    /// Intern: de inloggade som JSON.
+    #[command(hide = true)]
+    Visa { dir: String },
+    /// Intern: kopplar från en gäst.
+    #[command(hide = true)]
+    Koppla { dir: String, iface: String, ip: String },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -2038,12 +2110,32 @@ mod natlabb_cli {
             Command::MatvardenApi { args } => natlabb::matvarden::api::main(&args),
             Command::GrafanaForbered { args } => natlabb::matvarden::grafana::prepare_main(&args),
             Command::GrafanaVidare { args } => natlabb::matvarden::grafana::forward_main(&args),
+            Command::SshRela { args } => natlabb::ssh::relay::main(&args),
+            Command::SshServer { file } => natlabb::ssh::headless::run(&file),
             Command::Flode {
                 file,
                 minutes,
                 node,
                 json,
             } => flode(&file, minutes, node.as_deref(), json),
+            Command::Test {
+                file,
+                drawing_only,
+                json,
+                junit,
+                only,
+            } => {
+                // Fel ger också 2: ett skript ska kunna lita på att 1 betyder underkänt.
+                let code = lab_test(&file, drawing_only, json, junit.as_deref(), only.as_deref())
+                    .unwrap_or_else(|e| {
+                        eprintln!("Error: {}", trl(&format!("{e:#}")));
+                        2
+                    });
+                if code != 0 {
+                    std::process::exit(code.into());
+                }
+                Ok(())
+            }
             Command::Siem {
                 file,
                 alarms,
@@ -2062,6 +2154,7 @@ mod natlabb_cli {
                 json,
             } => zerotrust(&file, &probe, device.as_deref(), json),
             Command::IotAgent { args } => natlabb::iot::agent::main(&args),
+            Command::Gastportal { cmd } => gastportal(cmd),
             Command::Iot {
                 file,
                 to,
@@ -2345,6 +2438,65 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn gastportal(cmd: crate::GastportalCmd) -> anyhow::Result<()> {
+        use crate::GastportalCmd as C;
+        use natlabb::gastportal::{self, server};
+        let inner = |a: &[&str]| server::main(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let built = |t: &Topology| -> anyhow::Result<()> {
+            only_here(t, "Gästportalen")?;
+            if !is_root() {
+                bail!("Kör med sudo: sudo natlabb gastportal lista FIL");
+            }
+            Ok(())
+        };
+        match cmd {
+            C::Server { dir } => inner(&["server", &dir]),
+            C::Visa { dir } => inner(&["visa", &dir]),
+            C::Koppla { dir, iface, ip } => inner(&["koppla", &dir, &iface, &ip]),
+            C::Lista { file, json } => {
+                let t = load_checked(&file)?;
+                built(&t)?;
+                let guests = gastportal::live(&t, &run_in(&t))?;
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&guests)?);
+                } else {
+                    for line in gastportal::guest_lines(&guests) {
+                        say!("{}", trl(&line));
+                    }
+                }
+                Ok(())
+            }
+            C::KopplaFran { file, router, adress } => {
+                let t = load_checked(&file)?;
+                built(&t)?;
+                let guests = gastportal::live(&t, &run_in(&t))?;
+                let argv =
+                    gastportal::disconnect(&t, &guests, &router, adress).map_err(anyhow::Error::msg)?;
+                run_in(&t)(&argv)?;
+                say!("{adress} är frånkopplad.");
+                Ok(())
+            }
+            C::Koder {
+                file,
+                router,
+                iface,
+                count,
+                single,
+                until,
+            } => {
+                let mut t = Topology::load(&file)?;
+                let codes = gastportal::add_codes(&mut t, &router, iface.as_deref(), count, single, &until)
+                    .map_err(anyhow::Error::msg)?;
+                t.save(&file)?;
+                for c in codes {
+                    say!("{}", c);
+                }
+                say_err!("Sparade i filen. Bygg om nätet för att koderna ska gälla.");
+                Ok(())
+            }
+        }
+    }
+
     fn trafik(
         file: &std::path::Path,
         profile: Option<&str>,
@@ -2535,6 +2687,79 @@ mod natlabb_cli {
             }
         }
         Ok(())
+    }
+
+    fn lab_test(
+        file: &std::path::Path,
+        drawing_only: bool,
+        json: bool,
+        junit: Option<&std::path::Path>,
+        only: Option<&str>,
+    ) -> anyhow::Result<u8> {
+        use natlabb::labbtest::{self, Net, output, state};
+        let t = Topology::load(file)?;
+        let ids = only.map(|w| labbtest::matching(&t, w));
+        if let (Some(w), Some(ids)) = (only, &ids)
+            && ids.is_empty()
+        {
+            bail!("Inget test heter \"{w}\".");
+        }
+        if labbtest::selected(&t, ids.as_deref()).is_empty() {
+            bail!("Labbet har inga påslagna tester.");
+        }
+        if let Some(out) = junit
+            && std::fs::canonicalize(out).ok() == std::fs::canonicalize(file).ok()
+            && out.exists()
+        {
+            bail!("JUnit-filen får inte skriva över labbfilen.");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let run = |argv: &[String], timeout| match natlabb::allow::check(argv) {
+            Ok(()) => natlabb::speedtest::run_local(argv, timeout, &never),
+            Err(e) => natlabb::exec::Output {
+                code: None,
+                stdout: String::new(),
+                stderr: e,
+            },
+        };
+        let net = if drawing_only {
+            Net::Off
+        } else if natlabb::machines::used(&t) {
+            Net::Unavailable(
+                "Ett labb på flera datorer provas i programmets fönster, eller med --ritning.".into(),
+            )
+        } else if !labbtest::is_built(&t, &run) {
+            Net::Unavailable("Nätet är inte byggt.".into())
+        } else if !is_root() {
+            Net::Unavailable("Kör med sudo för att prova det byggda nätet.".into())
+        } else {
+            Net::Built {
+                applied: &t,
+                run: &run,
+            }
+        };
+        let tried_net = !matches!(net, Net::Off);
+        let results = labbtest::run(&t, ids.as_deref(), &net, Default::default());
+        let changes = state::record_file(file, &t, &results, tried_net);
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&output::json(&results, &changes))?
+            );
+        } else {
+            for line in output::lines(&results, &changes) {
+                println!("{line}");
+            }
+        }
+        if let Some(out) = junit {
+            let suite = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            std::fs::write(out, output::junit(&suite, &results))
+                .with_context(|| format!("kunde inte skriva {}", out.display()))?;
+        }
+        Ok(output::exit_code(&results))
     }
 
     fn report(

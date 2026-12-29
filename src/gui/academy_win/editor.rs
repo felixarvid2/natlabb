@@ -8,124 +8,12 @@ use eframe::egui::{self, Color32, RichText};
 
 use super::{AcademyAction, GREEN};
 use crate::assistant::mask;
+use crate::gui::check_form::CheckForm as Form;
+#[cfg(test)]
+use crate::gui::check_form::KINDS;
 use crate::klassrum::{self, exempel, forslag};
-use crate::model::{NodeKind, ServiceKind, Topology};
-use crate::uppdrag::{self, Aids, Check, Exercise, Graded, Proto, Protokoll, Question, Task};
-
-const KINDS: [&str; 14] = [
-    "Når",
-    "Når inte",
-    "Namn slås upp",
-    "Har adress",
-    "Accessport i VLAN",
-    "Trunk för VLAN",
-    "Har rutt",
-    "Tjänst körs",
-    "Antal enheter",
-    "Inga fel i ritningen",
-    "Går genom",
-    "Routinggrannar",
-    "DHCP-lån i intervall",
-    "HTTPS med giltigt certifikat",
-];
-
-/// Fälten för ett nytt mål.
-#[derive(Default)]
-struct Form {
-    kind: usize,
-    a: String,
-    b: String,
-    c: String,
-    port: String,
-    udp: bool,
-    device: usize,
-    service: usize,
-    count: u32,
-}
-
-impl Form {
-    fn check(&self) -> Result<Check, String> {
-        let a = self.a.trim().to_string();
-        let b = self.b.trim().to_string();
-        let c = self.c.trim().to_string();
-        let number = |s: &str, what: &str| {
-            s.parse::<u16>()
-                .map_err(|_| trf(format!("{what} ska vara ett tal.")))
-        };
-        Ok(match self.kind {
-            0 | 1 => Check::Nar {
-                fran: a,
-                till: b,
-                port: match self.port.trim() {
-                    "" => None,
-                    p => Some(number(p, tr("Porten"))?),
-                },
-                proto: if self.udp { Proto::Udp } else { Proto::Tcp },
-                byte: None,
-                ska: self.kind == 0,
-            },
-            2 => Check::Namn {
-                fran: a,
-                namn: b,
-                ip: c,
-            },
-            3 => Check::Adress {
-                enhet: a,
-                granssnitt: b,
-                nat: c,
-            },
-            4 => Check::Vlan {
-                enhet: a,
-                port: b,
-                vlan: number(&c, tr("VLAN"))?,
-            },
-            5 => Check::Trunk {
-                enhet: a,
-                port: b,
-                vlan: c
-                    .split(',')
-                    .map(|v| number(v.trim(), tr("VLAN")))
-                    .collect::<Result<_, _>>()?,
-            },
-            6 => Check::Rutt {
-                enhet: a,
-                mal: b,
-                via: c,
-            },
-            7 => Check::Tjanst {
-                enhet: a,
-                tjanst: ServiceKind::ALL[self.service.min(ServiceKind::ALL.len() - 1)],
-            },
-            8 => Check::Enhet {
-                slag: NodeKind::ALL[self.device.min(NodeKind::ALL.len() - 1)],
-                antal: self.count.max(1),
-            },
-            10 => Check::Vag {
-                fran: a,
-                till: b,
-                genom: c,
-            },
-            11 => Check::Granne {
-                enhet: a,
-                protokoll: if self.udp { Protokoll::Bgp } else { Protokoll::Ospf },
-                granne: b,
-            },
-            12 => {
-                let (forsta, sista) = c
-                    .split_once('-')
-                    .ok_or_else(|| tr("Ange intervallet som första-sista adressen.").to_string())?;
-                Check::Lan {
-                    enhet: a,
-                    granssnitt: b,
-                    forsta: forsta.trim().into(),
-                    sista: sista.trim().into(),
-                }
-            }
-            13 => Check::Https { fran: a, namn: b },
-            _ => Check::UtanFel,
-        })
-    }
-}
+use crate::model::Topology;
+use crate::uppdrag::{self, Aids, Check, Exercise, Graded, Question, Task};
 
 pub(super) struct Editor {
     pub(super) open: bool,
@@ -527,7 +415,7 @@ impl Editor {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        goal_form(ui, &mut self.form, &names);
+        self.form.ui(ui, &names);
         if ui.button(tr("Lägg till målet")).clicked() {
             match self.form.check() {
                 Ok(c) if task.goals.len() < uppdrag::MAX_GOALS => {
@@ -690,90 +578,6 @@ fn question_form(ui: &mut egui::Ui, task: &mut Task) {
         task.questions.push(Question {
             points: 1,
             ..Question::default()
-        });
-    }
-}
-
-fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("goal_kind")
-            .width(160.0)
-            .selected_text(tr(KINDS[f.kind.min(KINDS.len() - 1)]))
-            .show_ui(ui, |ui| {
-                for (i, k) in KINDS.iter().enumerate() {
-                    if ui.selectable_value(&mut f.kind, i, tr(k)).changed() {
-                        f.b.clear();
-                        f.c.clear();
-                    }
-                }
-            });
-        if f.kind <= 7 || f.kind >= 10 {
-            egui::ComboBox::from_id_salt("goal_a")
-                .width(120.0)
-                .selected_text(if f.a.is_empty() { tr("enhet") } else { &f.a })
-                .show_ui(ui, |ui| {
-                    for n in names {
-                        ui.selectable_value(&mut f.a, n.clone(), n);
-                    }
-                });
-        }
-    });
-    let labels: &[&str] = match f.kind {
-        0 | 1 => &[tr("Till (enhet eller adress)")],
-        2 => &[tr("Namn"), tr("Ska ge adressen")],
-        3 => &[tr("Gränssnitt"), tr("Nät (10.0.0.0/24)")],
-        4 => &[tr("Port"), tr("VLAN")],
-        5 => &[tr("Port"), tr("VLAN (10,20)")],
-        6 => &[tr("Till nätet"), tr("Via")],
-        10 => &[tr("Till (enhet eller adress)"), tr("Genom (enhet)")],
-        11 => &[tr("Grannen (enhet)")],
-        12 => &[tr("Gränssnitt"), tr("Adresser (första-sista)")],
-        13 => &[tr("Serverns namn eller adress")],
-        _ => &[],
-    };
-    for (i, label) in labels.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(*label);
-            let field = if i == 0 { &mut f.b } else { &mut f.c };
-            ui.add(egui::TextEdit::singleline(field).desired_width(140.0));
-        });
-    }
-    if f.kind <= 1 {
-        ui.horizontal(|ui| {
-            ui.label(tr("Port (tom = ping)"));
-            ui.add(egui::TextEdit::singleline(&mut f.port).desired_width(60.0));
-            ui.radio_value(&mut f.udp, false, tr("TCP"));
-            ui.radio_value(&mut f.udp, true, tr("UDP"));
-        });
-    }
-    if f.kind == 11 {
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut f.udp, false, "OSPF");
-            ui.radio_value(&mut f.udp, true, "BGP");
-        });
-    }
-    if f.kind == 7 {
-        egui::ComboBox::from_id_salt("goal_service")
-            .width(160.0)
-            .selected_text(tr(ServiceKind::ALL[f.service.min(14)].label()))
-            .show_ui(ui, |ui| {
-                for (i, k) in ServiceKind::ALL.iter().enumerate() {
-                    ui.selectable_value(&mut f.service, i, tr(k.label()));
-                }
-            });
-    }
-    if f.kind == 8 {
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("goal_device")
-                .width(160.0)
-                .selected_text(tr(NodeKind::ALL[f.device.min(8)].label()))
-                .show_ui(ui, |ui| {
-                    for (i, k) in NodeKind::ALL.iter().enumerate() {
-                        ui.selectable_value(&mut f.device, i, tr(k.label()));
-                    }
-                });
-            ui.label(tr("Minst"));
-            ui.add(egui::DragValue::new(&mut f.count).range(1..=uppdrag::MAX_NODES as u32));
         });
     }
 }

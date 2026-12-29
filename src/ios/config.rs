@@ -89,6 +89,10 @@ pub(super) fn nothing(_: &mut Env, _: &[String]) -> R {
 }
 
 pub(super) fn enable(e: &mut Env, _: &[String]) -> R {
+    // Över SSH kan det kräva lösenord; SSH-sessionen frågar.
+    if e.s.vty.is_some() && e.s.mode == Mode::User {
+        return Ok(Reply::Enable);
+    }
     e.s.mode = Mode::Priv;
     text("")
 }
@@ -138,11 +142,6 @@ fn leave_notes(e: &mut Env) -> R {
 
 pub(super) fn write(_: &mut Env, _: &[String]) -> R {
     Ok(Reply::Save)
-}
-
-pub(super) fn line(e: &mut Env, _: &[String]) -> R {
-    e.s.mode = Mode::Line;
-    text("")
 }
 
 // ---------------------------------------------------------------- globalt

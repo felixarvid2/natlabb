@@ -1,6 +1,7 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::bond::{self, BondMode};
+use crate::labbtest::LabTest;
 use crate::model::{
     Account, Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
     FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId,
@@ -9,6 +10,7 @@ use crate::model::{
     Vxlan, Zone,
 };
 use crate::qos::{Qos, QosClass, QosMatch, QosProto};
+use crate::uppdrag::Check;
 
 pub struct Template {
     pub id: &'static str,
@@ -132,6 +134,12 @@ pub fn all() -> Vec<Template> {
             title: "Zero trust med åtkomstgateway",
             description: "En anställd, en gäst och en administratör i samma nät, men bara rätt person på rätt dator kommer in i Intranät och Lön.",
             build: zerotrust,
+        },
+        Template {
+            id: "gastnat",
+            title: "Gästnät med inloggningsportal",
+            description: "Kontor och gästnät på samma router: gästen når bara ut efter en besökskod, och aldrig kontoret.",
+            build: gastnat,
         },
         Template {
             id: "overvakning",
@@ -374,6 +382,31 @@ pub fn all() -> Vec<Template> {
             build: acl,
         },
     ]
+}
+
+/// Mallens labbtester, utan egna namn så att texten följer språket.
+fn tests(t: &mut Topology, checks: Vec<Check>) {
+    t.tests = checks
+        .into_iter()
+        .zip(1..)
+        .map(|(check, id)| LabTest {
+            id,
+            name: String::new(),
+            check,
+            enabled: true,
+        })
+        .collect();
+}
+
+fn reaches(fran: &str, till: &str, port: Option<u16>, ska: bool) -> Check {
+    Check::Nar {
+        fran: fran.into(),
+        till: till.into(),
+        port,
+        proto: Default::default(),
+        byte: None,
+        ska,
+    }
 }
 
 /// Två trådlösa datorer och en kabelansluten server bakom en accesspunkt.
@@ -1587,6 +1620,19 @@ fn ospf() -> Topology {
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
         .into();
+    let neighbor = |a: &str, b: &str| Check::Granne {
+        enhet: a.into(),
+        protokoll: crate::uppdrag::Protokoll::Ospf,
+        granne: b.into(),
+    };
+    tests(
+        &mut t,
+        vec![
+            reaches("pc1", "pc2", None, true),
+            neighbor("r1", "r2"),
+            neighbor("r1", "r3"),
+        ],
+    );
     t
 }
 
@@ -2908,6 +2954,14 @@ fn brandvagg() -> Topology {
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
         .into();
+    tests(
+        &mut t,
+        vec![
+            reaches("pc1", "web1", Some(80), true),
+            reaches("pc1", "web1", None, false),
+            reaches("web1", "pc1", None, false),
+        ],
+    );
     t
 }
 
@@ -2974,6 +3028,14 @@ fn acl() -> Topology {
                från kontor och gast, och ping: den stoppas av det dolda deny any sist. Visa räknarna \
                med show access-lists i kommandoraden för r1."
         .into();
+    tests(
+        &mut t,
+        vec![
+            reaches("kontor", "web1", Some(80), true),
+            reaches("gast", "web1", Some(80), false),
+            reaches("kontor", "web1", None, false),
+        ],
+    );
     t
 }
 
@@ -3169,6 +3231,92 @@ fn zerotrust() -> Topology {
                 short_lived: false,
             })),
             ..Service::default()
+        }];
+    }
+    t
+}
+
+/// En router med ett kontorsnät och ett gästnät med portal (se
+/// `crate::gastportal`), och en server "på internet".
+fn gastnat() -> Topology {
+    use crate::gastportal::{Code, Method, Portal};
+    let mut t = Topology {
+        name: "Gästnät med inloggningsportal".into(),
+        notes: "Gästerna får adress av routern men kommer ingenstans förrän de har loggat in. Bygg nätet \
+                och öppna konsolen på gast-pc: curl http://www.exempel.test ger portalen. Logga in med \
+                koden KAFFE2345 i en webbläsare. Därefter når gästen webbservern men aldrig kontor-pc. Välj r1:s \
+                gränssnitt eth2 för att se inställningarna och de inloggade."
+            .into(),
+        ..Topology::default()
+    };
+    let web = node(&mut t, NodeKind::Pc, "internet", [640.0, 80.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [400.0, 180.0]);
+    let office = node(&mut t, NodeKind::Pc, "kontor-pc", [160.0, 80.0]);
+    let sw = node(&mut t, NodeKind::Switch, "gast-switch", [400.0, 320.0]);
+    let guest = node(&mut t, NodeKind::Pc, "gast-pc", [160.0, 320.0]);
+    let l = t.add_link(r1, web);
+    set(&mut t, l, r1, "eth0", Some("203.0.113.2/24"));
+    set(&mut t, l, web, "eth0", Some("203.0.113.10/24"));
+    let l = t.add_link(r1, office);
+    set(&mut t, l, r1, "eth1", Some("192.168.10.1/24"));
+    set(&mut t, l, office, "eth0", Some("192.168.10.10/24"));
+    let l = t.add_link(r1, sw);
+    set(&mut t, l, r1, "eth2", Some("192.168.20.1/24"));
+    set(&mut t, l, sw, "v-r1", None);
+    let l = t.add_link(guest, sw);
+    set(&mut t, l, guest, "eth0", None);
+    set(&mut t, l, sw, "v-gast", None);
+    end(&mut t, l, guest).dhcp = true;
+    if let Some(n) = t.node_mut(office) {
+        n.ns.gateway = "192.168.10.1".into();
+    }
+    if let Some(n) = t.node_mut(web) {
+        n.ns.services = vec![
+            Service {
+                page: "<h1>Webbservern på internet</h1>\n".into(),
+                ..Service::default()
+            },
+            Service {
+                kind: ServiceKind::Dns,
+                engine: ServiceEngine::Dnsmasq,
+                zones: vec![Zone {
+                    name: "exempel.test".into(),
+                    records: vec![DnsRecord {
+                        kind: DnsRecordKind::A,
+                        name: "www".into(),
+                        value: "203.0.113.10".into(),
+                        priority: 0,
+                    }],
+                    ..Zone::default()
+                }],
+                ..Service::default()
+            },
+        ];
+    }
+    let code = |c: &str, single: bool| Code {
+        code: c.into(),
+        single,
+        until: String::new(),
+    };
+    if let Some(n) = t.node_mut(r1) {
+        n.ns.forwarding = true;
+        n.ns.nat_iface = "eth0".into();
+        n.ns.firewall = true;
+        n.ns.dhcp_servers = vec![DhcpServer {
+            iface: "eth2".into(),
+            pool_start: "192.168.20.100".into(),
+            pool_end: "192.168.20.150".into(),
+            gateway: "192.168.20.1".into(),
+            dns: vec!["203.0.113.10".into()],
+            ..DhcpServer::default()
+        }];
+        n.ns.portals = vec![Portal {
+            iface: "eth2".into(),
+            method: Method::Code,
+            title: "Gästnätet".into(),
+            minutes: 240,
+            codes: vec![code("KAFFE2345", false), code("ENGANG77", true)],
+            ..Portal::default()
         }];
     }
     t
@@ -4136,6 +4284,7 @@ mod tests {
                 "vpn",
                 "ipsec-certifikat",
                 "zerotrust",
+                "gastnat",
                 "overvakning",
                 "portsecurity",
                 "raguard",

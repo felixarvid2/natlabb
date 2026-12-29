@@ -599,6 +599,12 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", &pid]));
         }
+        [_, crate::ssh::RELAY_COMMAND, dir, ..] => {
+            let pid = format!("{dir}/service.pid");
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), ns));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", &pid]));
+        }
         [_, crate::lldp::COMMAND, action @ ("start" | "stop"), id, ..] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("lldpd {id}"), None));
             if *action == "start" {
@@ -986,7 +992,10 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
-        ["sh", "-c", script, ..] if *script == crate::iot::broker::setup_script() => {
+        ["sh", "-c", script, ..]
+            if *script == crate::iot::broker::setup_script()
+                || *script == crate::gastportal::setup_script() =>
+        {
             // Skriptet skriver mäklarens konfiguration, användare och ACL.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
             i.res = Some(Resource::new(ResKind::File, dir, None));
@@ -995,7 +1004,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["sh", "-c", script, ..]
             if *script == crate::iot::broker::start_script()
-                || *script == crate::iot::device::start_script() =>
+                || *script == crate::iot::device::start_script()
+                || *script == crate::gastportal::start_script() =>
         {
             // Startskripten skriver pid-filen i katalogen. Regelmotorn hos
             // mäklaren slutar själv när mäklarens process är borta.

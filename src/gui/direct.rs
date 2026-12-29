@@ -21,6 +21,8 @@ pub(super) fn same_net(a: &Topology, b: &Topology) -> bool {
         t.traffic = Default::default();
         // Utredningens anteckningar byggs inte heller.
         t.siem_cases.clear();
+        // Labbtesterna beskriver nätet men byggs inte.
+        t.tests.clear();
         for n in &mut t.nodes {
             n.pos = [0.0, 0.0];
         }

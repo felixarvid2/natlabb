@@ -1266,6 +1266,30 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Gästportal
+
+En router kan ha en inloggningsportal (captive portal) på gränssnittet mot gästnätet, även på ett VLAN-undergränssnitt. Gästen får adress av DHCP och kan slå upp namn, men kommer ingenstans förrän den har godkänt villkoren, skrivit en besökskod eller loggat in med ett konto på en webbsida på routern. Markera routern, välj **+ Gästportal** och ställ in gränssnitt, sätt, rubrik, villkor, giltighetstid, tak på samtidiga gäster och koder (**Skapa 5 koder**, engångs eller flergångs, med valfritt slutdatum) eller konton. **Nås utan inloggning** är en lista med adresser och nät (inte namn). Mallen **Gästnät med inloggningsportal** har allt inkopplat: koden `KAFFE2345` och engångskoden `ENGANG77`.
+
+Portalen lyssnar på port 8880 på gästgränssnittet:
+
+- Vanlig HTTP (port 80) styrs om till portalen. HTTPS kan inte styras om utan certifikatfel, så port 443 och annan trafik nekas direkt (TCP reset eller ICMP). En gäst som bara surfar med HTTPS får därför öppna `http://` på valfri adress, eller portalens adress (`http://ROUTERNS_ADRESS:8880/`).
+- En inloggad gäst är adress **och** MAC-adress i en mängd i nftables med livstid. Tiden går ut även om portalens process har dött, och spärren sätts innan routern börjar vidarebefordra trafik.
+- En inloggad gäst når inte privata nät (kontoret) om inte **Även lokala nät** är ikryssat. Gäster når aldrig routerns andra tjänster, och IPv6 är helt stängt på gästgränssnittet.
+- Spärren ligger i en egen tabell (`inet natlabb_portal`). Brandväggens, NAT:ens och access-listornas regler gäller fortfarande: det som de nekar är nekat även för en inloggad gäst.
+- Webbservern kör som `nobody` utan några rättigheter. En liten root-process lägger till och tar bort i mängden och hämtar MAC-adressen ur kärnans granntabell. Fel kod fördröjs och ger paus efter fem försök. Koder och lösenord loggas aldrig.
+
+**Inloggade gäster** i egenskapspanelen visar vem som är inne och har **Koppla från**. Från terminalen:
+
+```bash
+sudo natlabb gastportal lista labb.json [--json]
+sudo natlabb gastportal koppla-fran labb.json r1 192.168.20.101
+natlabb gastportal koder labb.json r1 --antal 5 --engangs --giltig-till 2030-01-31
+```
+
+`koder` ändrar labbfilen; bygg om efteråt. På kommandoraden visar `show ip admission` samma lista, och portalens logg följer med till enhetens loggserver.
+
+Begränsningar: adress och MAC kan förfalskas av någon annan på samma nät, gäster på samma switch ser varandra (spärren gäller det som går genom routern), det finns ingen DHCP-annonsering av portalen (RFC 8910/8908 kräver HTTPS med betrott certifikat, så upptäckten sker genom HTTP-omstyrningen), konton kan inte prövas mot RADIUS eller LDAP, och borttagna koder loggar inte ut dem som redan är inne. En förbrukad engångskod går att använda igen om routern byggs om från grunden. Portalen går inte i delade labb över flera datorer och följer inte med i export till Ansible eller containerlab. Behöver `nft` och kärnans `nft_redir` och `nft_reject_inet`.
+
 ## Access-listor (ACL)
 
 Tillståndslösa listor på routrar, som på riktig utrustning. De är inte brandväggen: ett paket prövas för sig, så svaren måste också tillåtas (`established` för TCP, `echo-reply` för ping). En lista har ett nummer (1-99 och 1300-1999 standard, 100-199 och 2000-2699 extended) eller ett namn. Raderna prövas i tur och ordning, den första som matchar avgör, och sist finns ett dolt `deny any`. En lista utan rader, eller ett gränssnitt som pekar på en lista som inte finns, släpper igenom allt.
@@ -1628,6 +1652,27 @@ Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir r
 - **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
 - DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.
 - Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), automatisk adressering ger bara IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
+
+## Labbtester
+
+Skriv vad som ska gälla i labbet och prova allt på en gång: "pc1 ska nå webben på port 443", "gästnätet ska INTE nå servern", "trafiken ska gå genom r2". Fönstret **Labbtester** öppnas från menyn eller med Ctrl+K. Där lägger du till, ändrar, stänger av och kör tester, ett i taget eller alla. **Föreslå tester** ger förslag som beskriver hur nätet är nu (dator till gateway och tjänster, det som access-listor och brandvägg stoppar, routinggrannar), och du kryssar i vilka som ska läggas till. Med **Kör efter varje bygge** (avstängt från början) körs testerna några sekunder efter att ett bygge lyckats.
+
+Testerna har samma slag av mål som [uppdragen](#egna-uppdrag-och-prov): når och når inte (ping eller TCP-port), namn, väg, grannar, tjänst, rutt, adress, VLAN, DHCP-lån och HTTPS. De sparas i labbfilen (högst 200) och påverkar aldrig bygget. Byter en enhet namn följer testerna med. Tas en enhet bort står testet kvar och går inte att prova.
+
+Varje test provas mot ritningen och, när nätet är byggt, mot det byggda nätet. Utfallet är **godkänt**, **underkänt** (med en förklaring) eller **gick inte att prova**. Ritningen och nätet redovisas var för sig när något inte stämmer, eftersom skillnaden ofta är felet. Ett underkänt test provas en gång till efter tre sekunder. "Når inte" blir bara godkänt om båda ändarna finns, har sina adresser och har kortet uppe, och om kommandot gick att köra. Annars är det "gick inte att prova". Programmet visar också vad som **gick sönder sedan sist** och vad som **fungerar igen**. Senaste utfallet sparas i Nätlabbs tillståndskatalog, inte i labbfilen, och kommer med i [labbrapporten](#labbrapport). Ett underkänt test med avsändare och mål har knappen **Visa vägen**.
+
+I ett skript:
+
+```sh
+sudo natlabb apply labb.json --yes &&
+sudo natlabb test labb.json --junit resultat.xml
+```
+
+`natlabb test FIL [--ritning] [--json] [--junit UTFIL] [--bara NAMN]`. Utgångskoden är 0 när allt är godkänt, 1 när något är underkänt och 2 när något inte gick att prova (till exempel att nätet inte är byggt) eller vid fel. `--ritning` provar bara mot ritningen och behöver inte sudo. `--bara` tar ett nummer, ett namn eller en del av texten. Kör du som en annan användare än den som kör programmet sparas "sedan sist" för sig.
+
+Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen. Kommandon går inte att köra inne i en VM, så tester därifrån går inte att prova i nätet. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. "Når inte" på en port blir godkänt också när tjänsten inte kör; då står det vid testet att inget lyssnar på porten. Exporten till containerlab och Ansible tar inte med testerna.
+
+En AI-klient kör testerna med `natlabb_test` och lägger till och ändrar dem med `natlabb_edit` (`set_test`, `remove_test`), med samma godkännande som andra ändringar.
 
 ## Felsök nätet
 
@@ -2148,7 +2193,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 52 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 53 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2174,8 +2219,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 - **VLAN-namn**: `vlan 10` och `name Kontor`. Namnen syns i `show vlan brief`, inspektorn, verktygstipset på ritningen och rapporten.
 - **Policybaserad routing**: `route-map NAMN permit|deny SEQ` med `match ip address`, `match ip dscp`, `set ip next-hop`, `set ip default next-hop` och `set interface Null0`, och `ip policy route-map NAMN` på gränssnittet. `set ip next-hop` går före routingtabellen; `default next-hop` bara när bara standardrutten passar; `deny`, eller en rad utan `set`, ger vanlig routing. Raderna blir `ip rule` från prioritet 1000 och träffarna visas i `show route-map`. `match ip address` tar en eller flera [access-listor](#access-listor-acl). Saknas listan, eller använder den något som inte går att välja väg efter (`established`, ICMP-typ, DSCP, andra protokoll än tcp, udp och icmp, eller en gles mask), används klausulen inte och valideringen säger varför. `match length` stöds inte. BGP:s route-maps (från reglerna i inspektorn) är något annat och listas för sig.
 - **standby/vrrp** blir VRRP (som vid import): `ip`, `priority`, `preempt`, `timers` och `track`. Grupp 0 finns inte. I `show running-config` står de som kommentarer.
-- **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` säger att det inte finns några inloggade. `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
-- Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord för kommandoraden. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
+- **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` visar de inloggade över [SSH](#ssh-till-routrar-och-switchar) (i fönstret finns inga). `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
+- Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord på konsolen. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
 
 <!-- kommandon: genereras ur src/ios/table.rs; testet ios::tests::readme_tabellen_ar_aktuell kontrollerar -->
 | Kommando | Läge | Enhet | Vad det gör |
@@ -2190,7 +2235,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `do <line>` | alla config-lägen | båda | Kör ett kommando från # härifrån |
 | `write [memory]` | # | båda | Spara labbfilen |
 | `copy running-config startup-config` | # | båda | Spara labbfilen |
-| `terminal length <num>` | >, # | båda | Ingen verkan: allt visas på en gång |
+| `terminal length <num>` | >, # | båda | Rader per sida över SSH (0: allt på en gång) |
+| `terminal width <num>` | >, # | båda | Ingen verkan: raderna bryts inte |
 | `ping <host> [repeat <num>]` | >, # | båda | Skicka ICMP från enheten |
 | `traceroute <host>` | >, # | båda | Visa vägen till en adress |
 | `show version` | >, # | båda | Enheten och programmets version |
@@ -2240,6 +2286,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
+| `show ip admission` | >, # | router | Gästportalens inloggade |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
 | `show ipv6 nd raguard` | >, # | switch | RA Guard, DHCPv6 Guard och kastade paket |
@@ -2249,7 +2296,11 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip policy` | >, # | båda | Gränssnitten med ip policy |
 | `show clock` | >, # | båda | Datorns klocka |
 | `show users` | >, # | båda | Vem som är inloggad |
+| `show ssh` | >, # | båda | SSH-sessionerna |
+| `show ip ssh` | >, # | båda | Är SSH på? |
 | `show lldp` | >, # | båda | Är LLDP på? |
+| `show ipv6 interface` | >, # | båda | Se show ipv6 interface brief |
+| `show cdp` | >, # | båda | CDP finns inte i Nätlabb |
 | `show cdp neighbors` | >, # | båda | Grannar (LLDP, annars ritningens kablar) |
 | `show interfaces description` | >, # | båda | Portarnas läge och texter |
 | `show interfaces switchport` | >, # | switch | Portarnas VLAN-läge i ritningen |
@@ -2363,7 +2414,17 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `monitor session <num> source interface <if> [{rx\|tx\|both}]` | config | switch | Spegla en port |
 | `monitor session <num> destination interface <if>` | config | switch | Porten som får kopiorna |
 | `no monitor session <num>` | config | switch | Ta bort speglingen |
-| `line {console\|vty} <num> [<num>]` | config | båda | Linje (inget går att ställa in där) |
+| `line {console\|vty} <num> [<num>]` | config | båda | Linje (vty: inloggning över SSH) |
+| `login local` | config-line | båda | Ingen verkan: SSH frågar alltid efter en användare |
+| `transport input {ssh\|none}` | config-line | båda | SSH på eller av |
+| `username <name> [privilege <num>] {secret\|password} <line>` | config | båda | Användare för SSH (privilege 15 ger #) |
+| `no username <name>` | config | båda | Ta bort en användare |
+| `enable secret <line>` | config | båda | Lösenordet för enable över SSH |
+| `no enable secret` | config | båda | Inget enable-lösenord |
+| `ip ssh version <num>` | config | båda | Ingen verkan: alltid version 2 |
+| `crypto key generate rsa` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `crypto key generate rsa modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `crypto key generate rsa general-keys modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
 | `ip address <ip> <ip> [secondary]` | config-if | router | Adress och nätmask |
 | `no ip address` | config-if | router | Ta bort IPv4-adresserna |
 | `ipv6 address <prefix6>` | config-if | router | IPv6-adress med prefix |
@@ -2493,12 +2554,79 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `dns-server <ip> [<ip>]` | dhcp-config | router | Klienternas DNS-servrar |
 | `lease <num> [<num>] [<num>]` | dhcp-config | router | Lånetid: dagar, timmar, minuter |
 
+### SSH till routrar och switchar
+
+Samma kommandorad går att nå med `ssh`, **Netmiko** (`device_type="cisco_ios"`) och **Ansible** (`cisco.ios`, `network_cli`). Det är Nätlabbs egen server, inte OpenSSH: det finns inget skal på datorn bakom, och användarna finns bara i labbet.
+
+**Slå på.** Kryssa i **SSH** i inspektorn för en router eller switch och lägg till en användare med lösenord, eller på kommandoraden:
+
+```
+username admin privilege 15 secret ETT-BRA-LOSENORD
+enable secret ETT-TILL
+line vty 0 4
+ transport input ssh
+```
+
+Det finns inget standardlösenord, och `privilege 15` börjar direkt i `#`. En fil som bara öppnas startar ingenting: servern startar när du själv har slagit på SSH eller tryckt **Bygg** (F5). Utan fönster: `sudo natlabb ssh-server lab.json` (nätet ska vara byggt; Ctrl+C avslutar; att starta den godkänner filens användare).
+
+**Nå enheten.**
+
+- Från en dator i labbet: `ssh admin@10.0.0.1` (port 22 på någon av enhetens adresser). En switch nås på sitt SVI (`interface vlan N`).
+- Från den egna datorn: en port per enhet på 127.0.0.1, från 2201. Inspektorn visar den och **Kopiera exempel** ger färdig text.
+
+**Netmiko** (lösenordet i `NATLABB_SSH_PASSWORD`):
+
+```python
+import os
+from netmiko import ConnectHandler
+
+d = ConnectHandler(device_type="cisco_ios", host="10.66.0.1",
+    username="admin", password=os.environ["NATLABB_SSH_PASSWORD"])
+print(d.send_command("show ip interface brief"))
+d.send_config_set(["ip route 10.88.0.0 255.255.255.0 10.66.0.2"])
+d.save_config()
+```
+
+**Ansible**, `hosts.yml` och `play.yml`:
+
+```yaml
+all:
+  hosts:
+    sshr1:
+      ansible_host: 10.66.0.1
+      ansible_user: admin
+      ansible_password: "{{ lookup('env', 'NATLABB_SSH_PASSWORD') }}"
+      ansible_connection: ansible.netcommon.network_cli
+      ansible_network_os: cisco.ios.ios
+```
+
+```yaml
+- hosts: all
+  gather_facts: false
+  tasks:
+    - cisco.ios.ios_command:
+        commands: ["show ip interface brief", "show version"]
+    - cisco.ios.ios_config:
+        lines: ["ip route 10.77.0.0 255.255.255.0 10.66.0.2"]
+    - cisco.ios.ios_facts:
+        gather_subset: [default, interfaces]
+```
+
+Klienten frågar om värdnyckeln första gången; den sparas per labb och enhet i Nätlabbs tillståndskatalog, inte i labbfilen, så den är densamma efter ett nytt bygge. På en långsam dator kan Ansible behöva längre tidsgränser (`ANSIBLE_PERSISTENT_CONNECT_TIMEOUT`, `ANSIBLE_PERSISTENT_COMMAND_TIMEOUT`).
+
+**Ändringar** går samma väg som i fönstret: in i ritningen (ett ångra-steg per konfigurationsblock) och byggs i nätet. Statiska rutter läggs om utan att sessionen märker det. En ändring som bygger om själva enheten (eller kabeln sessionen går genom) bryter anslutningen. Bygger den om mycket, som ett namnbyte på en router med många kablar, frågar fönstret som vanligt först; klienten får besked direkt. Sitter enheten i ett nät som når datorns riktiga nät, eller är ändringen riskfylld, måste den godkännas i fönstret (och nekas av `ssh-server`). `write memory` sparar labbfilen.
+
+**Skydd.** Avstängt tills du slår på det. Bara lösenord, med två sekunders väntan efter fel, utelåsning efter fem fel från en adress (trettio på enheten) i fem minuter, högst fem sessioner per enhet, 30 sekunder att logga in och tio minuters tystnad. Ingen portvidarebefordran, agent, X11, sftp eller miljö. En session ändrar bara sin egen enhet. Reläet i enhetens namnrymd kör inte som root och kopierar bara byte; protokollet tolkas i Nätlabbs vanliga process. Inloggningar loggas i fliken Logg och till enhetens loggserver. Lösenorden står i labbfilen (dolda i utskrifter, rapporter och för assistenten): dela inte filen om de är hemliga.
+
+**Saknas.** Nycklar i stället för lösenord, `scp`, `loopback`-gränssnitt, enheter på andra datorer i ett delat labb, och SSH följer inte med till containerlab eller Ansible-exporten. `show version` säger ärligt att det är Nätlabb, så `ansible_net_model` är tom. `ios_facts` får inga IPv6-adresser.
+
 ## Kommandoraden
 
 ```
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
+sudo natlabb test FIL [--ritning]    # kör labbtesterna (utgångskod 0, 1 eller 2)
 sudo natlabb faulttest FIL --fel F --mellan A,B   # inför ett fel, mät avbrottet, återställ
 sudo natlabb data list               # sparade filer och brev
 sudo natlabb data clear LABB/ENHET   # ta bort dem (frågar först)

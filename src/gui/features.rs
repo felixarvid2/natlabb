@@ -1311,6 +1311,7 @@ impl App {
             Request::ListContainers { .. } => Some(tr("containrar").to_string()),
             Request::Kubernetes { .. } => Some("Kubernetes".to_string()),
             Request::Sdwan => Some("SD-WAN".to_string()),
+            Request::Test { .. } => Some(tr("labbtesterna").to_string()),
             _ => None,
         };
         if let Some(r) = read {
@@ -1361,7 +1362,7 @@ impl App {
             | Request::Flows { .. }
             | Request::ZeroTrust {}
             | Request::ZeroTrustProbe { .. } => self.ai_read(p),
-            Request::Siem { .. } => self.ai_read(p),
+            Request::Siem { .. } | Request::Test { .. } => self.ai_read(p),
             Request::Metrics { .. } => self.ai_read(p),
             Request::Netbox { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),

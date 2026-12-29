@@ -838,7 +838,7 @@ pub(crate) fn text_ok(what: &str, s: &str, max: usize) -> Result<()> {
     Ok(())
 }
 
-fn check_ok(c: &Check) -> Result<()> {
+pub(crate) fn check_ok(c: &Check) -> Result<()> {
     let names: Vec<&str> = match c {
         Check::Nar { fran, till, .. } => vec![fran, till],
         Check::Namn { fran, namn, ip } => vec![fran, namn, ip],

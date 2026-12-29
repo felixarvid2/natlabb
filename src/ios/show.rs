@@ -152,6 +152,14 @@ fn or_none(mut lines: Vec<String>, header: &str, empty: &str) -> String {
 
 pub(super) fn version(e: &mut Env, _: &[String]) -> R {
     let n = e.node();
+    if let Some(v) = &e.s.vty {
+        return text(super::ssh::version_text(
+            &n.name,
+            n.kind.label(),
+            v.uptime,
+            ifname::ports(e.ctx.topo, e.s.node).len(),
+        ));
+    }
     text(trf(format!(
         "Nätlabb {}, Kommandorad (IOS-lik)\nEnhet: {}, {}\nGränssnitt: {}\nNätet är {}.",
         env!("CARGO_PKG_VERSION"),
@@ -167,7 +175,13 @@ pub(super) fn version(e: &mut Env, _: &[String]) -> R {
 }
 
 pub(super) fn history(e: &mut Env, _: &[String]) -> R {
-    text(e.s.history.join("\n"))
+    text(
+        e.s.history
+            .iter()
+            .map(|l| super::masked(l))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 pub(super) fn running(e: &mut Env, _: &[String]) -> R {
@@ -1173,6 +1187,36 @@ pub(super) fn dhcp_bindings(e: &mut Env, _: &[String]) -> R {
             &format!("{:<16} {:<18} {}", "IP address", "Hardware address", "Hostname"),
             "Inga utdelade adresser.",
         ))
+    })
+}
+
+pub(super) fn admission(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    if !crate::gastportal::enabled(&l.n) {
+        return text("Ingen gästportal.");
+    }
+    let argv = crate::gastportal::in_ns(&l.n.name, crate::gastportal::show_argv(&l.n.name));
+    let head = format!(
+        "{:<12} {:<16} {:<18} {:<8} {}",
+        "Interface", "IP address", "Hardware address", "Method", "Left"
+    );
+    show(vec![argv], move |out| {
+        let guests: Vec<crate::gastportal::server::Guest> = out
+            .first()
+            .and_then(|o| o.as_ref().ok())
+            .and_then(|s| serde_json::from_str(s.trim()).ok())
+            .ok_or("Gästportalen svarar inte.")?;
+        let rows = guests
+            .iter()
+            .map(|g| {
+                let left = crate::gastportal::time_left(g.left);
+                format!(
+                    "{:<12} {:<16} {:<18} {:<8} {left}",
+                    g.iface, g.ip, g.mac, g.method
+                )
+            })
+            .collect();
+        Ok(or_none(rows, &head, "Inga gäster är inloggade."))
     })
 }
 

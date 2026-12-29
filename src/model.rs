@@ -145,6 +145,9 @@ pub struct Topology {
     /// Utredningen av SIEM:ets larm, se `crate::siem`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_cases: Vec<crate::siem::Case>,
+    /// Labbtesterna: det som ska gälla i labbet. Påverkar aldrig bygget, se `crate::labbtest`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<crate::labbtest::LabTest>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -168,6 +171,7 @@ impl Default for Topology {
             clusters: Vec::new(),
             sdwan: None,
             siem_cases: Vec::new(),
+            tests: Vec::new(),
             here: None,
         }
     }
@@ -1809,6 +1813,9 @@ pub struct Node {
     /// Mätvärden till Prometheus, se `crate::matvarden`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<crate::matvarden::Metrics>,
+    /// SSH till kommandoraden på routrar och switchar, se `crate::ssh`.
+    #[serde(default, skip_serializing_if = "Ssh::is_empty")]
+    pub ssh: Ssh,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -1827,6 +1834,44 @@ pub struct Node {
     /// Datorn noden ligger på (`Topology::machines`). `None` = den här.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<u32>,
+}
+
+/// SSH till kommandoraden: avstängt tills `enabled` sätts, och bara för
+/// de här användarna (se `crate::ssh`). Lösenorden är labbhemligheter.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Ssh {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<SshUser>,
+    /// Lösenordet för `enable` över SSH. Tomt = `enable` går inte för den
+    /// som inte redan har nivå 15.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub enable_secret: String,
+}
+
+impl Ssh {
+    pub fn is_empty(&self) -> bool {
+        *self == Ssh::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SshUser {
+    pub name: String,
+    #[serde(default)]
+    pub password: String,
+    /// 15 ger `#` direkt, lägre ger `>` (som `username ... privilege N`).
+    #[serde(default = "ssh_privilege", skip_serializing_if = "ssh_default_privilege")]
+    pub privilege: u8,
+}
+
+fn ssh_privilege() -> u8 {
+    1
+}
+
+fn ssh_default_privilege(v: &u8) -> bool {
+    *v == 1
 }
 
 /// Vilket containerprogram som kör containern.
@@ -2050,6 +2095,9 @@ pub struct NsConfig {
     /// Router advertisements och DHCPv6 per gränssnitt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ra: Vec<RaServer>,
+    /// Gästportal per gränssnitt, se `crate::gastportal`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub portals: Vec<crate::gastportal::Portal>,
     /// Namnservrarna i nodens egen `resolv.conf`. Planen skriver dem till
     /// `/etc/netns/<nod>/resolv.conf`, som `ip netns exec` använder i nodens
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
@@ -2232,6 +2280,7 @@ impl Default for NsConfig {
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
             ra: Vec::new(),
+            portals: Vec::new(),
             nameservers: Vec::new(),
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
@@ -3217,6 +3266,7 @@ impl Topology {
             appliance: Appliance::None,
             lldp: false,
             flow_export: None,
+            ssh: Default::default(),
             metrics: None,
             ns,
             switch: SwitchConfig::default(),
