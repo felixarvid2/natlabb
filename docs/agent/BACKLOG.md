@@ -1476,5 +1476,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) SSH till routrar och switchar: samma kommandorad som i fönstret, så att Netmiko och Ansible kan öva mot labbet.
   Egna användare per enhet, inget standardlösenord, avstängt från början. SSH-servern körs i Nätlabb som vanlig användare, och
   bara ett litet relä i enhetens namnrymd kör som root.
-- [ ] (claimed: claude) Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
+- [x] Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
+  Klart: VLAN per konto ur RADIUS-svaret (signaturen kontrolleras av tjänsten `nac-vakt`), MAC-inloggning, gäst- och nekad-VLAN
+  per port, fast MAC-adress, kommandorad, import, inspektor, rapport, ögonblicksbild och mallen `natatkomst`. Gränser: trunk,
+  röst-VLAN och QinQ går inte, bara IPv4-DHCP börjar om när porten öppnas, inloggningarna skickas inte till loggserver eller SIEM.
+  Riktigt test `tests/real_natatkomst.rs` (Linuxbrygga och Open vSwitch) och de gamla 802.1X-testerna körda på 6.8 och 7.0.
 - [ ] (claimed: claude) Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
