@@ -1901,7 +1901,7 @@ fn account_fields(
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut a.name)
-                        .desired_width(90.0)
+                        .desired_width(if vlan { 74.0 } else { 90.0 })
                         .hint_text(tr("namn")),
                 );
                 if full_name {
@@ -1913,7 +1913,7 @@ fn account_fields(
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut a.password)
-                        .desired_width(90.0)
+                        .desired_width(if vlan { 74.0 } else { 90.0 })
                         .password(true)
                         .hint_text(tr("lösenord")),
                 );
@@ -2041,21 +2041,23 @@ fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     let mut del = None;
     for (j, m) in s.mac_accounts.iter_mut().enumerate() {
         ui.push_id(("mac", id, i, j), |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut m.mac)
-                        .desired_width(120.0)
+                        .desired_width(135.0)
                         .hint_text("02:00:00:00:00:01"),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut m.name)
-                        .desired_width(70.0)
-                        .hint_text(tr("namn")),
-                );
-                vlan_value(ui, &mut m.vlan, tr("VLAN för enheten. 0 = portens eget"));
                 if ui.small_button("×").on_hover_text(tr("Ta bort")).clicked() {
                     del = Some(j);
                 }
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut m.name)
+                        .desired_width(135.0)
+                        .hint_text(tr("namn")),
+                );
+                vlan_value(ui, &mut m.vlan, tr("VLAN för enheten. 0 = portens eget"));
             });
         });
     }

@@ -39,6 +39,12 @@ const TICK: Duration = Duration::from_millis(500);
 /// Ett MAC-svar väntas så länge innan frågan skickas igen.
 const MAB_TIMEOUT: Duration = Duration::from_secs(3);
 const MAB_TRIES: u32 = 3;
+/// Efter ett kabelavbrott frågas datorn först efter så här lång tid, och sedan
+/// så här ofta så många gånger.
+const RENEW_FIRST: Duration = Duration::from_secs(2);
+const RENEW_AGAIN: Duration = Duration::from_secs(8);
+const RENEW_TRIES: u32 = 6;
+
 /// Efter en obesvarad MAC-fråga dröjer nästa försök så länge.
 const MAB_AGAIN: Duration = Duration::from_secs(10);
 
@@ -324,6 +330,9 @@ struct Port {
     link: bool,
     /// Stationer med 802.1X före ett kabelavbrott: de får en ny fråga.
     again: BTreeSet<String>,
+    /// Frågor efter ett kabelavbrott som datorn inte svarat på: (nästa försök,
+    /// antal försök kvar).
+    renew: BTreeMap<String, (Instant, u32)>,
     /// Nekanden som redan står i loggen.
     logged: BTreeMap<String, String>,
     dhcp: Option<JoinHandle<()>>,
@@ -572,6 +581,14 @@ fn poll<'a>(sockets: impl Iterator<Item = &'a UdpSocket>, timeout: Duration) {
     }
 }
 
+/// En station som `hostapd` känner till.
+struct Listed {
+    mac: String,
+    user: Option<String>,
+    /// Har datorn skickat några EAPOL-ramar?
+    answered: bool,
+}
+
 impl Vakt {
     fn cli(&self, i: usize, args: &[&str]) -> String {
         let ctrl = format!("{}/ctrl", self.args.dir);
@@ -592,7 +609,7 @@ impl Vakt {
     }
 
     /// Godkända stationer (och alla som pratat EAPOL) enligt `hostapd`.
-    fn stations(&self, i: usize) -> Vec<(String, Option<String>)> {
+    fn stations(&self, i: usize) -> Vec<Listed> {
         self.cli(i, &["list_sta"])
             .lines()
             .filter_map(crate::model::mac_normalized)
@@ -611,7 +628,8 @@ impl Vakt {
                             .take(64)
                             .collect()
                     });
-                (mac, user)
+                let answered = value("dot1xAuthEapolFramesRx=").is_some_and(|n| n.trim() != "0");
+                Listed { mac, user, answered }
             })
             .collect()
     }
@@ -817,7 +835,32 @@ impl Vakt {
         }
         self.mab_pending.retain(|_, q| q.port != i);
         self.ports[i].stations.clear();
+        self.ports[i].renew.clear();
         self.ports[i].logged.clear();
+    }
+
+    /// Frågar om en dator som inte svarat sedan kabeln kom tillbaka.
+    fn renew(&mut self, i: usize, listed: &[Listed], now: Instant) {
+        let due: Vec<(String, u32)> = self.ports[i]
+            .renew
+            .iter()
+            .filter(|(_, (at, _))| now >= *at)
+            .map(|(m, (_, left))| (m.clone(), *left))
+            .collect();
+        for (mac, left) in due {
+            let known = listed.iter().find(|l| l.mac == mac);
+            if left == 0 || known.is_some_and(|l| l.user.is_some() || l.answered) {
+                self.ports[i].renew.remove(&mac);
+                continue;
+            }
+            // En station `hostapd` redan har frågas om; `new_sta` gör då inget.
+            if known.is_some() {
+                self.cli(i, &["raw", "EAPOL_REAUTH", &mac]);
+            } else {
+                self.cli(i, &["new_sta", &mac]);
+            }
+            self.ports[i].renew.insert(mac, (now + RENEW_AGAIN, left - 1));
+        }
     }
 
     /// Ett varv för en port.
@@ -838,19 +881,21 @@ impl Vakt {
             self.ports[i].link = true;
             for mac in std::mem::take(&mut self.ports[i].again) {
                 // `hostapd` frågar datorn vem den är, så att den loggar in igen.
-                let answer = self.cli(i, &["new_sta", &mac]);
-                eprintln!("DEBUG new_sta {mac}: {answer}");
+                // Först en stund efter att länken kommit upp, och sedan om tills
+                // datorn svarar.
+                self.ports[i].renew.insert(mac.clone(), (now + RENEW_FIRST, RENEW_TRIES));
                 let mut s = Station::new(now);
                 s.eapol = true;
                 self.ports[i].stations.insert(mac, s);
             }
         }
         let listed = self.stations(i);
+        self.renew(i, &listed, now);
         let p = &mut self.ports[i];
         for s in p.stations.values_mut() {
             s.user = None;
         }
-        for (mac, user) in listed {
+        for Listed { mac, user, .. } in listed {
             let s = p.stations.entry(mac).or_insert_with(|| Station::new(now));
             s.eapol = true;
             s.user = user;
@@ -1153,6 +1198,7 @@ fn run(args: Args) -> anyhow::Result<()> {
             open: BTreeMap::new(),
             link: true,
             again: BTreeSet::new(),
+            renew: BTreeMap::new(),
             logged: BTreeMap::new(),
             dhcp: None,
             dhcp_again: false,
