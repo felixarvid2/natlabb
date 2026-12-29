@@ -3088,8 +3088,18 @@ fn static_route<'a>(n: &Node, r: &'a crate::model::Route, verb: &'a str) -> Opti
     Some(a)
 }
 
+/// Samma plats i kärnans routtabell: där får bara en statisk rutt plats.
+fn route_slot(r: &crate::model::Route) -> (&str, &str) {
+    let dest = match r.dest.trim() {
+        "0.0.0.0/0" => "default",
+        "default" if is_v6(&r.via) => "::/0",
+        d => d,
+    };
+    (dest, r.vrf.as_str())
+}
+
 /// Ändrade statiska rutter på routrar som inte byggs om: de borttagna tas
-/// bort, de nya läggs in.
+/// bort, de nya läggs in, och det som en borttagen rutt skymde kommer tillbaka.
 fn route_changes(old: &Topology, new: &Topology, ids: &[NodeId]) -> Vec<Cmd> {
     let mut c = Vec::new();
     for id in ids {
@@ -3100,12 +3110,33 @@ fn route_changes(old: &Topology, new: &Topology, ids: &[NodeId]) -> Vec<Cmd> {
             continue;
         }
         let ns = Some(n.name.as_str());
-        for r in o.ns.routes.iter().filter(|r| !n.ns.routes.contains(r)) {
+        let gone: Vec<_> = o.ns.routes.iter().filter(|r| !n.ns.routes.contains(r)).collect();
+        for r in &gone {
             if let Some(a) = static_route(o, r, "del") {
                 c.push(ign(in_ns(ns, &a)));
             }
         }
-        for r in n.ns.routes.iter().filter(|r| !o.ns.routes.contains(r)) {
+        let freed: HashSet<_> = gone.iter().map(|r| route_slot(r)).collect();
+        for (gw, slot) in [(&n.ns.gateway, "default"), (&n.ns.gateway6, "::/0")] {
+            let gw = gw.trim();
+            if !gw.is_empty() && !(n.ns.disable_ipv6 && is_v6(gw)) && freed.contains(&(slot, "")) {
+                c.push(in_ns(
+                    ns,
+                    &["ip", "route", "replace", "default", "via", gw, "proto", "static"],
+                ));
+            }
+        }
+        // En ny rutt får inte heller skymma den som står sist med samma mål.
+        let added: HashSet<_> =
+            n.ns.routes
+                .iter()
+                .filter(|r| !o.ns.routes.contains(r))
+                .map(route_slot)
+                .collect();
+        for r in &n.ns.routes {
+            if !freed.contains(&route_slot(r)) && !added.contains(&route_slot(r)) {
+                continue;
+            }
             if let Some(a) = static_route(n, r, "replace") {
                 c.push(in_ns(ns, &a));
             }

@@ -629,3 +629,35 @@ fn statiska_rutter_bygger_inte_om_routern() {
         crate::allow::check(&c.argv).unwrap();
     }
 }
+
+/// Två rutter med samma mål skriver över varandra i kärnan. Tas den som vann
+/// bort ska den andra, eller standardgatewayen, komma tillbaka.
+#[test]
+fn en_borttagen_rutt_lamnar_plats_at_den_den_skymde() {
+    let (mut old, r1, _) = lab();
+    let route = |dest: &str, via: &str| crate::model::Route {
+        dest: dest.into(),
+        via: via.into(),
+        ..Default::default()
+    };
+    let ns = &mut old.node_mut(r1).unwrap().ns;
+    ns.gateway = "10.0.0.5".into();
+    ns.routes = vec![
+        route("10.9.0.0/16", "10.0.0.2"),
+        route("10.9.0.0/16", "10.0.0.3"),
+        route("0.0.0.0/0", "10.0.0.4"),
+        route("10.8.0.0/16", "10.0.0.2"),
+    ];
+    let mut new = old.clone();
+    new.node_mut(r1).unwrap().ns.routes =
+        vec![route("10.9.0.0/16", "10.0.0.2"), route("10.8.0.0/16", "10.0.0.2")];
+    assert_eq!(
+        lines(&plan::diff_plan(&old, &new, &opts())),
+        [
+            "ip netns exec r1 ip route del 10.9.0.0/16 via 10.0.0.3 proto static",
+            "ip netns exec r1 ip route del 0.0.0.0/0 via 10.0.0.4 proto static",
+            "ip netns exec r1 ip route replace default via 10.0.0.5 proto static",
+            "ip netns exec r1 ip route replace 10.9.0.0/16 via 10.0.0.2 proto static",
+        ]
+    );
+}

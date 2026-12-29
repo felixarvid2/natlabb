@@ -44,6 +44,9 @@ const IDLE: Duration = Duration::from_secs(600);
 const OUTPUT_WAIT: Duration = Duration::from_secs(60);
 /// Förbindelser på en gång, och oinloggade från en och samma adress.
 const CONNECTIONS_MAX: usize = 32;
+/// Platser som bara den egna datorn får använda, så att labbet inte kan
+/// stänga ute den.
+const LOCAL_EXTRA: usize = 8;
 const PENDING_PER_ADDRESS: usize = 8;
 /// Så länge väntar en session på programmet.
 const ASK_WAIT: Duration = Duration::from_secs(120);
@@ -700,7 +703,10 @@ where
 {
     {
         let mut open = lock(&door.shared.open);
-        if open.0 >= CONNECTIONS_MAX || open.1.iter().filter(|a| **a == from).count() >= PENDING_PER_ADDRESS {
+        let extra = if from.is_loopback() { LOCAL_EXTRA } else { 0 };
+        if open.0 >= CONNECTIONS_MAX + extra
+            || open.1.iter().filter(|a| **a == from).count() >= PENDING_PER_ADDRESS
+        {
             return;
         }
         open.0 += 1;

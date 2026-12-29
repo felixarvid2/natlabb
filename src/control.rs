@@ -828,8 +828,6 @@ impl PromChange {
     }
 }
 
-/// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
-/// eller får standardvärdet när exporten läggs till.
 /// Ändringen av SSH-inställningarna i `set_device`.
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -876,6 +874,8 @@ fn ssh_settings(n: &crate::model::Node, s: &SshSettings) -> anyhow::Result<crate
     Ok(ssh)
 }
 
+/// Flödesexporten som den anges i `Edit::SetDevice`. Fält som saknas lämnas,
+/// eller får standardvärdet när exporten läggs till.
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FlowSettings {
