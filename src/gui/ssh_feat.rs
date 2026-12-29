@@ -20,6 +20,15 @@ const SYSLOG_MAX: u32 = 20;
 
 type Answer = Sender<Result<String, String>>;
 
+/// En ändring som väntar på användarens svar.
+struct Pending {
+    by: By,
+    edits: Vec<crate::control::Edit>,
+    note: String,
+    /// Enhetens SSH-inställningar när ändringen begärdes.
+    ssh: crate::model::Ssh,
+}
+
 pub(in crate::gui) struct SshState {
     running: Option<(Server, std::sync::Arc<Broker>, Receiver<Ask>)>,
     config: Config,
@@ -29,7 +38,10 @@ pub(in crate::gui) struct SshState {
     groups: HashMap<(u64, u32), Topology>,
     /// Ändringar som byggs.
     waiting: Vec<(Answer, Topology, String, Instant)>,
-    pending: VecDeque<(By, Vec<crate::control::Edit>, String)>,
+    pending: VecDeque<Pending>,
+    /// Användaren byggde något vars SSH inte är godkänt: de här enheterna, så
+    /// som de var då.
+    confirm: Vec<crate::model::Node>,
     syslog: (Instant, u32),
     /// Katalogen för värdnycklarna.
     keys: Option<std::path::PathBuf>,
@@ -48,6 +60,7 @@ impl Default for SshState {
             groups: HashMap::new(),
             waiting: Vec::new(),
             pending: VecDeque::new(),
+            confirm: Vec::new(),
             syslog: (Instant::now(), 0),
             keys,
         }
@@ -55,10 +68,67 @@ impl Default for SshState {
 }
 
 impl App {
-    /// Användaren byggde: det som ritningen har får serveras.
-    pub(super) fn ssh_built_by_user(&mut self) {
+    /// Nätet ska byggas. SSH som användaren inte har ställt in själv (ur en
+    /// öppnad fil, från en gäst eller AI:n) serveras först efter en fråga.
+    pub(super) fn ssh_build_asked(&mut self) {
         let lab = self.journal_key();
-        self.ssh.approvals.all(&lab, &self.topo);
+        self.ssh.confirm = self
+            .topo
+            .nodes
+            .iter()
+            .filter(|n| crate::ssh::active(n) && !self.ssh.approvals.has(&lab, n))
+            .cloned()
+            .collect();
+    }
+
+    /// Svaret på frågan: precis det som visades godkänns.
+    fn ssh_confirm(&mut self, yes: bool) {
+        let shown = std::mem::take(&mut self.ssh.confirm);
+        if yes {
+            let lab = self.journal_key();
+            self.ssh.approvals.nodes(&lab, &shown);
+        }
+    }
+
+    fn ssh_confirm_dialog(&mut self, ctx: &egui::Context) {
+        if self.ssh.confirm.is_empty() {
+            return;
+        }
+        let mut choice = None;
+        egui::Window::new(tr("Tillåta SSH?"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.label(tr(
+                    "Du har inte ställt in de här inloggningarna själv. De kommer från filen, en gäst eller AI:n. Den som kan lösenordet får ändra enheten.",
+                ));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for n in &self.ssh.confirm {
+                        let users: Vec<String> = n
+                            .ssh
+                            .users
+                            .iter()
+                            .map(|u| format!("{} ({})", crate::ssh::clean_name(&u.name), u.privilege))
+                            .collect();
+                        ui.monospace(format!("{}: {}", n.name, users.join(", ")));
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Tillåt SSH")).clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button(tr("Bygg utan SSH")).clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+        if let Some(yes) = choice {
+            self.ssh_confirm(yes);
+        }
     }
 
     /// Användaren ändrade ritningen själv.
@@ -80,6 +150,7 @@ impl App {
         self.ssh_serve(ctx);
         self.ssh_asks(ctx);
         self.ssh_waiting(ctx);
+        self.ssh_confirm_dialog(ctx);
         self.ssh_dialog(ctx);
     }
 
@@ -222,6 +293,13 @@ impl App {
         note: String,
         reply: Answer,
     ) {
+        // Den kan ha kopplats ner medan ändringen låg i kön.
+        if let Some((_, broker, _)) = &self.ssh.running
+            && !broker.alive(by.session)
+        {
+            let _ = reply.send(Err(tr(crate::ssh::server::ENDED).into()));
+            return;
+        }
         let (new, out) = match self.ssh_change(&by, &edits, &note) {
             Ok(x) => x,
             Err(e) => {
@@ -243,7 +321,12 @@ impl App {
             let answer = if self.ssh.pending.len() >= PENDING_MAX {
                 "% För många ändringar väntar redan på godkännande.".to_string()
             } else {
-                self.ssh.pending.push_back((by, edits, note));
+                let ssh = self
+                    .topo
+                    .node(by.device)
+                    .map(|n| n.ssh.clone())
+                    .unwrap_or_default();
+                self.ssh.pending.push_back(Pending { by, edits, note, ssh });
                 format!("% {why} Ändringen väntar på godkännande i Nätlabbs fönster.")
             };
             let _ = reply.send(Err(trl(&answer).into_owned()));
@@ -349,10 +432,19 @@ impl App {
 
     /// Användarens svar på den äldsta väntande ändringen.
     fn ssh_decide(&mut self, yes: bool) {
-        let Some((by, edits, note)) = self.ssh.pending.pop_front() else {
+        let Some(Pending { by, edits, note, ssh }) = self.ssh.pending.pop_front() else {
             return;
         };
         if !yes {
+            return;
+        }
+        // En ändring av användarna skickar hela listan: en som tagits bort
+        // under tiden fick annars komma tillbaka.
+        if self.topo.node(by.device).is_none_or(|n| n.ssh != ssh) {
+            self.message(
+                tr("Ändringen gjordes inte"),
+                tr("Enhetens SSH-inställningar har ändrats sedan ändringen begärdes."),
+            );
             return;
         }
         match self.ssh_change(&by, &edits, &note) {
@@ -365,7 +457,7 @@ impl App {
     }
 
     fn ssh_dialog(&mut self, ctx: &egui::Context) {
-        let Some((by, _, _)) = self.ssh.pending.front() else {
+        let Some(Pending { by, .. }) = self.ssh.pending.front() else {
             return;
         };
         let device = self.topo.node(by.device).map_or("?", |n| n.name.as_str());
@@ -526,6 +618,17 @@ mod tests {
         );
         app.ssh_decide(true);
         assert_eq!(app.topo.node(r1).unwrap().ns.routes.len(), 1);
+
+        // Tas en användare bort under tiden kommer den inte tillbaka.
+        lines(
+            &mut app,
+            &ctx,
+            r1,
+            &["enable", "conf t", "username eva privilege 15 secret hemligt2"],
+        );
+        app.topo.node_mut(r1).unwrap().ssh.users.clear();
+        app.ssh_decide(true);
+        assert!(app.topo.node(r1).unwrap().ssh.users.is_empty());
     }
 
     #[test]
@@ -534,8 +637,29 @@ mod tests {
         app.backend = Backend::Direct;
         app.applied = Some(app.topo.clone());
         assert!(app.ssh_wanted().devices.is_empty());
-        app.ssh_built_by_user();
+        // Att bygga ställer bara frågan.
+        app.build();
+        assert_eq!(app.ssh.confirm.len(), 1);
+        assert!(app.ssh_wanted().devices.is_empty());
+        app.ssh_confirm(false);
+        assert!(app.ssh.confirm.is_empty() && app.ssh_wanted().devices.is_empty());
+        app.build();
+        // En användare som kommer till efter frågan ingår inte i svaret.
+        let mut more = app.topo.clone();
+        more.nodes[0].ssh.users.push(SshUser {
+            name: "gast".into(),
+            password: "gast".into(),
+            privilege: 15,
+        });
+        let asked = std::mem::replace(&mut app.topo, more.clone());
+        app.applied = Some(more);
+        app.ssh_confirm(true);
+        assert!(app.ssh_wanted().devices.is_empty());
+        app.applied = Some(asked.clone());
+        app.topo = asked;
         assert_eq!(app.ssh_wanted().devices.len(), 1);
+        app.build();
+        assert!(app.ssh.confirm.is_empty());
         app.backend = Backend::DryRun;
         assert!(app.ssh_wanted().devices.is_empty());
     }
@@ -564,7 +688,8 @@ mod tests {
         app.backend = Backend::Direct;
         app.exec = None;
         app.applied = Some(app.topo.clone());
-        app.ssh_built_by_user();
+        app.ssh_build_asked();
+        app.ssh_confirm(true);
         app.ssh_serve(&ctx);
         let port = app.ssh.served.ports[&r1];
 

@@ -1,4 +1,4 @@
-//! Vilka SSH-inställningar användaren själv har slagit på eller byggt. En
+//! Vilka SSH-inställningar användaren själv har ställt in eller sagt ja till. En
 //! labbfil kan komma från någon annan, så en enhet serveras inte förrän
 //! just dess inställningar (med användare och lösenord) är godkända här.
 
@@ -79,10 +79,15 @@ impl Approvals {
         }
     }
 
-    /// Allt i ritningen (användaren tryckte Bygg eller startade servern).
+    /// Allt i ritningen (användaren startade servern för filen).
     pub fn all(&mut self, lab: &str, t: &Topology) {
+        self.nodes(lab, &t.nodes);
+    }
+
+    /// Precis de här enheterna, med de inställningar de har här.
+    pub fn nodes(&mut self, lab: &str, nodes: &[Node]) {
         let mut changed = false;
-        for n in &t.nodes {
+        for n in nodes {
             changed |= self.set(lab, n);
         }
         if changed {

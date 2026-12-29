@@ -498,3 +498,59 @@ fn fast_mac_satts_bara_i_namnrymden_och_byggs_om() {
     let plan = plan::build_plan(&with, &PlanOptions::default());
     assert!(!plan.cmds().any(|c| c.argv.iter().any(|a| a.starts_with("01:00"))));
 }
+
+#[test]
+fn ett_svar_utan_message_authenticator_kastas() {
+    let request = [7u8; 16];
+    // Samma svar med rätt MD5-signatur men utan attributet (Blast-RADIUS).
+    let mut p = vec![2u8, 5, 0, 20];
+    p.extend_from_slice(&request);
+    let mut data = p.clone();
+    data.extend_from_slice(b"hemlis");
+    let auth = md5(&data);
+    p[4..20].copy_from_slice(&auth);
+    assert!(!Packet::parse(&p).unwrap().verify_reply(&request, "hemlis"));
+}
+
+#[test]
+fn vakten_och_switchskriptet_ror_inte_datorns_kort() {
+    let (t, sw, _) = lab(NodeKind::Switch);
+    let n = t.node(sw).unwrap();
+    let start = start_argv(&t, n);
+    let c = dot1x::config(n).unwrap();
+    let setup = dot1x::switch_setup_argv(&t, n, &c, &dot1x::port_devices(&t, n));
+    for argv in [&start, &setup] {
+        assert_eq!(crate::allow::check(argv), Ok(()));
+        // Samma kommando med loopback, som alltid är skyddat, i portens ställe.
+        let port = &port_specs(&t, n)[0].name;
+        let bad: Vec<String> = argv
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if i < 4 {
+                    a.clone()
+                } else {
+                    a.replace(port.as_str(), "lo")
+                }
+            })
+            .collect();
+        assert_ne!(&bad, argv);
+        let e = crate::allow::check(&bad).unwrap_err();
+        assert!(e.contains("skyddat"), "{e}");
+    }
+}
+
+#[test]
+fn radiusfilerna_far_bara_ha_planens_innehall() {
+    let (t, _, radius) = lab(NodeKind::Switch);
+    let n = t.node(radius).unwrap();
+    let dir = crate::services::paths(&n.name, 0).dir;
+    let b64 = crate::services::base64;
+    for (name, text) in crate::radius::files(&t, n, 0) {
+        assert!(crate::radius::content_ok(&dir, &name, &b64(&text)), "{name}");
+        if name == "radiusd.conf" || name == "clients.conf" {
+            let more = format!("{text}modules {{\n  exec x {{\n    program = \"/bin/id\"\n  }}\n}}\n");
+            assert!(!crate::radius::content_ok(&dir, &name, &b64(&more)), "{name}");
+        }
+    }
+}

@@ -19,7 +19,7 @@
 //! ```
 //!
 //! Inget startar av att en fil öppnas: en enhet serveras först när användaren
-//! har byggt eller slagit på den ([`approve`]).
+//! själv har ställt in SSH eller svarat ja på frågan vid Bygg ([`approve`]).
 
 pub mod approve;
 pub mod cli;
@@ -345,6 +345,16 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
 /// Färdiga exempel att klistra in. Lösenorden står aldrig med. Skripten går
 /// mot porten på den egna datorn om den är känd.
 pub fn examples(name: &str, user: &str, address: Option<Ipv4Addr>, port: Option<u16>) -> String {
+    // Texten klistras in i en terminal, och namnen kan komma ur en fil.
+    let user = if user_name_ok(user) { user } else { "admin" };
+    let name = if name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        name
+    } else {
+        "enhet"
+    };
     let mut out = String::new();
     if let Some(p) = port {
         out.push_str(&format!("# Från den här datorn\nssh -p {p} {user}@127.0.0.1\n"));

@@ -198,6 +198,20 @@ impl Station {
     }
 }
 
+/// Finns det plats för `mac` bland portens stationer? När det är fullt får den
+/// äldsta som inte är med längre (`keep`) lämna sin plats.
+fn make_room(stations: &mut BTreeMap<String, Station>, mac: &str, keep: impl Fn(&String) -> bool) -> bool {
+    if stations.len() < MAX_STATIONS || stations.contains_key(mac) {
+        return true;
+    }
+    let old = stations
+        .iter()
+        .filter(|(m, _)| !keep(m))
+        .min_by_key(|(_, s)| s.first)
+        .map(|(m, _)| m.clone());
+    old.is_some_and(|m| stations.remove(&m).is_some())
+}
+
 /// Vad en station gör anspråk på.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Claim {
@@ -897,7 +911,13 @@ impl Vakt {
         for s in p.stations.values_mut() {
             s.user = None;
         }
+        let current: BTreeSet<String> = listed.iter().map(|l| l.mac.clone()).collect();
         for Listed { mac, user, .. } in listed {
+            if !make_room(&mut p.stations, &mac, |m| {
+                current.contains(m) || p.open.contains_key(m)
+            }) {
+                continue;
+            }
             let s = p.stations.entry(mac).or_insert_with(|| Station::new(now));
             s.eapol = true;
             s.user = user;
@@ -927,7 +947,18 @@ impl Vakt {
         for mac in ask {
             self.ask_mab(i, mac, now);
         }
-        let replies = self.replies.lock().map(|r| r.clone()).unwrap_or_default();
+        let known = &self.ports[i].stations;
+        let replies = self
+            .replies
+            .lock()
+            .map(|mut r| {
+                // Svar för adresser som inte längre följs.
+                if r.len() > MAX_PENDING {
+                    r.retain(|(port, mac), _| *port != i || known.contains_key(mac));
+                }
+                r.clone()
+            })
+            .unwrap_or_default();
         let mut claims: Vec<(u64, String, Claim)> = Vec::new();
         let p = &mut self.ports[i];
         for (mac, s) in &mut p.stations {
@@ -1283,4 +1314,25 @@ fn run(args: Args) -> anyhow::Result<()> {
         vakt.status(i);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stationerna_har_ett_tak() {
+        let start = Instant::now();
+        let mut all = BTreeMap::new();
+        for i in 0..100u64 {
+            let mac = format!("02:00:00:00:00:{i:02x}");
+            // Den första är inne och ska vara kvar hela tiden.
+            if make_room(&mut all, &mac, |m| m.ends_with(":00")) {
+                all.insert(mac, Station::new(start + Duration::from_secs(i)));
+            }
+            assert!(all.len() <= MAX_STATIONS);
+        }
+        assert!(all.contains_key("02:00:00:00:00:00") && all.contains_key("02:00:00:00:00:63"));
+        assert!(!make_room(&mut all, "02:00:00:00:01:00", |_| true));
+    }
 }

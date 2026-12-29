@@ -348,7 +348,13 @@ pub fn start_argv(t: &Topology, sw: &Node) -> Vec<String> {
 
 /// Är argumenten efter `natlabb nac-vakt` de som planen ger?
 pub fn args_ok(args: &[String]) -> bool {
-    matches!(args.split_first(), Some((a, rest)) if a == "start" && Args::parse(rest).is_some())
+    start_args(args).is_some()
+}
+
+/// Argumenten efter `natlabb nac-vakt start`, om de är av planens form.
+pub fn start_args(args: &[String]) -> Option<Args> {
+    let (a, rest) = args.split_first()?;
+    (a == "start").then(|| Args::parse(rest)).flatten()
 }
 
 // ------------------------------------------------------------ läget

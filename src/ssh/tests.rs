@@ -270,6 +270,9 @@ fn exemplen_saknar_losenord() {
         s.contains("NATLABB_SSH_PASSWORD") && !s.contains("hemligt"),
         "{s}"
     );
+    // Namn ur en fientlig fil hamnar aldrig i en text som klistras in.
+    let bad = examples("r1\ntouch x", "a\ntouch y", None, Some(2201));
+    assert!(!bad.contains("touch"), "{bad}");
 }
 
 // ---------------------------------------------------------------- kommandoraden
@@ -593,11 +596,48 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         channel.request_shell(true).await.unwrap();
         let mut other = config.clone();
         other.devices[0].users = vec![user("bob", "annat", 1)];
+        assert!(broker.session_count() > 0);
         server.set(other);
+        // Redan när svaret kommit gäller sessionen inte längre: det som låg i
+        // kön görs inte.
+        assert_eq!(broker.session_count(), 0);
+        let late = By {
+            session: 1,
+            block: 1,
+            device: r1,
+            user: "admin".into(),
+            peer: "127.0.0.1".into(),
+            line: String::new(),
+        };
+        assert_eq!(
+            broker.apply(&late, Vec::new(), String::new()),
+            Err(server::ENDED.into())
+        );
+        assert_eq!(broker.save(&late), Err(server::ENDED.into()));
         let gone = tokio::time::timeout(Duration::from_secs(10), async {
             while channel.wait().await.is_some() {}
         });
         gone.await.expect("sessionen levde kvar");
+
+        // Lägre nivå, eller en ny enable secret för den som behöver den.
+        for (old, new) in [
+            (("bob", 15, ""), ("bob", 1, "")),
+            (("bob", 1, "gammal"), ("bob", 1, "ny")),
+        ] {
+            let with = |(name, level, secret): (&str, u8, &str)| {
+                let mut c = config.clone();
+                c.devices[0].users = vec![user(name, "annat", level)];
+                c.devices[0].enable_secret = secret.into();
+                c
+            };
+            server.set(with(old));
+            let mut c = connect(port).await;
+            assert!(c.authenticate_password("bob", "annat").await.unwrap().success());
+            server.set(with(old));
+            assert_eq!(broker.session_count(), 1);
+            server.set(with(new));
+            assert_eq!(broker.session_count(), 0);
+        }
     });
     let socket = socket_path(uid, &device.name);
     assert!(std::path::Path::new(&socket).exists());

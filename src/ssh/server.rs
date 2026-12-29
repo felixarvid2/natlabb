@@ -50,6 +50,8 @@ const LOCAL_EXTRA: usize = 8;
 const PENDING_PER_ADDRESS: usize = 8;
 /// Så länge väntar en session på programmet.
 const ASK_WAIT: Duration = Duration::from_secs(120);
+/// Svaret till en session som har kopplats ner.
+pub const ENDED: &str = "% Sessionen är avslutad.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -210,11 +212,27 @@ struct View {
     exec: Option<Executor>,
 }
 
+/// Det sessionen loggade in med. Ändras något av det är den inte giltig längre.
+#[derive(Clone)]
+struct Login {
+    user: SshUser,
+    enable_secret: String,
+}
+
+impl Login {
+    /// Gäller inloggningen fortfarande? `enable secret` spelar bara roll för
+    /// den som behöver det för att få `#`.
+    fn holds(&self, cfg: &DeviceCfg) -> bool {
+        cfg.users.contains(&self.user)
+            && (self.user.privilege >= 15 || self.enable_secret == cfg.enable_secret)
+    }
+}
+
 struct Live {
     id: u64,
+    login: Login,
     device: NodeId,
     line: usize,
-    user: String,
     peer: String,
     used: Instant,
 }
@@ -278,15 +296,15 @@ impl Broker {
     }
 
     /// Ger sessionen en ledig linje, om det finns någon.
-    fn open(&self, device: NodeId, user: &str, peer: &str) -> Option<u64> {
+    fn open(&self, device: NodeId, login: Login, peer: &str) -> Option<u64> {
         let mut list = lock(&self.sessions);
         let line = (0..SESSIONS_MAX).find(|l| !list.iter().any(|s| s.device == device && s.line == *l))?;
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         list.push(Live {
             id,
+            login,
             device,
             line,
-            user: user.into(),
             peer: peer.into(),
             used: Instant::now(),
         });
@@ -295,6 +313,17 @@ impl Broker {
 
     fn close(&self, id: u64) {
         lock(&self.sessions).retain(|s| s.id != id);
+    }
+
+    /// Är sessionen kvar? En ändring från en session som har kopplats ner görs
+    /// aldrig, även om den redan låg i kön.
+    pub fn alive(&self, id: u64) -> bool {
+        lock(&self.sessions).iter().any(|s| s.id == id)
+    }
+
+    /// Glöm sessionerna vars enhet, användare eller lösenord inte finns kvar.
+    fn prune(&self, devices: &[DeviceCfg]) {
+        lock(&self.sessions).retain(|s| devices.iter().any(|d| d.node == s.device && s.login.holds(d)));
     }
 
     fn touch(&self, id: u64) {
@@ -329,6 +358,9 @@ impl Host for Broker {
     }
 
     fn apply(&self, by: &By, edits: Vec<Edit>, note: String) -> Result<String, String> {
+        if !self.alive(by.session) {
+            return Err(tr(ENDED).into());
+        }
         let (reply, rx) = channel();
         self.ask(Ask::Apply {
             by: by.clone(),
@@ -340,6 +372,9 @@ impl Host for Broker {
     }
 
     fn save(&self, by: &By) -> Result<String, String> {
+        if !self.alive(by.session) {
+            return Err(tr(ENDED).into());
+        }
         let (reply, rx) = channel();
         self.ask(Ask::Save {
             by: by.clone(),
@@ -355,7 +390,7 @@ impl Host for Broker {
             .filter(|s| s.device == by.device)
             .map(|s| ios::VtyRow {
                 line: s.line,
-                user: s.user.clone(),
+                user: s.login.user.name.clone(),
                 peer: s.peer.clone(),
                 idle: if s.id == by.session {
                     0
@@ -683,6 +718,8 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, stat
                 Err(e) => errors.push(e),
             }
         }
+        // Innan svaret: den som frågar vet sedan att återkallade sessioner är slut.
+        shared.broker.prune(&config.devices);
         let _ = reply.send(Served {
             ports: served.iter().map(|(id, d)| (*id, d.port)).collect(),
             errors,
@@ -712,8 +749,7 @@ where
         open.0 += 1;
         open.1.push(from);
     }
-    // Användaren och lösenordet som loggade in.
-    let authed: Arc<Mutex<Option<(String, String)>>> = Arc::default();
+    let authed: Arc<Mutex<Option<Login>>> = Arc::default();
     let handler = Connection {
         door: door.clone(),
         from,
@@ -761,9 +797,7 @@ where
                     let now = cfg.borrow_and_update();
                     match (&*now, &*lock(&login_of)) {
                         (None, _) => true,
-                        (Some(c), Some((name, password))) => {
-                            !c.users.iter().any(|u| u.name == *name && u.password == *password)
-                        }
+                        (Some(c), Some(login)) => !login.holds(c),
                         (Some(_), None) => false,
                     }
                 };
@@ -773,7 +807,10 @@ where
             }
         } => {}
     }
-    pending(&shared);
+    // Efter en lyckad inloggning är adressen redan borttagen.
+    if lock(&login_of).is_none() {
+        pending(&shared);
+    }
     lock(&shared.open).0 -= 1;
 }
 
@@ -786,7 +823,7 @@ struct Connection {
     user: String,
     channel: Option<Channel<Msg>>,
     rows: u32,
-    authed: Arc<Mutex<Option<(String, String)>>>,
+    authed: Arc<Mutex<Option<Login>>>,
     enable_secret: String,
 }
 
@@ -838,12 +875,17 @@ async fn shell(
     // Skrivs innan utskriften stängs, så att utgångsstatusen alltid är känd då.
     let status = Arc::new(AtomicU64::new(0));
     let result = status.clone();
+    let alive = broker.clone();
     std::thread::spawn(move || {
         let mut out = |b: Vec<u8>| {
             let _ = output.blocking_send(b);
         };
         if let Some(command) = command {
             for line in command.lines().take(100) {
+                // Resten av raderna körs inte när sessionen har brutits.
+                if !alive.alive(session) {
+                    break;
+                }
                 let (text, close) = cli.exec(line);
                 out(text.into_bytes());
                 if close {
@@ -930,14 +972,18 @@ impl Handler for Connection {
             broker.log(node, user, self.from, What::Denied);
             return Ok(Auth::reject());
         };
-        let Some(id) = broker.open(node, &found.name, &self.from.to_string()) else {
+        let login = Login {
+            user: found.clone(),
+            enable_secret: cfg.enable_secret.clone(),
+        };
+        let Some(id) = broker.open(node, login.clone(), &self.from.to_string()) else {
             return Ok(Auth::reject());
         };
         self.session = Some(id);
         self.privilege = found.privilege;
         self.user = found.name.clone();
         self.enable_secret = cfg.enable_secret.clone();
-        *lock(&self.authed) = Some((found.name.clone(), found.password.clone()));
+        *lock(&self.authed) = Some(login);
         let mut open = lock(&self.door.shared.open);
         if let Some(i) = open.1.iter().position(|a| *a == self.from) {
             open.1.swap_remove(i);

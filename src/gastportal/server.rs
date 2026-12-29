@@ -288,6 +288,10 @@ fn answer(cfg: &Config, line: &str) -> String {
                 if max > 0 && !elements.iter().any(|e| e.ip == ip) && elements.len() >= max {
                     return Ok("fullt".into());
                 }
+                // En adress hör till en dator i taget, annars räknas samma gäst
+                // flera gånger i mängden men en gång mot taket.
+                let old: Vec<&Element> = elements.iter().filter(|e| e.ip == ip && e.mac != mac).collect();
+                remove(&p.iface, &old)?;
                 let secs = u64::from(p.minutes()) * 60;
                 nft(&add_script(&p.iface, ip, &mac, secs))?;
                 format!("ok {secs} {mac}")

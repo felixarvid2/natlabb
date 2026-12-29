@@ -95,8 +95,8 @@ impl<'a> Packet<'a> {
     }
 
     /// Är svaret signerat av den som kan hemligheten, för frågan med
-    /// `request`-autentiseraren? Message-Authenticator kontrolleras om den
-    /// finns med.
+    /// `request`-autentiseraren? Message-Authenticator måste finnas: utan den
+    /// går ett svar att förfalska på vägen (Blast-RADIUS, CVE-2024-3596).
     pub fn verify_reply(&self, request: &[u8; 16], secret: &str) -> bool {
         let mut signed = self.raw.to_vec();
         signed[4..20].copy_from_slice(request);
@@ -107,7 +107,6 @@ impl<'a> Packet<'a> {
         }
         let found: Vec<_> = self.attrs().filter(|a| a.0 == MESSAGE_AUTHENTICATOR).collect();
         match found[..] {
-            [] => true,
             [(_, value, at)] if value.len() == 16 => {
                 signed[at..at + 16].fill(0);
                 hmac_md5(secret.as_bytes(), &signed) == value

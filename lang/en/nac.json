@@ -1,4 +1,6 @@
 {
+  "nätåtkomst": "network access",
+  "{} är inte den som planen skriver": "{} is not the one the plan writes",
  "natlabb får bara köras som RSTP-, nätåtkomst-, snooping- eller LLDP-tjänsten med planens argument": "natlabb may only run as the RSTP, network access, snooping or LLDP service with the plan's arguments",
  "mab, guest_vlan, fail_vlan och mab_wait sätts på en port i en switch.": "mab, guest_vlan, fail_vlan and mab_wait are set on a switch port.",
  "mab_wait ska vara 0 till 600 sekunder.": "mab_wait must be 0 to 600 seconds.",
