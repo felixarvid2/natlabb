@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.14.0
 
 - **Labbtester:** skriv vad som ska gälla i labbet, till exempel att kontoret når webben och att gästnätet inte gör det. Prova allt med ett klick eller `natlabb test`, mot ritningen och det byggda nätet, och se vad som gick sönder sedan sist. Nätlabb föreslår tester utifrån ritningen, och skript kan läsa JSON, JUnit och utgångskoden.
 - **Gästportal på routern:** gäster får adress och DNS men släpps ut först när de har godkänt villkoren, skrivit en besökskod eller loggat in på en webbsida. Var och en släpps ut en viss tid och når inte de lokala näten. Fönstret "Inloggade gäster", `natlabb gastportal`, `show ip admission` och ny mall: `gastnat`.
