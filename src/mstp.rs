@@ -129,8 +129,8 @@ pub fn check(t: &Topology, out: &mut Vec<Problem>) {
 
 // ------------------------------------------------------------ summan
 
-/// MD5 (RFC 1321). Bara för regionens summa, inget hemligt.
-fn md5(data: &[u8]) -> [u8; 16] {
+/// MD5 (RFC 1321). För regionens summa och RADIUS-signaturer (`crate::nac`).
+pub(crate) fn md5(data: &[u8]) -> [u8; 16] {
     const S: [[u32; 4]; 4] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
     let mut h: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     let mut msg = data.to_vec();

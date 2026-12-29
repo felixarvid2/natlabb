@@ -560,6 +560,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        [_, crate::nac::COMMAND, "start", dir, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::dot1x::stop_script(),
+                crate::dot1x::STOP_NAME,
+                dir,
+            ]));
+        }
         [_, crate::rstpd::COMMAND, action @ ("start" | "stop"), id, ..] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("rstpd {id}"), None));
             if *action == "start" {

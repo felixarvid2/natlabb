@@ -686,6 +686,7 @@ fn set_device(
         service_groups: None,
         service_shares: None,
         service_radius_secret: None,
+        service_mac_accounts: None,
         service_ring_group: None,
         phone_number: None,
         phone_name: None,
@@ -817,6 +818,11 @@ fn edit_iface(
         dot1x: None,
         dot1x_identity: None,
         dot1x_password: None,
+        mab: None,
+        mab_wait: None,
+        guest_vlan: None,
+        fail_vlan: None,
+        mac: None,
         wifi: None,
         wifi_password: None,
         wifi_ssid: None,
@@ -911,6 +917,11 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         dot1x: None,
         dot1x_identity: None,
         dot1x_password: None,
+        mab: None,
+        mab_wait: None,
+        guest_vlan: None,
+        fail_vlan: None,
+        mac: None,
         wifi: None,
         wifi_password: None,
         wifi_ssid: None,
@@ -4515,8 +4526,10 @@ pub fn resolve_target_live(
 
 /// Följer vägen från `from` till `to` (nodnamn eller adress).
 pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
-    // Telefonernas röst-VLAN, och datorn bakom en telefon, som de byggs.
-    let view = crate::voip::analysis(t);
+    // Telefonernas röst-VLAN, och datorn bakom en telefon, som de byggs, och
+    // portar med nätåtkomst efter användare i det VLAN de väntas få.
+    let voice = crate::voip::analysis(t);
+    let view = crate::nac::analysis(&voice);
     let t: &Topology = &view;
     // Ett program bakom en åtkomstgateway: klient, gateway och backend.
     if let Some(r) = zt::trace(t, from, to, live) {
@@ -4569,7 +4582,7 @@ pub fn reply_blocked_after_nat(
 /// (`ct state established`), så de prövas inte på vägen tillbaka. Svarspaketet
 /// får heller ingen egen svarsväg.
 pub fn trace_reply(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
-    trace_with(t, from, to, live, true)
+    trace_with(&crate::nac::analysis(t), from, to, live, true)
 }
 
 fn trace_with(
@@ -4780,7 +4793,9 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             ),
         );
     }
-    let view = crate::voip::analysis(t);
+    // Portar med nätåtkomst efter användare står i det VLAN de väntas få.
+    let voice = crate::voip::analysis(t);
+    let view = crate::nac::analysis(&voice);
     // Varje bond är en enda kabel.
     let logical = crate::bond::logical(&view);
     let t: &Topology = &logical;

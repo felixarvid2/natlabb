@@ -449,3 +449,31 @@ fn utskriften_av_en_l3_switch_med_route_map_gar_att_lasa_in() {
     let name = &t.node(sw).unwrap().name;
     assert_eq!(node(&back.topo, name).switch.vlan_names[&10], "Kontor");
 }
+
+#[test]
+fn natatkomst_pa_portar_foljer_med() {
+    let dir = std::env::temp_dir().join(format!("natlabb-nac-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sw1.txt");
+    std::fs::write(
+        &file,
+        "hostname sw1\n!\ninterface GigabitEthernet0/1\n switchport mode access\n \
+         authentication port-control auto\n dot1x pae authenticator\n mab\n \
+         authentication event no-response action authorize vlan 99\n \
+         authentication event fail action authorize vlan 98\n!\nend\n",
+    )
+    .unwrap();
+    let got = load(std::slice::from_ref(&file));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let got = got.unwrap();
+    let sw = node(&got.topo, "sw1");
+    let port = got
+        .topo
+        .links_of(sw.id)
+        .find_map(|l| l.ends_for(sw.id).filter(|(m, _)| m.iface.dot1x))
+        .map(|(m, _)| m.iface.clone())
+        .unwrap_or_else(|| panic!("ingen port med 802.1X: {:?}", got.report.lines()));
+    let nac = port.nac.unwrap();
+    assert!(nac.mab);
+    assert_eq!((nac.guest_vlan, nac.fail_vlan), (Some(99), Some(98)));
+}

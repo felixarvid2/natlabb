@@ -118,7 +118,10 @@ pub fn secret_kind(line: &str) -> Option<&'static str> {
     }
     // Ordet efter `authentication` är nyckeln själv, om det inte är ett känt val:
     // `ip nhrp authentication X`, `glbp 1 authentication text X`.
+    // 802.1X-raderna på en port bär inga nycklar.
+    let dot1x = first == "authentication" && w.get(1).is_some_and(|x| ["port-control", "event"].contains(x));
     let gate = first != "aaa"
+        && !dot1x
         && w.iter()
             .position(|x| *x == "authentication")
             .and_then(|i| w.get(i + 1))

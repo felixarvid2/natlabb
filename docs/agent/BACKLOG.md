@@ -1486,6 +1486,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   och 7.0. Gränser: bara lösenord; andra ändringar som bygger om enheten bryter sessionen; `ios_facts` får inga IPv6-adresser;
   inga enheter på andra datorer; utelämnas i containerlab- och Ansible-exporten; fönstrets server är provad med OpenSSH
   mot ett byggt nät.
-- [ ] (claimed: claude) Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
+- [x] Nätåtkomst efter användare: 802.1X som lägger datorn i användarens VLAN, inloggning på MAC-adress och gäst-VLAN.
+  Klart: VLAN per konto ur RADIUS-svaret (signaturen kontrolleras av tjänsten `nac-vakt`), MAC-inloggning, gäst- och nekad-VLAN
+  per port, fast MAC-adress, kommandorad, import, inspektor, rapport, ögonblicksbild och mallen `natatkomst`. Gränser: trunk,
+  röst-VLAN och QinQ går inte, bara IPv4-DHCP börjar om när porten öppnas, inloggningarna skickas inte till loggserver eller SIEM.
+  Riktigt test `tests/real_natatkomst.rs` (Linuxbrygga och Open vSwitch) och de gamla 802.1X-testerna körda på 6.8 och 7.0.
 - [x] Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
   Klart: portal per routergränssnitt (villkor, besökskod, konto), egen nftables-tabell med adress+MAC och livstid, webbserver utan rättigheter, inspektor, fönster, CLI, `show ip admission`, mallen `gastnat` och `tests/real_gastportal.rs` (kört på 6.8 och 7.0). Inte gjort: RADIUS/LDAP, DHCP 114/RFC 8908 (kräver https), namn i undantagen, delade labb, export till Ansible/containerlab.

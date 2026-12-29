@@ -83,7 +83,19 @@ pub fn clients(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
 }
 
 /// `radiusd.conf`: bara inloggning med PEAP och MSCHAPv2.
-fn radiusd_conf(d: &str) -> String {
+fn radiusd_conf(d: &str, nac: bool) -> String {
+    // Bara när en användare har ett VLAN eller det finns MAC-adresser: det
+    // inre svaret ska med ut, och MAC-inloggningen (Call-Check) slås upp.
+    let (pap, tunneled, mac, pap_auth) = if nac {
+        (
+            "  pap {\n  }\n",
+            "      use_tunneled_reply = yes\n",
+            "    if (&Service-Type == Call-Check) {\n      files\n      pap\n    }\n",
+            "    Auth-Type PAP {\n      pap\n    }\n",
+        )
+    } else {
+        ("", "", "", "")
+    };
     format!(
         "# Nätlabb: RADIUS-server (FreeRADIUS).\n\
          prefix = /usr\n\
@@ -111,6 +123,7 @@ fn radiusd_conf(d: &str) -> String {
          modules {{\n\
          \x20 mschap {{\n\
          \x20 }}\n\
+         {pap}\
          \x20 files {{\n\
          \x20   filename = {d}/raddb/users\n\
          \x20 }}\n\
@@ -125,6 +138,7 @@ fn radiusd_conf(d: &str) -> String {
          \x20     tls = tls-common\n\
          \x20     default_eap_type = mschapv2\n\
          \x20     virtual_server = inner\n\
+         {tunneled}\
          \x20   }}\n\
          \x20   mschapv2 {{\n\
          \x20   }}\n\
@@ -140,8 +154,10 @@ fn radiusd_conf(d: &str) -> String {
          \x20   eap {{\n\
          \x20     ok = return\n\
          \x20   }}\n\
+         {mac}\
          \x20 }}\n\
          \x20 authenticate {{\n\
+         {pap_auth}\
          \x20   eap\n\
          \x20 }}\n\
          }}\n\
@@ -183,9 +199,24 @@ pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
             "{name} NT-Password := 0x{}\n",
             crate::fileserver::nt_hash(password)
         ));
+        let vlan = s
+            .accounts
+            .iter()
+            .find(|a| a.name.trim() == name)
+            .and_then(|a| a.vlan);
+        users.push_str(&vlan_reply(vlan));
+    }
+    // MAC-adresserna: bara tolv hexsiffror och ett kontrollerat tal skrivs.
+    for m in s.mac_accounts.iter().take(crate::nac::MAX_MAC_ACCOUNTS) {
+        if let Some(mac) = crate::nac::mac_plain(&m.mac) {
+            users.push_str(&format!(
+                "{mac} Cleartext-Password := \"{mac}\", Service-Type == Call-Check\n"
+            ));
+            users.push_str(&vlan_reply(m.vlan));
+        }
     }
     [
-        ("radiusd.conf", radiusd_conf(&d)),
+        ("radiusd.conf", radiusd_conf(&d, crate::nac::server_uses(s))),
         ("clients.conf", clients_conf),
         ("users", users),
         // FreeRADIUS kräver en egen ordlista i raddb, även en tom.
@@ -193,6 +224,17 @@ pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
     ]
     .map(|(f, c)| (f.to_string(), c))
     .to_vec()
+}
+
+/// Svarsattributen som lägger användaren i `vlan`, för users-filen.
+fn vlan_reply(vlan: Option<u16>) -> String {
+    match vlan.filter(|v| crate::nac::vlan_ok(*v)) {
+        Some(v) => format!(
+            "\tTunnel-Type := VLAN,\n\tTunnel-Medium-Type := IEEE-802,\n\
+             \tTunnel-Private-Group-Id := \"{v}\"\n"
+        ),
+        None => String::new(),
+    }
 }
 
 /// Får skriptet skriva filen `name`?
@@ -282,7 +324,8 @@ pub fn log_paths(dir: &str) -> Vec<(&'static str, String)> {
 /// Problem med användare och hemlighet, för `validate`.
 pub fn problems(s: &Service) -> Vec<String> {
     let mut out = crate::mail::account_problems(s, "användare");
-    if crate::mail::accounts(s).is_empty() {
+    out.extend(crate::nac::server_problems(s));
+    if crate::mail::accounts(s).is_empty() && s.mac_accounts.is_empty() {
         out.push("RADIUS-servern har ingen användare, så ingen kan logga in.".into());
     }
     let secret = s.radius_secret.trim();

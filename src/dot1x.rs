@@ -55,7 +55,7 @@
 use std::net::Ipv4Addr;
 
 use crate::bond::{self, BondMode};
-use crate::model::{EapLogin, Iface, Node, NodeKind, Topology};
+use crate::model::{EapLogin, Endpoint, Iface, Node, NodeKind, Topology};
 use crate::portsecurity;
 
 /// Mappen (som root) för switcharnas och datorernas filer.
@@ -129,8 +129,11 @@ pub fn config(n: &Node) -> Option<Config<'_>> {
 }
 
 /// Nodens kabeländar så som nätet ser dem: ett bond är en enda ände med bondets
-/// gränssnittsnamn (och gruppen).
-fn ends<'a>(t: &'a Topology, n: &Node) -> Vec<(String, &'a Iface, Option<bond::Group>)> {
+/// gränssnittsnamn (och gruppen). Sist kommer änden i andra sidan av kabeln.
+pub(crate) fn ends<'a>(
+    t: &'a Topology,
+    n: &Node,
+) -> Vec<(String, &'a Iface, Option<bond::Group>, &'a Endpoint)> {
     t.links_of(n.id)
         .filter_map(|l| {
             let (me, peer) = l.ends_for(n.id)?;
@@ -140,7 +143,7 @@ fn ends<'a>(t: &'a Topology, n: &Node) -> Vec<(String, &'a Iface, Option<bond::G
                 Some(g) => bond::iface_name(t, n.id, g.primary()),
                 None => t.placement(me, peer)?.ifname,
             };
-            Some((name, &me.iface, group))
+            Some((name, &me.iface, group, peer))
         })
         .filter(|x| iface_ok(&x.0))
         .collect()
@@ -166,8 +169,8 @@ pub fn port_devices(t: &Topology, n: &Node) -> Vec<Port> {
     }
     let mut out: Vec<Port> = ends(t, n)
         .into_iter()
-        .filter(|(_, iface, _)| iface.dot1x)
-        .map(|(name, _, group)| match group {
+        .filter(|(_, iface, _, _)| iface.dot1x)
+        .map(|(name, _, group, _)| match group {
             Some(g) if n.kind == NodeKind::OvsSwitch => Port {
                 devs: bond::members(t, &g, n.id).into_iter().map(|m| m.0).collect(),
                 lacp: g.mode == BondMode::Lacp,
@@ -196,7 +199,7 @@ pub fn logins<'a>(t: &'a Topology, n: &Node) -> Vec<(String, &'a EapLogin)> {
     }
     let mut out: Vec<(String, &EapLogin)> = ends(t, n)
         .into_iter()
-        .filter_map(|(name, iface, _)| {
+        .filter_map(|(name, iface, _, _)| {
             let login = iface.eap.as_ref()?;
             crate::mail::account_ok(login.identity.trim()).then_some((name, login))
         })
@@ -227,6 +230,9 @@ pub fn signature(t: &Topology) -> String {
         let p = ports(t, n);
         if !p.is_empty() {
             out.push_str(&format!("{} {} {:?} {:?};", n.id, n.name, p, n.switch.dot1x));
+        }
+        if crate::nac::applies(t, n) {
+            out.push_str(&format!("{:?};", crate::nac::Args::of(t, n).args()));
         }
         for (i, l) in logins(t, n) {
             out.push_str(&format!("{} {i} {l:?};", n.id));
@@ -295,15 +301,31 @@ pub fn mgmt_link(id: u32) -> String {
 /// nftables-regelverket som spärrar portarna. Tom utan portar. `kind` väljer
 /// mellan Linuxbryggans hakar och portarnas egna (Open vSwitch).
 pub fn script(kind: NodeKind, id: u32, ports: &[Port]) -> String {
+    script_with(kind, id, ports, false)
+}
+
+/// Som [`script`]. Med `seen` minns tabellen dessutom vilka adresser som hörts
+/// på portarna, för MAC-inloggning och gäst-VLAN (`crate::nac`).
+pub fn script_with(kind: NodeKind, id: u32, ports: &[Port], seen: bool) -> String {
     if ports.is_empty() {
         return String::new();
     }
     let family = family(kind);
     let table = table_name(id);
     let chains = if kind == NodeKind::OvsSwitch {
-        netdev_chains(ports)
+        netdev_chains(ports, seen)
     } else {
-        bridge_chains(ports)
+        bridge_chains(ports, seen)
+    };
+    let seen = if seen {
+        "\x20 set seen {\n\
+         \x20   type ifname . ether_addr\n\
+         \x20   size 256\n\
+         \x20   flags dynamic,timeout\n\
+         \x20   timeout 60s\n\
+         \x20 }\n"
+    } else {
+        ""
     };
     format!(
         "add table {family} {table}\n\
@@ -317,16 +339,23 @@ pub fn script(kind: NodeKind, id: u32, ports: &[Port]) -> String {
          \x20   type ifname\n\
          \x20   flags timeout\n\
          \x20 }}\n\
+         {seen}\
          {chains}\
          }}\n"
     )
 }
 
-fn bridge_chains(ports: &[Port]) -> String {
+/// Regeln som noterar avsändaren i mängden `seen`.
+const SEEN_RULE: &str = "update @seen { iifname . ether saddr }";
+
+fn bridge_chains(ports: &[Port], seen: bool) -> String {
     let mut pre = String::new();
     let mut fwd = String::new();
     for p in ports.iter().map(|p| &p.name) {
         pre.push_str(&format!("    iifname \"{p}\" ether type 0x888e accept\n"));
+        if seen {
+            pre.push_str(&format!("    iifname \"{p}\" {SEEN_RULE}\n"));
+        }
         pre.push_str(&format!(
             "    iifname \"{p}\" iifname . ether saddr != @auth counter drop\n"
         ));
@@ -354,7 +383,7 @@ const LACP_RULE: &str = "ether type 0x8809 ether daddr 01:80:c2:00:00:02 accept"
 /// En kedja in och en ut per enhet. Utåt går bara `hostapd`s egna EAPOL-ramar
 /// (till PAE-gruppadressen, som switchen aldrig vidarebefordrar) och LACP i ett
 /// bond innan porten är öppen.
-fn netdev_chains(ports: &[Port]) -> String {
+fn netdev_chains(ports: &[Port], seen: bool) -> String {
     ports
         .iter()
         .flat_map(|p| p.devs.iter().map(|d| (d, p.lacp)))
@@ -365,11 +394,17 @@ fn netdev_chains(ports: &[Port]) -> String {
             } else {
                 String::new()
             };
+            let seen = if seen {
+                format!("\x20   {SEEN_RULE}\n")
+            } else {
+                String::new()
+            };
             format!(
                 "\x20 chain rx{i} {{\n\
                  \x20   type filter hook ingress device \"{p}\" priority -350; policy accept;\n\
                  \x20   ether type 0x888e accept\n\
                  {lacp}\
+                 {seen}\
                  \x20   iifname . ether saddr != @auth counter drop\n\
                  \x20 }}\n\
                  \x20 chain tx{i} {{\n\
@@ -414,8 +449,11 @@ pub fn parse_script(text: &str) -> Option<(u32, Vec<String>)> {
             });
         }
     }
-    (ports.iter().all(|p| iface_ok(&p.name)) && script(kind, id, &ports) == text)
-        .then(|| (id, ports.into_iter().map(|p| p.name).collect()))
+    (ports.iter().all(|p| iface_ok(&p.name))
+        && [false, true]
+            .iter()
+            .any(|seen| script_with(kind, id, &ports, *seen) == text))
+    .then(|| (id, ports.into_iter().map(|p| p.name).collect()))
 }
 
 // ------------------------------------------------------------ Open vSwitch
@@ -484,8 +522,19 @@ pub fn ovs_port_field_ok(s: &str) -> bool {
 }
 
 /// `hostapd`-konfigurationen för port `i`.
-pub fn hostapd_conf(n: &Node, c: &Config<'_>, i: usize) -> String {
+pub fn hostapd_conf(n: &Node, c: &Config<'_>, i: usize, nac: bool) -> String {
     let d = switch_dir(n.id);
+    // Med nätåtkomst går frågorna genom `natlabb nac-vakt` i samma namnrymd,
+    // som läser användarens VLAN ur serverns svar. Kommentaren säger vart.
+    let (server, identifier, comment) = if nac {
+        (
+            Ipv4Addr::LOCALHOST,
+            format!("sw{}-eap{i}", n.id),
+            format!("{}{}\n", crate::nac::SERVER_COMMENT, c.server),
+        )
+    } else {
+        (c.server, format!("sw{}", n.id), String::new())
+    };
     format!(
         "# Nätlabb: 802.1X på en port.\n\
          interface=eap{i}\n\
@@ -497,11 +546,12 @@ pub fn hostapd_conf(n: &Node, c: &Config<'_>, i: usize) -> String {
          eap_reauth_period=0\n\
          ctrl_interface={d}/ctrl\n\
          own_ip_addr={}\n\
-         nas_identifier=sw{}\n\
-         auth_server_addr={}\n\
+         nas_identifier={identifier}\n\
+         auth_server_addr={server}\n\
          auth_server_port=1812\n\
-         auth_server_shared_secret={}\n",
-        c.address.0, n.id, c.server, c.secret
+         auth_server_shared_secret={}\n\
+         {comment}",
+        c.address.0, c.secret
     )
 }
 
@@ -543,7 +593,12 @@ pub fn switch_setup_argv(t: &Topology, n: &Node, c: &Config<'_>, ports: &[Port])
     for (i, p) in ports.iter().enumerate() {
         v.push(p.devs.join(","));
         v.push(ovs_port_field(t, n, &p.name));
-        v.push(crate::services::base64(&hostapd_conf(n, c, i)));
+        v.push(crate::services::base64(&hostapd_conf(
+            n,
+            c,
+            i,
+            crate::nac::applies(t, n),
+        )));
     }
     v
 }

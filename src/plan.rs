@@ -1237,6 +1237,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if let Some(m) = k.cfg.mtu {
             c.push(in_ns(ns, &["ip", "link", "set", name, "mtu", &m.to_string()]));
         }
+        // En fast MAC-adress bara på datorns eget kort i namnrymden, aldrig på
+        // värdens.
+        if ns.is_some()
+            && t.node(k.node)
+                .is_some_and(|n| matches!(n.kind, NodeKind::Pc | NodeKind::Router))
+            && let Some(mac) = crate::nac::fixed_mac(&k.cfg.mac)
+        {
+            c.push(in_ns(ns, &["ip", "link", "set", name, "address", &mac]));
+        }
         if let Some(n) = t.node(k.node) {
             match n.kind {
                 NodeKind::Switch => {
@@ -2468,7 +2477,8 @@ fn dot1x_guard(t: &Topology, kind: NodeKind) -> Vec<Cmd> {
         .iter()
         .filter(|n| n.kind == kind)
         .filter_map(|n| {
-            let script = dot1x::script(kind, n.id, &dot1x::port_devices(t, n));
+            let ports = dot1x::port_devices(t, n);
+            let script = dot1x::script_with(kind, n.id, &ports, crate::nac::applies(t, n));
             (!script.is_empty()).then(|| cmd(&["nft", &script]))
         })
         .collect()
@@ -2567,7 +2577,24 @@ fn dot1x_up(t: &Topology, opts: &PlanOptions) -> (Vec<Cmd>, Vec<Cmd>) {
         }
         c.push(cmd_v(dot1x::switch_setup_argv(t, n, &cfg, &ports)));
         c.push(in_ns_v(Some(ns), dot1x::hostapd_argv(n.id)));
-        c.push(cmd_v(dot1x::watch_argv(n.id)));
+        if crate::nac::applies(t, n) {
+            // Användarens VLAN kräver att bryggan filtrerar på VLAN.
+            if n.kind == NodeKind::Switch {
+                c.push(cmd(&[
+                    "ip",
+                    "link",
+                    "set",
+                    &n.name,
+                    "type",
+                    "bridge",
+                    "vlan_filtering",
+                    "1",
+                ]));
+            }
+            c.push(cmd_v(crate::nac::start_argv(t, n)));
+        } else {
+            c.push(cmd_v(dot1x::watch_argv(n.id)));
+        }
     }
     for n in &t.nodes {
         for (iface, login) in dot1x::logins(t, n) {

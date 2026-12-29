@@ -124,6 +124,7 @@ catalog![
     "klassrum",
     "telefoni",
     "iot",
+    "nac",
     "larande",
     "natet",
     "tjanster",
