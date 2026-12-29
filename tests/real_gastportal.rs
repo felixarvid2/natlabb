@@ -111,7 +111,8 @@ impl Drop for Http {
 }
 
 fn curl(from: &str, url: &str, extra: &[&str]) -> Out {
-    let mut v = vec!["curl", "-sS", "--noproxy", "*", "--max-time", "8"];
+    // Väl tilltaget: det som är stängt nekas direkt, och en långsam dator ska hinna svara.
+    let mut v = vec!["curl", "-sS", "--noproxy", "*", "--max-time", "40"];
     v.extend_from_slice(extra);
     v.push(url);
     ns(from, &v)
@@ -171,25 +172,31 @@ fn assert_closed(from: &str) {
     );
 }
 
-/// Kommer ett UDP-paket fram till `port` på `to`?
+/// Kommer ett UDP-paket fram till `port` på `to`? Mottagaren lyssnar tills
+/// avsändaren är klar, så svaret beror inte på hur snabb datorn är.
 fn udp_reaches(from: &str, to_ns: &str, to: &str, port: u16) -> bool {
     let receiver = format!(
         "import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\ns.bind(('0.0.0.0',{port}))\n\
-         s.settimeout(4)\nprint('redo',flush=True)\ntry: print(s.recv(9).decode())\nexcept OSError: pass"
+         s.settimeout(120)\nwhile True:\n  b=s.recv(9).decode(); print(b)\n  if b=='slut': break"
     );
-    let sender = format!(
-        "import socket,time\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n\
-         for i in range(5):\n  time.sleep(0.5)\n  try: s.sendto(b'hej',('{to}',{port}))\n  except OSError: pass"
-    );
+    let sender = |to: &str, text: &str| {
+        format!(
+            "import socket,time\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n\
+             for i in range(5):\n  s.sendto(b'{text}',('{to}',{port})); time.sleep(0.3)\nprint('skickat')"
+        )
+    };
     std::thread::scope(|s| {
         let got = s.spawn(|| ns(to_ns, &["python3", "-I", "-c", &receiver]));
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while !ns(to_ns, &["ss", "-lun"]).stdout.contains(&format!(":{port} ")) {
             assert!(Instant::now() < end, "mottagaren på {to} startade inte");
         }
-        ns(from, &["python3", "-I", "-c", &sender]);
+        // Gick det inte ens att skicka bevisar tystnad ingenting.
+        let sent = ns(from, &["python3", "-I", "-c", &sender(to, "hej")]);
+        assert!(sent.stdout.contains("skickat"), "{}", sent.text());
+        ns(to_ns, &["python3", "-I", "-c", &sender("127.0.0.1", "slut")]);
         let got = got.join().unwrap();
-        assert!(got.stdout.contains("redo"), "{}", got.text());
+        assert!(got.stdout.contains("slut"), "{}", got.text());
         got.stdout.contains("hej")
     })
 }
@@ -346,8 +353,13 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
         login_page.contains("name=\"code\"") && login_page.contains("Gästnätet"),
         "{login_page}"
     );
-    let english = curl("gpg1", PORTAL, &["-H", "Accept-Language: en"]).stdout;
-    assert!(english.contains("Visitor code"), "{english}");
+    let english = curl("gpg1", PORTAL, &["-H", "Accept-Language: en"]);
+    assert!(
+        english.stdout.contains("Visitor code"),
+        "{}\n{}",
+        english.text(),
+        logs()
+    );
     step("stängt");
 
     // Processerna: föräldern root, webben nobody utan capabilities.
