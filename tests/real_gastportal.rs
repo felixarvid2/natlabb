@@ -550,14 +550,19 @@ fn the_guest_portal_lets_in_only_who_logged_in() {
     assert_open("gpg1");
     step("villkor");
 
+    let (parent, child) = processes();
     lab_.teardown();
+    assert!(!alive(&parent) && !alive(&child), "portalen lever");
     for n in ["gpweb", "gpr1", "gpoffice", "gpsw", "gpg1", "gpg2"] {
         assert!(!netns_exists(n), "{n} finns kvar");
     }
     assert!(!Path::new(&gastportal::dir("gpr1")).exists());
     assert!(!Path::new(&services::node_dir("gpr1")).exists());
-    let left = run(&["pgrep", "-f", "gastportal server"]).stdout;
-    assert!(left.trim().is_empty(), "portalen lever: {left}");
+    // Slingan som håller loggen liten har samma ord på kommandoraden. Den
+    // tittar varannan sekund och slutar strax efter portalen.
+    wait("loggslingan slutar", || {
+        !run(&["pgrep", "-f", "gastportal server"]).ok
+    });
     wait("dnsmasq stoppad", || pids("dnsmasq") == dnsmasq_before);
     step("rivet");
 }

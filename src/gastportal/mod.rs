@@ -492,8 +492,9 @@ while ! grep -q "^redo $p\$" "$d/portal.log"; do
     fi
     sleep 0.1
 done
+# Slutar när portalen är stoppad (filen borta) eller omstartad (en annan pid).
 (
-    while kill -0 "$p" 2>/dev/null; do
+    while kill -0 "$p" 2>/dev/null && [ "$(cat "$d/service.pid" 2>/dev/null)" = "$p" ]; do
         if [ "$(stat -c %s "$d/portal.log" 2>/dev/null || echo 0)" -gt 524288 ]; then
             cp "$d/portal.log" "$d/portal.log.1"
             : > "$d/portal.log"
