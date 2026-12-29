@@ -883,7 +883,9 @@ impl Vakt {
                 // `hostapd` frågar datorn vem den är, så att den loggar in igen.
                 // Först en stund efter att länken kommit upp, och sedan om tills
                 // datorn svarar.
-                self.ports[i].renew.insert(mac.clone(), (now + RENEW_FIRST, RENEW_TRIES));
+                self.ports[i]
+                    .renew
+                    .insert(mac.clone(), (now + RENEW_FIRST, RENEW_TRIES));
                 let mut s = Station::new(now);
                 s.eapol = true;
                 self.ports[i].stations.insert(mac, s);
