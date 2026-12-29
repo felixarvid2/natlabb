@@ -389,6 +389,27 @@ fn edit_schema() -> Value {
                         "required": ["name", "loss", "latency", "jitter"]}}},
                     "required": ["members"]}
             }), &["sdwan"]),
+            op("set_portals", "Guest portals (captive portal) on a router: replaces all of them (empty list removes). On the given interface (also a VLAN sub-interface such as eth1.20) guests get DHCP and DNS but everything else is closed until they accept the terms, enter a visitor code or log in on a web page served by the router (port 80 is redirected, HTTPS is rejected, IPv6 is closed). The guest network needs a DHCP pool on the router. Admitted guests cannot reach private networks unless local is true. Template \"gastnat\".", json!({
+                "device": name,
+                "portals": {"type": "array", "items": {"type": "object", "properties": {
+                    "iface": {"type": "string"},
+                    "method": {"type": "string", "enum": ["terms", "code", "account"]},
+                    "title": {"type": "string"},
+                    "terms": {"type": "string"},
+                    "minutes": {"type": "integer", "minimum": 0, "maximum": 10080, "description": "How long a login lasts, 0 = 60"},
+                    "max_guests": {"type": "integer", "minimum": 0, "description": "0 = no limit"},
+                    "codes": {"type": "array", "items": {"type": "object", "properties": {
+                        "code": {"type": "string", "description": "4-32 letters, digits or -"},
+                        "single": {"type": "boolean"},
+                        "until": {"type": "string", "description": "YYYY-MM-DD, empty = no limit"}},
+                        "required": ["code"], "additionalProperties": false}},
+                    "accounts": {"type": "array", "items": {"type": "object", "properties": {
+                        "user": {"type": "string"}, "password": {"type": "string"}},
+                        "required": ["user", "password"], "additionalProperties": false}},
+                    "open": {"type": "array", "items": {"type": "string"}, "description": "IPv4 addresses or CIDR networks reachable without login"},
+                    "local": {"type": "boolean"}},
+                    "required": ["iface"], "additionalProperties": false}}
+            }), &["device", "portals"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
                 "kubernetes": {"type": "string", "enum": ["server", "agent", "off"], "description": "Container only: make it a k3s node (runs --privileged, full access to the computer: tell the user). 1, 3 or 5 servers per cluster; every node needs a static address and a gateway"},
@@ -1668,7 +1689,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 27);
+        assert_eq!(ops.len(), 28);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops

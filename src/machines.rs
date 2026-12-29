@@ -468,6 +468,21 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
     }
+    // Gästportalen startas och läses bara på den här datorn.
+    for n in &t.nodes {
+        if crate::gastportal::enabled(n) {
+            problem(
+                out,
+                Error,
+                Some(n.id),
+                None,
+                format!(
+                    "{}: gästportalen går inte när labbet ligger på flera datorer.",
+                    n.name
+                ),
+            );
+        }
+    }
     // Telefonerna och växeln startas och styrs bara på den här datorn.
     for n in &t.nodes {
         if used(t) && (n.ns.phone.is_some() || crate::voip::is_pbx(n)) {

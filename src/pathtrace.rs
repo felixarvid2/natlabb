@@ -2278,6 +2278,17 @@ impl<'a> Ctx<'a> {
                 .is_some_and(|n| crate::wan::nat_ifaces(n).contains(&in_name))
     }
 
+    /// Stoppar gästportalen på `in_name` paket till `dst`?
+    fn portal_blocks(&self, n: NodeId, in_name: &str, dst: IpAddr) -> bool {
+        let Some(node) = self.t.node(n) else {
+            return false;
+        };
+        crate::gastportal::active(node)
+            .into_iter()
+            .filter(|p| p.iface == in_name)
+            .any(|p| !crate::gastportal::is_open(p, dst))
+    }
+
     /// Har `n` standardbrandväggen på, och kommer paketet in från WAN?
     fn wan_firewall(&self, n: NodeId, in_name: &str) -> bool {
         self.t
@@ -2689,6 +2700,37 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note,
                     nat: nat.clone(),
+                    firewall: fw.clone(),
+                    tunnel: None,
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            // Gästportalen: en gäst som inte har loggat in kommer bara till
+            // undantagen. Ritningen räknar med att ingen har loggat in.
+            if self.portal_blocks(cur, &in_name, dst) {
+                w.findings.push(
+                    finding(
+                        Certainty::Hypothesis,
+                        Problem::Firewall,
+                        Some(cur),
+                        format!(
+                            "{nm}: gästportalen på {in_name} stoppar paketet. En gäst som inte har loggat in når bara DHCP, DNS, portalen och undantagen."
+                        ),
+                    )
+                    .with(
+                        vec![format!("{nm}: gästportalen på {in_name} (tabellen inet natlabb_portal)")],
+                        "Logga in i portalen (öppna en webbsida på gästdatorn), eller lägg adressen bland portalens undantag.",
+                        vec![],
+                    ),
+                );
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "gästportalen stoppar".into(),
+                    nat: None,
                     firewall: fw.clone(),
                     tunnel: None,
                 });

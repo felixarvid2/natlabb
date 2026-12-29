@@ -1055,6 +1055,29 @@ fn sdwan_classes(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per gästportal. Koder och lösenord visas aldrig, bara antalet.
+fn portal_rows(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| crate::gastportal::enabled(n)) {
+        for p in crate::gastportal::active(n) {
+            let count = match p.method {
+                crate::gastportal::Method::Terms => String::new(),
+                crate::gastportal::Method::Code => trf(format!("{} koder", p.codes.len())),
+                crate::gastportal::Method::Account => trf(format!("{} konton", p.accounts.len())),
+            };
+            rows.push(vec![
+                n.name.clone(),
+                name(&p.iface).unwrap_or_default(),
+                tr(p.method.label()).to_string(),
+                format!("{} min", p.minutes()),
+                count,
+                name(&p.open.join(", ")).unwrap_or_default(),
+            ]);
+        }
+    }
+    rows
+}
+
 /// En rad per router med EVPN.
 fn evpn(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1582,6 +1605,18 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Föredrar"),
         ],
         &sdwan_classes(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Gästportal på"),
+            tr("Sätt"),
+            tr("Tid"),
+            tr("Inloggningar"),
+            tr("Nås utan inloggning"),
+        ],
+        &portal_rows(t),
     );
     table(
         &mut b,
@@ -2586,6 +2621,19 @@ mod tests {
             plant(&mut s.accounts[0].password, secret());
             plant(&mut s.radius_secret, secret());
         }
+        let mut code = crate::gastportal::Code::default();
+        plant(&mut code.code, secret());
+        let mut account = crate::gastportal::Account {
+            user: "eva".into(),
+            ..Default::default()
+        };
+        plant(&mut account.password, secret());
+        t.node_mut(gw).unwrap().ns.portals = vec![crate::gastportal::Portal {
+            iface: "eth0".into(),
+            codes: vec![code],
+            accounts: vec![account],
+            ..Default::default()
+        }];
         let mut neighbor = crate::frr::BgpNeighbor::default();
         plant(&mut neighbor.password, secret());
         t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {

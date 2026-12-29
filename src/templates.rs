@@ -135,6 +135,12 @@ pub fn all() -> Vec<Template> {
             build: zerotrust,
         },
         Template {
+            id: "gastnat",
+            title: "Gästnät med inloggningsportal",
+            description: "Kontor och gästnät på samma router: gästen når bara ut efter en besökskod, och aldrig kontoret.",
+            build: gastnat,
+        },
+        Template {
             id: "overvakning",
             title: "Övervakning med SNMP",
             description: "En övervakning som larmar när en router eller dator slutar svara eller en länk går ner.",
@@ -3223,6 +3229,92 @@ fn zerotrust() -> Topology {
     t
 }
 
+/// En router med ett kontorsnät och ett gästnät med portal (se
+/// `crate::gastportal`), och en server "på internet".
+fn gastnat() -> Topology {
+    use crate::gastportal::{Code, Method, Portal};
+    let mut t = Topology {
+        name: "Gästnät med inloggningsportal".into(),
+        notes: "Gästerna får adress av routern men kommer ingenstans förrän de har loggat in. Bygg nätet \
+                och öppna konsolen på gast-pc: curl http://www.exempel.test ger portalen. Logga in med \
+                koden KAFFE2345 i en webbläsare. Därefter når gästen webbservern men aldrig kontor-pc. Välj r1:s \
+                gränssnitt eth2 för att se inställningarna och de inloggade."
+            .into(),
+        ..Topology::default()
+    };
+    let web = node(&mut t, NodeKind::Pc, "internet", [640.0, 80.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [400.0, 180.0]);
+    let office = node(&mut t, NodeKind::Pc, "kontor-pc", [160.0, 80.0]);
+    let sw = node(&mut t, NodeKind::Switch, "gast-switch", [400.0, 320.0]);
+    let guest = node(&mut t, NodeKind::Pc, "gast-pc", [160.0, 320.0]);
+    let l = t.add_link(r1, web);
+    set(&mut t, l, r1, "eth0", Some("203.0.113.2/24"));
+    set(&mut t, l, web, "eth0", Some("203.0.113.10/24"));
+    let l = t.add_link(r1, office);
+    set(&mut t, l, r1, "eth1", Some("192.168.10.1/24"));
+    set(&mut t, l, office, "eth0", Some("192.168.10.10/24"));
+    let l = t.add_link(r1, sw);
+    set(&mut t, l, r1, "eth2", Some("192.168.20.1/24"));
+    set(&mut t, l, sw, "v-r1", None);
+    let l = t.add_link(guest, sw);
+    set(&mut t, l, guest, "eth0", None);
+    set(&mut t, l, sw, "v-gast", None);
+    end(&mut t, l, guest).dhcp = true;
+    if let Some(n) = t.node_mut(office) {
+        n.ns.gateway = "192.168.10.1".into();
+    }
+    if let Some(n) = t.node_mut(web) {
+        n.ns.services = vec![
+            Service {
+                page: "<h1>Webbservern på internet</h1>\n".into(),
+                ..Service::default()
+            },
+            Service {
+                kind: ServiceKind::Dns,
+                engine: ServiceEngine::Dnsmasq,
+                zones: vec![Zone {
+                    name: "exempel.test".into(),
+                    records: vec![DnsRecord {
+                        kind: DnsRecordKind::A,
+                        name: "www".into(),
+                        value: "203.0.113.10".into(),
+                        priority: 0,
+                    }],
+                    ..Zone::default()
+                }],
+                ..Service::default()
+            },
+        ];
+    }
+    let code = |c: &str, single: bool| Code {
+        code: c.into(),
+        single,
+        until: String::new(),
+    };
+    if let Some(n) = t.node_mut(r1) {
+        n.ns.forwarding = true;
+        n.ns.nat_iface = "eth0".into();
+        n.ns.firewall = true;
+        n.ns.dhcp_servers = vec![DhcpServer {
+            iface: "eth2".into(),
+            pool_start: "192.168.20.100".into(),
+            pool_end: "192.168.20.150".into(),
+            gateway: "192.168.20.1".into(),
+            dns: vec!["203.0.113.10".into()],
+            ..DhcpServer::default()
+        }];
+        n.ns.portals = vec![Portal {
+            iface: "eth2".into(),
+            method: Method::Code,
+            title: "Gästnätet".into(),
+            minutes: 240,
+            codes: vec![code("KAFFE2345", false), code("ENGANG77", true)],
+            ..Portal::default()
+        }];
+    }
+    t
+}
+
 /// Som mallen `vpn`, men med IPsec och certifikat.
 fn ipsec_certifikat() -> Topology {
     let mut t = vpn();
@@ -4076,6 +4168,7 @@ mod tests {
                 "vpn",
                 "ipsec-certifikat",
                 "zerotrust",
+                "gastnat",
                 "overvakning",
                 "portsecurity",
                 "raguard",

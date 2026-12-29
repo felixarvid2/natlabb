@@ -45,6 +45,7 @@ pub mod fileserver;
 pub mod firewall;
 pub mod flode;
 pub mod frr;
+pub mod gastportal;
 pub mod gre;
 pub mod helper;
 pub mod i18n;

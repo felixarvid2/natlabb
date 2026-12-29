@@ -3,6 +3,7 @@
 ## Kommande
 
 - **Labbtester:** skriv vad som ska gälla i labbet, till exempel att kontoret når webben och att gästnätet inte gör det. Prova allt med ett klick eller `natlabb test`, mot ritningen och det byggda nätet, och se vad som gick sönder sedan sist. Nätlabb föreslår tester utifrån ritningen, och skript kan läsa JSON, JUnit och utgångskoden.
+- **Gästportal på routern:** gäster får adress och DNS men släpps ut först när de har godkänt villkoren, skrivit en besökskod eller loggat in på en webbsida. Var och en släpps ut en viss tid och når inte de lokala näten. Fönstret "Inloggade gäster", `natlabb gastportal`, `show ip admission` och ny mall: `gastnat`.
 - Vägspårningen bedömer access-listor mot port och protokoll när målet har en port, inte bara som ping.
 - Rättat: flödesanalysen räknade för många byte när två routrar eller switchar rapporterade samma trafik och delade upp den olika i tiden.
 
