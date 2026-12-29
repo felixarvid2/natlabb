@@ -212,6 +212,8 @@ pub enum InspectorAction {
     OpenSdwan,
     /// Öppnar fönstret SIEM.
     OpenSiem,
+    /// Öppnar fönstret med gästportalens inloggade.
+    OpenPortal,
     OpenWireshark {
         link: LinkId,
         node: Option<NodeId>,
@@ -225,6 +227,8 @@ pub enum InspectorAction {
 
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
+#[path = "inspector_portal.rs"]
+mod portal_section;
 #[path = "inspector_sdwan.rs"]
 mod sdwan_section;
 #[path = "inspector_siem.rs"]
@@ -915,7 +919,9 @@ fn node_view(
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
                 ui.label(tr("Namn"));
-                ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                let old = n.name.clone();
+                let field = ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                crate::gui::watch_rename(ui.ctx(), &field, id, &old);
                 ui.end_row();
                 if label != kind.label() {
                     ui.label(tr("Sort"));
@@ -945,6 +951,7 @@ fn node_view(
     }
     flode_ui::section(ui, topo, id, info, actions);
     mat_ui::section(ui, topo, id, info, actions);
+    portal_section::section(ui, topo, id, actions);
     sdwan_section::section(ui, topo, id, actions);
     siem_section::section(ui, topo, id, actions);
     if let Some(n) = topo.node_mut(id) {

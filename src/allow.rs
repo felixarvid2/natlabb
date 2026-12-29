@@ -470,6 +470,18 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
             };
         }
+        // Gästportalen (se `crate::gastportal`): servern, listan över de
+        // inloggade och frånkoppling. Allt i routerns namnrymd.
+        if let [_, c, rest @ ..] = argv
+            && c == crate::gastportal::COMMAND
+        {
+            need_ns(ctx, "gästportalen")?;
+            return if crate::gastportal::args_ok(rest) {
+                Ok(())
+            } else {
+                Err("gastportal tar server eller visa med en portalkatalog, eller koppla med gränssnitt och adress".into())
+            };
+        }
         // IoT-agenten: sensorer, styrdon, regelmotorn och kommandon. Allt i
         // en nods namnrymd, och inställningarna läses ur stdin.
         if let [_, c, rest @ ..] = argv
@@ -3008,6 +3020,8 @@ enum Script {
     MqttSetup,
     MqttStart,
     IotSetup,
+    PortalSetup,
+    PortalStart,
     IotStart,
     IotSend,
     Dot1xSwitchSetup,
@@ -3379,6 +3393,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::iot::broker::send_script(), Script::IotSend),
             (crate::iot::device::setup_script(), Script::IotSetup),
             (crate::iot::device::start_script(), Script::IotStart),
+            (crate::gastportal::setup_script(), Script::PortalSetup),
+            (crate::gastportal::start_script(), Script::PortalStart),
             (crate::radius::start_script(), Script::RadiusStart),
             (crate::dot1x::switch_setup_script(), Script::Dot1xSwitchSetup),
             (
@@ -4314,6 +4330,22 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IoT-startskriptet tar en enhetskatalog och programmet".into()),
+        },
+        Script::PortalSetup => match rest {
+            [n, dir, config] if n == crate::gastportal::SETUP_NAME && crate::gastportal::dir_ok(dir) => {
+                base64_ok(config)
+            }
+            _ => Err("portalskriptet tar en portalkatalog och en fil".into()),
+        },
+        Script::PortalStart => match rest {
+            [n, dir, exe]
+                if n == crate::gastportal::START_NAME
+                    && crate::gastportal::dir_ok(dir)
+                    && *exe == crate::rstpd::exe() =>
+            {
+                Ok(())
+            }
+            _ => Err("portalens startskript tar en portalkatalog och programmet".into()),
         },
         Script::IotSend => match rest {
             [n, dir, exe, topic, payload]
@@ -8648,6 +8680,76 @@ mod tests {
         deny("ip netns exec r1 dnsmasq --tftp-root=/run/natlabb/dhcp/tftp/r1/n0");
         deny("ip netns exec r1 dnsmasq --dhcp-boot=tag:n0,/etc/passwd");
         deny("rm -rf /run/natlabb/dhcp/tftp/..");
+    }
+
+    #[test]
+    fn gastportalen_planen_och_argument() {
+        let t = (crate::templates::all()
+            .iter()
+            .find(|t| t.id == "gastnat")
+            .unwrap()
+            .build)();
+        let opts = plan::PlanOptions::default();
+        let mut new = t.clone();
+        let r = new.nodes.iter_mut().find(|n| n.name == "r1").unwrap();
+        r.ns.portals[0].title = "Ny".into();
+        let mut off = t.clone();
+        off.nodes
+            .iter_mut()
+            .find(|n| n.name == "r1")
+            .unwrap()
+            .ns
+            .portals
+            .clear();
+        let plan = crate::plan::build_plan(&t, &opts);
+        let down = crate::plan::teardown_plan(&t);
+        let diffs = [
+            crate::plan::diff_plan(&t, &new, &opts),
+            crate::plan::diff_plan(&t, &off, &opts),
+        ];
+        let cmds = || {
+            plan.cmds()
+                .chain(down.cmds())
+                .chain(diffs.iter().flat_map(|d| d.cmds()))
+        };
+        for c in cmds() {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            if let Some(u) = &c.undo {
+                check(u).unwrap_or_else(|e| panic!("ångra {u:?}: {e}"));
+            }
+        }
+        let names = [crate::gastportal::SETUP_NAME, crate::gastportal::START_NAME];
+        let mut scripts = 0;
+        for c in cmds() {
+            let Some(at) = c.argv.iter().position(|a| names.contains(&a.as_str())) else {
+                continue;
+            };
+            scripts += 1;
+            for bad in ["/etc", "/run/natlabb/svc/r1/portal/../../../etc", "a b; reboot"] {
+                let mut argv = c.argv.clone();
+                argv[at + 1] = bad.into();
+                assert!(check(&argv).is_err(), "{argv:?}");
+            }
+            let mut argv = c.argv.clone();
+            argv.push("extra".into());
+            assert!(check(&argv).is_err(), "{argv:?}");
+        }
+        assert!(scripts >= 2, "{scripts}");
+        let exe = crate::rstpd::exe();
+        let dir = crate::gastportal::dir("r1");
+        ok(&format!("ip netns exec r1 {exe} gastportal visa {dir}"));
+        ok(&format!(
+            "ip netns exec r1 {exe} gastportal koppla {dir} eth2 192.168.20.5"
+        ));
+        deny(&format!("{exe} gastportal server {dir}"));
+        deny(&format!("ip netns exec r1 {exe} gastportal server /etc"));
+        deny(&format!(
+            "ip netns exec r1 {exe} gastportal koppla {dir} -x 192.168.20.5"
+        ));
+        deny(&format!(
+            "ip netns exec r1 {exe} gastportal koppla {dir} eth2 'a;reboot'"
+        ));
+        deny(&format!("ip netns exec r1 {exe} gastportal lista /etc/shadow"));
     }
 
     #[test]

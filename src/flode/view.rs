@@ -2,8 +2,8 @@
 //! tidslinje och vilka exportörer som saknas. Samma för fönstret,
 //! `natlabb flode`, `show flow` och MCP.
 //!
-//! Ett paket genom två exportörer rapporteras två gånger. Utan filter på nod
-//! räknas därför per hink och flöde den exportör som sett mest.
+//! Ett paket genom två exportörer rapporteras två gånger. Varje flöde räknas
+//! därför efter den exportör som sett mest av det (se `once`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -17,6 +17,8 @@ use crate::model::{NodeId, Topology};
 pub const SERIES: usize = 6;
 const TOP: usize = 10;
 const FLOWS: usize = 100;
+/// Så många tomma hinkar åt båda hållen betyder att exportören inte längre ser flödet.
+const QUIET: u64 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Filter {
@@ -156,6 +158,27 @@ fn top(map: BTreeMap<String, u64>, total: u64) -> Vec<Top> {
     v
 }
 
+/// Räknar ett flöde som flera enheter såg en gång: hink till (byte, paket).
+///
+/// Enheterna delar upp samma paket olika mellan hinkarna, så det största värdet i varje hink
+/// skulle ge för mycket. Den som såg mest får gälla. Bara där den inte såg något alls på
+/// [`QUIET`] hinkar åt båda hållen (vägen har bytts) gäller den näst största, och så vidare.
+fn once(exporters: &BTreeMap<u16, BTreeMap<u64, (u64, u64)>>) -> BTreeMap<u64, (u64, u64)> {
+    let mut order: Vec<&BTreeMap<u64, (u64, u64)>> = exporters.values().collect();
+    // Stabil sortering: vid lika gäller den som hördes av först.
+    order.sort_by_key(|b| std::cmp::Reverse(b.values().map(|v| v.0).sum::<u64>()));
+    let mut out: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    for buckets in order {
+        let new: Vec<_> = buckets
+            .iter()
+            .filter(|(i, _)| out.range(i.saturating_sub(QUIET)..=**i + QUIET).next().is_none())
+            .map(|(i, v)| (*i, *v))
+            .collect();
+        out.extend(new);
+    }
+    out
+}
+
 pub fn summarize(t: &Topology, s: &Snapshot, filter: Filter) -> Summary {
     let names = super::names(t);
     let name = |a: IpAddr| names.get(&a).cloned().unwrap_or_else(|| a.to_string());
@@ -180,29 +203,33 @@ pub fn summarize(t: &Topology, s: &Snapshot, filter: Filter) -> Summary {
     let started = (s.started_ms / 1000).max(now.saturating_sub(window));
     let seconds = now.saturating_sub(started).clamp(BUCKET_SECS, window);
 
-    let mut per_key: HashMap<u32, (u64, u64)> = HashMap::new();
-    let mut per_bucket: Vec<HashMap<u32, u64>> = vec![HashMap::new(); count as usize];
+    // Flöde till avsändare till hink till (byte, paket).
+    type Seen = BTreeMap<u16, BTreeMap<u64, (u64, u64)>>;
+    let mut seen: HashMap<u32, Seen> = HashMap::new();
     for (time, rows) in &s.buckets {
         let index = time / BUCKET_SECS;
         if index < first || index > end {
             continue;
         }
-        let mut seen: HashMap<u32, (u64, u64)> = HashMap::new();
         for &(e, k, bytes, packets) in rows {
             if !wanted[k as usize] || filter.exporter.is_some_and(|x| nodes[usize::from(e)] != Some(x)) {
                 continue;
             }
-            let v = seen.entry(k).or_default();
-            if bytes >= v.0 {
-                *v = (bytes, packets);
-            }
+            let v = seen.entry(k).or_default().entry(e).or_default().entry(index);
+            let v = v.or_default();
+            v.0 += bytes;
+            v.1 += packets;
         }
-        for (k, (bytes, packets)) in seen {
-            let v = per_key.entry(k).or_default();
+    }
+    let mut per_key: HashMap<u32, (u64, u64)> = HashMap::new();
+    let mut per_bucket: Vec<HashMap<u32, u64>> = vec![HashMap::new(); count as usize];
+    for (k, exporters) in &seen {
+        for (index, (bytes, packets)) in once(exporters) {
+            let v = per_key.entry(*k).or_default();
             v.0 += bytes;
             v.1 += packets;
             if index < end {
-                *per_bucket[(index - first) as usize].entry(k).or_default() += bytes;
+                *per_bucket[(index - first) as usize].entry(*k).or_default() += bytes;
             }
         }
     }

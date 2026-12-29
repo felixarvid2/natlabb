@@ -160,6 +160,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show standby [brief]", "VRRP-grupperna (virtuell gateway)", show::vrrp),
     cmd(EXEC, Any, "show vrrp [brief]", "VRRP-grupperna", show::vrrp),
     cmd(EXEC, Router, "show ip dhcp binding", "Utdelade DHCP-adresser", show::dhcp_bindings),
+    cmd(EXEC, Router, "show ip admission", "Gästportalens inloggade", show::admission),
     cmd(EXEC, Router, "show ip dhcp pool", "DHCP-poolerna", show::dhcp_pools),
     cmd(EXEC, Switch, "show ip dhcp snooping", "DHCP snooping och betrodda portar", show::snooping),
     cmd(EXEC, Switch, "show ipv6 nd raguard", "RA Guard, DHCPv6 Guard och kastade paket", show::ra_guard),

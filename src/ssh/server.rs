@@ -580,7 +580,7 @@ fn serve(
     port: Option<u16>,
 ) -> Result<Device, String> {
     let key =
-        super::keys::host_key(state, &config.lab, &cfg.name).map_err(|e| format!("{}: {e:#}", cfg.name))?;
+        super::keys::host_key(state, &config.lab, cfg.node).map_err(|e| format!("{}: {e:#}", cfg.name))?;
     let path = super::socket_path(config.uid, &cfg.name);
     let unix = unix_listener(config.uid, &path)?;
     let tcp = local_listener(port).ok_or_else(|| tr("Ingen ledig port på 127.0.0.1.").to_string())?;
@@ -835,7 +835,10 @@ async fn shell(
     let (input, mut lines) = mpsc::channel::<Vec<u8>>(8);
     let (output, mut printed) = mpsc::channel::<Vec<u8>>(8);
     let interactive = command.is_none();
-    let worker = std::thread::spawn(move || {
+    // Skrivs innan utskriften stängs, så att utgångsstatusen alltid är känd då.
+    let status = Arc::new(AtomicU64::new(0));
+    let result = status.clone();
+    std::thread::spawn(move || {
         let mut out = |b: Vec<u8>| {
             let _ = output.blocking_send(b);
         };
@@ -855,7 +858,7 @@ async fn shell(
                 }
             }
         }
-        u32::from(cli.failed())
+        result.store(u64::from(cli.failed()), Ordering::SeqCst);
     });
     let mut writer = write.make_writer();
     let send = async {
@@ -896,12 +899,7 @@ async fn shell(
     };
     closed.await;
     drop(input);
-    let status = if worker.is_finished() {
-        worker.join().unwrap_or(1)
-    } else {
-        0
-    };
-    let _ = write.exit_status(status).await;
+    let _ = write.exit_status(status.load(Ordering::SeqCst) as u32).await;
     let _ = write.eof().await;
     let _ = write.close().await;
 }

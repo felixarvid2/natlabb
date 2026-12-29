@@ -124,6 +124,27 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
     check_qos(t, &mut out);
+    // Testerna bygger inget: ett trasigt test hindrar inte bygget men körs inte.
+    for test in &t.tests {
+        if let Err(e) = crate::labbtest::valid(test) {
+            let id = test.id;
+            warning(
+                &mut out,
+                None,
+                None,
+                format!("Labbtest {id} går inte att prova: {e}"),
+            );
+        }
+    }
+    if t.tests.len() > crate::labbtest::MAX_TESTS {
+        let max = crate::labbtest::MAX_TESTS;
+        warning(
+            &mut out,
+            None,
+            None,
+            format!("Bara de första {max} labbtesterna körs."),
+        );
+    }
     // Trafikgeneratorn bygger inget: fel i strömmarna hindrar inte bygget.
     for message in crate::trafik::problems(t) {
         warning(&mut out, None, None, message);
@@ -139,6 +160,16 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     }
     for (node, message) in crate::zerotrust::problems(t) {
         push(&mut out, Severity::Warning, Some(node), None, message);
+    }
+    for n in &t.nodes {
+        for p in crate::gastportal::problems(t, n) {
+            let severity = if p.error {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            push(&mut out, severity, Some(n.id), None, p.text);
+        }
     }
     crate::machines::validate(t, &mut out);
     // Resten ser varje bond som en enda kabel.

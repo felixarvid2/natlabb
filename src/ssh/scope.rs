@@ -88,7 +88,7 @@ pub fn needs_approval(
     }
     let preview = crate::preview::preview(Some(built), new, opts, None, None);
     preview
-        .max_risk()
+        .max_host_risk()
         .is_some_and(|l| l >= crate::preview::RiskLevel::Warning)
         .then_some("Ändringen kan påverka datorns nät.")
 }

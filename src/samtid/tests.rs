@@ -1744,3 +1744,23 @@ fn tecken_som_avslutar_ett_varde_i_en_konfiguration_nekas() {
     assert_eq!(node(&mut s.t, "pc1").ns.services[0].port, 8080, "{:?}", c.notices);
     assert!(node(&mut s.t, "r1").ns.domain_name.starts_with("^65001$"));
 }
+
+/// En gäst får inte ändra labbtesterna, men byter gästen namn på en enhet följer de med.
+#[test]
+fn labbtesterna_foljer_med_nar_en_gast_byter_namn() {
+    let mut t = lab();
+    let (a, b) = (t.nodes[0].name.clone(), t.nodes[2].name.clone());
+    crate::labbtest::add(&mut t, "", crate::uppdrag::Check::reach(&a, &b)).unwrap();
+    let mut s = Server::new(t);
+    let mut c = Client::join(&mut s, "Gäst", Role::Edit);
+    node(&mut c.t, &b).name = "kontor".into();
+    let mut all = [c];
+    settle(&mut s, &mut all);
+    let want = crate::uppdrag::Check::reach(&a, "kontor");
+    assert_eq!(s.t.tests[0].check, want, "{:?}", all[0].notices);
+    assert_eq!(all[0].t.tests[0].check, want);
+    assert_same(&s, &all);
+    let [mut c] = all;
+    let why = refused(&mut s, &mut c, |t| t.tests.clear());
+    assert!(why.contains("tests"), "{why}");
+}

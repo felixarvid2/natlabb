@@ -37,10 +37,9 @@ pub(in crate::gui) struct SshState {
 
 impl Default for SshState {
     fn default() -> SshState {
-        let file = (!cfg!(test))
-            .then(crate::ssh::keys::state_dir)
-            .flatten()
-            .map(|d| d.join("godkanda.json"));
+        // Testerna rör inte användarens nycklar och godkännanden.
+        let keys = (!cfg!(test)).then(crate::ssh::keys::state_dir).flatten();
+        let file = keys.as_ref().map(|d| d.join("godkanda.json"));
         SshState {
             running: None,
             config: Config::default(),
@@ -50,7 +49,7 @@ impl Default for SshState {
             waiting: Vec::new(),
             pending: VecDeque::new(),
             syslog: (Instant::now(), 0),
-            keys: crate::ssh::keys::state_dir(),
+            keys,
         }
     }
 }
@@ -72,6 +71,9 @@ impl App {
     pub(super) fn ssh_saved(&mut self, old: &str) {
         let new = self.journal_key();
         self.ssh.approvals.renamed(old, &new, &self.topo);
+        if let Some(dir) = &self.ssh.keys {
+            crate::ssh::keys::renamed(dir, old, &new);
+        }
     }
 
     pub(super) fn ssh_tick(&mut self, ctx: &egui::Context) {
@@ -311,6 +313,8 @@ impl App {
         }
         let idle = self.running.is_none() && !self.tx.busy();
         let failed = self.tx.failed.is_some();
+        // Fönstret frågar innan en stor ändring byggs: låt inte klienten hänga.
+        let asks = self.tx.review.is_some();
         let built = |t: &Topology| self.applied.as_ref().is_some_and(|a| direct::same_net(a, t));
         let current = built(&self.topo);
         // Servern ska se det byggda innan klienten får svar.
@@ -322,7 +326,7 @@ impl App {
             let (_, target, _, since) = &self.ssh.waiting[i];
             let done = idle && (current || built(target));
             let late = since.elapsed() > BUILD_WAIT;
-            if !(done || failed || late) {
+            if !(done || failed || late || asks) {
                 i += 1;
                 continue;
             }
@@ -331,6 +335,11 @@ impl App {
                 Err(tr("% Bygget misslyckades; se loggen i Nätlabb.").into())
             } else if done {
                 Ok(out)
+            } else if asks {
+                let note = tr(
+                    "%Obs: ändringen finns i ritningen och byggs när den har granskats i Nätlabbs fönster.",
+                );
+                Ok(format!("{out}\n{note}").trim_start().to_string())
             } else {
                 Ok(tr("%Obs: ändringen är inte byggd ännu.").into())
             });

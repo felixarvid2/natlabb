@@ -198,6 +198,8 @@ impl App {
 // Academy
 
 /// Det som väntar på användarens bekräftelse (se `dialogs.rs`).
+// En fråga i taget, så storleken spelar ingen roll.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum AcademyAsk {
     /// Ersätt ritningen med lektionens eller uppdragets nät.
     Replace(Topology),

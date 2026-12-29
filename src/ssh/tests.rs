@@ -566,6 +566,21 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         assert!(out.contains("SSH Enabled"), "{out}");
         assert_eq!(status, Some(0));
 
+        // Ett fel ger alltid utgångsstatus 1 (det var en kapplöpning).
+        for _ in 0..40 {
+            let mut c = connect(port).await;
+            c.authenticate_password("admin", "hemligt123").await.unwrap();
+            let mut channel = c.channel_open_session().await.unwrap();
+            channel.exec(true, "show finns-inte").await.unwrap();
+            let mut status = None;
+            while let Some(msg) = channel.wait().await {
+                if let russh::ChannelMsg::ExitStatus { exit_status } = msg {
+                    status = Some(exit_status);
+                }
+            }
+            assert_eq!(status, Some(1));
+        }
+
         // Användaren tas bort: den öppna sessionen kopplas ner.
         let mut c = connect(port).await;
         assert!(
@@ -660,4 +675,56 @@ fn en_borttagen_rutt_lamnar_plats_at_den_den_skymde() {
             "ip netns exec r1 ip route replace 10.9.0.0/16 via 10.0.0.2 proto static",
         ]
     );
+}
+
+/// Ett namnbyte bygger om hela routern. Det är mycket, men rör bara labbet:
+/// inget godkännande krävs.
+#[test]
+fn ett_namnbyte_i_ett_slutet_labb_kraver_inget_godkannande() {
+    let (mut t, r1, _) = lab();
+    for i in 0..4 {
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let l = t.add_link(r1, pc);
+        t.link_mut(l).unwrap().a.iface.addrs = vec![format!("10.0.{}.1/24", i + 1)];
+    }
+    let mut new = t.clone();
+    new.node_mut(r1).unwrap().name = "kant".into();
+    let p = crate::preview::preview(Some(&t), &new, &opts(), None, None);
+    assert_eq!(p.max_risk(), Some(crate::preview::RiskLevel::Warning));
+    assert_eq!(scope::needs_approval(&t, &new, Some(&t), r1, &opts()), None);
+
+    // Når labbet datorns nät krävs det.
+    let host = new.add_node(NodeKind::External, [0.0, 0.0]);
+    new.add_link(r1, host);
+    assert!(scope::needs_approval(&t, &new, Some(&t), r1, &opts()).is_some());
+}
+
+/// Klienterna larmar om en ny värdnyckel: ett namnbyte på enheten eller en ny
+/// labbfil får inte ge en.
+#[test]
+fn vardnyckeln_overlever_ett_nytt_namn_pa_labbet() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("natlabb-sshkey-{}", std::process::id()));
+    let print = |lab: &str, id| {
+        keys::host_key(&dir, lab, id)
+            .unwrap()
+            .public_key()
+            .to_openssh()
+            .unwrap()
+    };
+    let first = print("osparat", 1);
+    assert_eq!(first, print("osparat", 1));
+    assert_ne!(first, print("osparat", 2));
+    keys::renamed(&dir, "osparat", "kontor");
+    assert_eq!(first, print("kontor", 1));
+    let mode = std::fs::metadata(dir.join("kontor/1.ed25519"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // Ett labb som redan har nycklar behåller sina.
+    let own = print("eget", 1);
+    keys::renamed(&dir, "osparat", "eget");
+    assert_eq!(own, print("eget", 1));
+    let _ = std::fs::remove_dir_all(dir);
 }

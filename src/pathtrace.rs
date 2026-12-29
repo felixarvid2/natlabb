@@ -976,6 +976,17 @@ struct VpnLink {
     networks: Vec<(IpAddr, u8)>,
 }
 
+/// (protokoll, källport, målport) för trafiken; ett svar går åt andra hållet.
+fn flow_ports(f: crate::wan::policy::Flow, reply: bool) -> (u8, u16, u16) {
+    let proto = if f.udp { 17 } else { 6 };
+    let own = 49152;
+    if reply {
+        (proto, f.port, own)
+    } else {
+        (proto, own, f.port)
+    }
+}
+
 struct Ctx<'a> {
     t: &'a Topology,
     /// Protokollet och porten, för policyreglerna.
@@ -2268,6 +2279,17 @@ impl<'a> Ctx<'a> {
                 .is_some_and(|n| crate::wan::nat_ifaces(n).contains(&in_name))
     }
 
+    /// Stoppar gästportalen på `in_name` paket till `dst`?
+    fn portal_blocks(&self, n: NodeId, in_name: &str, dst: IpAddr) -> bool {
+        let Some(node) = self.t.node(n) else {
+            return false;
+        };
+        crate::gastportal::active(node)
+            .into_iter()
+            .filter(|p| p.iface == in_name)
+            .any(|p| !crate::gastportal::is_open(p, dst))
+    }
+
     /// Har `n` standardbrandväggen på, och kommer paketet in från WAN?
     fn wan_firewall(&self, n: NodeId, in_name: &str) -> bool {
         self.t
@@ -2367,8 +2389,9 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    /// Access-listan på `iface` i riktningen, när den stoppar pingen: (listan,
-    /// raden). Tillståndslöst, så svaren prövas också.
+    /// Access-listan på `iface` i riktningen, när den stoppar paketet: (listan,
+    /// raden). Utan trafik prövas en ping, annars en anslutning till porten.
+    /// Tillståndslöst, så svaren prövas också.
     fn acl_stops(
         &self,
         n: NodeId,
@@ -2380,7 +2403,15 @@ impl<'a> Ctx<'a> {
     ) -> Option<String> {
         if let (IpAddr::V6(src), IpAddr::V6(dst)) = (src, dst) {
             let list = crate::acl::v6::bound(self.t.node(n)?, iface, out)?;
-            let packet = crate::acl::v6::Packet6::icmp(src, dst, if reply { 129 } else { 128 });
+            let packet = match self.flow {
+                Some(f) => {
+                    let (proto, sport, dport) = flow_ports(f, reply);
+                    let mut p = crate::acl::v6::Packet6::ports(proto, src, sport, dst, dport);
+                    p.ack_or_rst = reply && !f.udp;
+                    p
+                }
+                None => crate::acl::v6::Packet6::icmp(src, dst, if reply { 129 } else { 128 }),
+            };
             let hit = list.check(&packet);
             return (!hit.permit).then(|| crate::acl::v6::blocked(list, iface, out, hit));
         }
@@ -2388,7 +2419,15 @@ impl<'a> Ctx<'a> {
             return None;
         };
         let list = crate::acl::bound(self.t.node(n)?, iface, out)?;
-        let packet = crate::acl::Packet::icmp(src, dst, if reply { 0 } else { 8 });
+        let packet = match self.flow {
+            Some(f) => {
+                let (proto, sport, dport) = flow_ports(f, reply);
+                let mut p = crate::acl::Packet::ports(proto, src, sport, dst, dport);
+                p.ack_or_rst = reply && !f.udp;
+                p
+            }
+            None => crate::acl::Packet::icmp(src, dst, if reply { 0 } else { 8 }),
+        };
         let hit = list.check(&packet);
         (!hit.permit).then(|| crate::acl::blocked(list, iface, out, hit))
     }
@@ -2662,6 +2701,37 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note,
                     nat: nat.clone(),
+                    firewall: fw.clone(),
+                    tunnel: None,
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            // Gästportalen: en gäst som inte har loggat in kommer bara till
+            // undantagen. Ritningen räknar med att ingen har loggat in.
+            if self.portal_blocks(cur, &in_name, dst) {
+                w.findings.push(
+                    finding(
+                        Certainty::Hypothesis,
+                        Problem::Firewall,
+                        Some(cur),
+                        format!(
+                            "{nm}: gästportalen på {in_name} stoppar paketet. En gäst som inte har loggat in når bara DHCP, DNS, portalen och undantagen."
+                        ),
+                    )
+                    .with(
+                        vec![format!("{nm}: gästportalen på {in_name} (tabellen inet natlabb_portal)")],
+                        "Logga in i portalen (öppna en webbsida på gästdatorn), eller lägg adressen bland portalens undantag.",
+                        vec![],
+                    ),
+                );
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "gästportalen stoppar".into(),
+                    nat: None,
                     firewall: fw.clone(),
                     tunnel: None,
                 });

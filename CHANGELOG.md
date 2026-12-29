@@ -1,5 +1,14 @@
 # Ändringslogg
 
+## Kommande
+
+- **Labbtester:** skriv vad som ska gälla i labbet, till exempel att kontoret når webben och att gästnätet inte gör det. Prova allt med ett klick eller `natlabb test`, mot ritningen och det byggda nätet, och se vad som gick sönder sedan sist. Nätlabb föreslår tester utifrån ritningen, och skript kan läsa JSON, JUnit och utgångskoden.
+- **Gästportal på routern:** gäster får adress och DNS men släpps ut först när de har godkänt villkoren, skrivit en besökskod eller loggat in på en webbsida. Var och en släpps ut en viss tid och når inte de lokala näten. Fönstret "Inloggade gäster", `natlabb gastportal`, `show ip admission` och ny mall: `gastnat`.
+- **SSH till routrar och switchar:** samma kommandorad som i fönstret, för `ssh`, Netmiko och Ansible, så att nätautomation kan övas mot labbet. Egna användare med nivå, `enable secret` och `line vty`. Avstängt från början och utan standardlösenord. `natlabb ssh-server FIL` kör den utan fönster.
+- Vägspårningen bedömer access-listor mot port och protokoll när målet har en port, inte bara som ping.
+- Ändrade statiska rutter läggs om direkt, utan att routern byggs om.
+- Rättat: flödesanalysen räknade för många byte när två routrar eller switchar rapporterade samma trafik och delade upp den olika i tiden.
+
 ## 0.13.0
 
 - **Flöden över tid (NetFlow och sFlow):** routrar, datorer och Linuxbryggor skickar NetFlow v9 eller IPFIX, och Open vSwitch sFlow, till en insamlare i labbet. Fönstret Flöden visar vem som pratar med vem, topplistor och takt över tid. `natlabb flode`, `show ip cache flow` och ny mall: `flode`.

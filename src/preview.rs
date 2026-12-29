@@ -17,6 +17,10 @@ use crate::plan::{self, Cmd, Effect, Plan, PlanOptions, ResKind, Resource};
 /// Så många borttagna resurser eller fler räknas som en stor ändring.
 pub const LARGE_DELETE: usize = 10;
 
+fn large_text(deletes: usize) -> String {
+    format!("Stor ändring: {} resurser tas bort.", deletes)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RiskLevel {
     /// Bara upplysning.
@@ -94,6 +98,17 @@ impl Preview {
     /// Högsta risknivån, `None` utan risker.
     pub fn max_risk(&self) -> Option<RiskLevel> {
         self.risks.iter().map(|r| r.level).max()
+    }
+
+    /// Som [`Self::max_risk`], men utan varningen för att mycket byggs om:
+    /// den säger inget om datorn utanför labbet.
+    pub fn max_host_risk(&self) -> Option<RiskLevel> {
+        let large = large_text(self.deletes.len());
+        self.risks
+            .iter()
+            .filter(|r| r.text != large)
+            .map(|r| r.level)
+            .max()
     }
 
     /// Finns inget att göra?
@@ -202,6 +217,7 @@ pub fn preview_with(
                 .or_else(|| crate::wifi::start_line(&c.argv))
                 .or_else(|| crate::k8s::start_line(&c.argv))
                 .or_else(|| crate::sdwan::start_line(&c.argv))
+                .or_else(|| crate::gastportal::start_line(&c.argv))
         })
         .collect();
 
@@ -295,7 +311,7 @@ pub fn preview_with(
     if deletes.len() >= LARGE_DELETE {
         risks.push(Risk {
             level: RiskLevel::Warning,
-            text: format!("Stor ändring: {} resurser tas bort.", deletes.len()),
+            text: large_text(deletes.len()),
             resource: None,
         });
     }

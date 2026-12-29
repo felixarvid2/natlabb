@@ -409,7 +409,11 @@ fn has_services(n: &Node) -> bool {
         return true;
     }
     n.creates_netns()
-        && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty() || !n.ns.syslog_server.is_empty())
+        && (!n.ns.services.is_empty()
+            || !n.ns.ntp_servers.is_empty()
+            || !n.ns.syslog_server.is_empty()
+            // Portalens filer ligger i nodens tjänstemapp.
+            || crate::gastportal::enabled(n))
 }
 
 /// Första adressen (med prefix) på gränssnittet `ifname` i noden, även för
@@ -1642,6 +1646,31 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Tunnlar", c));
 
+    // Gästportalens spärr, innan routern börjar vidarebefordra: gästnätet är
+    // stängt även om portalen aldrig startar.
+    let mut c = Vec::new();
+    let lab_dns = dns::lab_server_addr(t);
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.creates_netns() && (sel.node(n.id) || sel.portal.contains(&n.id)))
+    {
+        let script = crate::gastportal::script(n, lab_dns.as_deref());
+        if !script.is_empty() {
+            c.push(in_ns(Some(&n.name), &["nft", &script]));
+        }
+        for iface in sel.flush.iter().filter(|f| f.0 == n.id).map(|f| &f.1) {
+            let flush = crate::gastportal::flush_script(iface);
+            c.push(in_ns(Some(&n.name), &["nft", &flush]));
+        }
+        if script.is_empty() && sel.portal.contains(&n.id) {
+            let delete = crate::gastportal::delete_script();
+            c.push(in_ns(Some(&n.name), &["nft", &delete]));
+            c.push(ign(cmd(&["rm", "-rf", &crate::gastportal::dir(&n.name)])));
+        }
+    }
+    steps.extend(step("Gästportalens spärr", c));
+
     // Routing
     let mut c = Vec::new();
     for n in t
@@ -2175,6 +2204,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             .flat_map(|(_, setup, start)| [setup, start]),
     );
     steps.extend(step("Tjänster", c));
+
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| {
+        crate::gastportal::enabled(n)
+            && (sel.node(n.id) || sel.portal.contains(&n.id) || sel.svc.contains(&n.id))
+    }) {
+        c.push(cmd_v(crate::gastportal::setup_argv(n)));
+        c.push(in_ns_v(n.netns(), crate::gastportal::start_argv(n)));
+    }
+    steps.extend(step("Gästportal", c));
 
     // IP-telefonerna efter växeln, så att registreringen går igenom direkt.
     let mut c = Vec::new();
@@ -2956,6 +2995,10 @@ struct Sel {
     wifi: bool,
     /// Byggs SD-WAN om (alla medlemmar på en gång: tunnlarna får nya nycklar)?
     sdwan: bool,
+    /// Orörda noder vars gästportal ska startas om.
+    portal: HashSet<NodeId>,
+    /// Gränssnitt vars inloggade gäster ska kastas ut.
+    flush: Vec<(NodeId, String)>,
 }
 
 impl Sel {
@@ -2988,6 +3031,8 @@ impl Sel {
             acl: HashSet::new(),
             wifi: true,
             sdwan: true,
+            portal: HashSet::new(),
+            flush: Vec::new(),
             apps: HashSet::new(),
             apps_prune: HashSet::new(),
         }
@@ -3014,6 +3059,8 @@ impl Sel {
         }
         Sel {
             sdwan: self.sdwan,
+            portal: nodes(&self.portal),
+            flush: self.flush.iter().filter(|f| t.is_here(f.0)).cloned().collect(),
             nodes: chosen(&self.nodes),
             links: Some(
                 t.links
@@ -3200,6 +3247,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.dhcp_servers = n.ns.dhcp_servers.clone();
                 o2.ns.dhcp_relay = n.ns.dhcp_relay.clone();
                 o2.ns.ra = n.ns.ra.clone();
+                // Gästportalen startas om för sig, inte noden.
+                o2.ns.portals = n.ns.portals.clone();
                 if o.ns.dhcp_servers != n.ns.dhcp_servers
                     || o.ns.dhcp_relay != n.ns.dhcp_relay
                     || o.ns.ra != n.ns.ra
@@ -3227,6 +3276,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                     || o.ns.ntp_servers != n.ns.ntp_servers
                     || o.ns.syslog_server != n.ns.syslog_server
                     || o.ns.syslog_tcp != n.ns.syslog_tcp
+                    // Loggsändaren följer portalens logg.
+                    || (!n.ns.syslog_server.is_empty()
+                        && crate::gastportal::enabled(o) != crate::gastportal::enabled(n))
                 {
                     svc_changed.insert(o.id);
                 } else if !o
@@ -3836,6 +3888,32 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         })
         .map(|(n, _)| n.id)
         .collect();
+    // Gästportalen startas om när dess inställningar, regler eller kort
+    // ändras. De inloggade ligger kvar i kärnan, utom där sättet att logga in
+    // har bytts.
+    let portal: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            crate::gastportal::signature(old, o) != crate::gastportal::signature(new, n)
+                || (crate::gastportal::enabled(n)
+                    && old
+                        .links
+                        .iter()
+                        .chain(new.links.iter())
+                        .any(|l| dl.contains(&l.id) && l.ends_for(n.id).is_some()))
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    let flush: Vec<(NodeId, String)> = new
+        .nodes
+        .iter()
+        .filter(|n| portal.contains(&n.id))
+        .filter_map(|n| Some((n, old.node(n.id)?)))
+        .flat_map(|(n, o)| crate::gastportal::flushed(o, n).into_iter().map(|i| (n.id, i)))
+        .collect();
     let zt_protect: HashSet<NodeId> = new
         .nodes
         .iter()
@@ -3874,6 +3952,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             acl: acl_changed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
+            portal: portal.clone(),
+            flush: Vec::new(),
             apps: HashSet::new(),
             apps_prune: HashSet::new(),
         },
@@ -3950,6 +4030,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             acl: acl_changed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
+            portal: portal.clone(),
+            flush,
             apps: apps_changed,
             apps_prune: k8s_extras(old),
         },
@@ -4020,6 +4102,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             acl: acl_changed,
             wifi: wifi_changed,
             sdwan: sdwan_changed,
+            portal,
+            flush: Vec::new(),
             apps: k8s::cluster_names(old).into_iter().collect(),
             apps_prune: k8s_extras(new),
         },
@@ -4424,6 +4508,14 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             c.push(ign(cmd_v(voip::phone::stop_argv(&n.name))));
         }
     }
+    // Portaler som bara startas om: filerna och de förbrukade koderna behålls.
+    for n in t.nodes.iter().filter(|n| {
+        crate::gastportal::enabled(n)
+            && sel.portal.contains(&n.id)
+            && !(dirty(n.id) || sel.svc.contains(&n.id))
+    }) {
+        c.push(ign(in_ns_v(n.netns(), crate::gastportal::stop_argv(&n.name))));
+    }
     let mut any = false;
     let mut all = true;
     for n in t.nodes.iter().filter(|n| has_services(n) && t.is_here(n.id)) {
@@ -4451,6 +4543,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
         if n.ns.iot.is_some() {
             c.push(ign(cmd_v(crate::iot::device::stop_argv(&n.name))));
+        }
+        if crate::gastportal::enabled(n) {
+            c.push(ign(in_ns_v(n.netns(), crate::gastportal::stop_argv(&n.name))));
         }
         if ntp::has_client(n) {
             c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
@@ -4989,9 +5084,10 @@ pub(crate) fn can_run(installed: bool) -> bool {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 19] = [
+const SECRET_SCRIPTS: [&str; 20] = [
     crate::iot::broker::SETUP_NAME,
     crate::iot::device::SETUP_NAME,
+    crate::gastportal::SETUP_NAME,
     crate::voip::pbx::SETUP_NAME,
     crate::voip::phone::SETUP_NAME,
     crate::vpn::OPENVPN_SETUP_NAME,

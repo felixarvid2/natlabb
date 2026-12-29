@@ -50,6 +50,8 @@ mod iot_feat;
 mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
 mod kommandorad_feat;
+#[path = "../labbtest_feat.rs"]
+pub(super) mod labbtest_feat;
 #[path = "../live_feat.rs"]
 mod live_feat;
 #[path = "../matvarden_feat.rs"]
@@ -58,6 +60,8 @@ mod matvarden_feat;
 mod mcast_win;
 #[path = "../netbox_feat.rs"]
 mod netbox_feat;
+#[path = "../portal_feat.rs"]
+mod portal_feat;
 #[path = "../sdwan_feat.rs"]
 mod sdwan_feat;
 #[path = "../siem_feat.rs"]
@@ -324,6 +328,7 @@ impl eframe::App for App {
         self.zt_windows(&ctx);
         self.siem_window(&ctx);
         self.netbox_window(&ctx);
+        self.labbtest_windows(&ctx);
         self.metrics_windows(&ctx);
         self.grafana_tick(&ctx);
         self.iot_windows(&ctx);
@@ -337,12 +342,20 @@ impl eframe::App for App {
         }
         self.k8s_window(&ctx);
         self.sdwan_window(&ctx);
+        self.portal_window(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);
         self.academy_windows(&ctx);
         self.overview_windows(&ctx);
 
+        // Testerna följer med ett namnbyte i inspektorn. Var det allt som ändrades blir det inget
+        // eget ångra-steg: ångrar man namnbytet är testerna också de gamla.
+        let only_rename = self.topo == before;
+        // I en delad ritning gör värden det åt gästen, som inte får ändra testerna.
+        if !self.samtid_guest() && labbtest_feat::apply_rename(&ctx, &mut self.topo) && only_rename {
+            self.skip = Skip::NoPush;
+        }
         // Ändringar: ångra-steg, smutsflagga, kontroller.
         if self.topo != before {
             // Det användaren själv ändrar får SSH servera.

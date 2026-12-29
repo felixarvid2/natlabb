@@ -295,6 +295,7 @@ impl App {
             Request::ZeroTrust {} => tr("åtkomstgatewayen").into(),
             Request::ZeroTrustProbe { user, app, .. } => trf(format!("åtkomsten för {user} till {app}")),
             Request::Siem { .. } => tr("SIEM:ets händelser").into(),
+            Request::Test { .. } => tr("labbtesterna").into(),
             Request::Metrics { .. } => tr("mätvärdena").into(),
             Request::Netbox { .. } => tr("NetBox").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
@@ -441,6 +442,9 @@ fn ai_read_blocking(
             minutes,
             device,
         } => siem(topo, applied, exec, search, *minutes, device),
+        Request::Test { drawing_only, only } => {
+            labbtest_feat::ai_reply(topo, applied, exec, *drawing_only, only.as_deref())
+        }
         Request::Metrics { query, minutes } => metrics(applied, exec, query.as_deref(), *minutes),
         Request::Netbox { action, site, prefix } => crate::netbox::ai_reply(
             &crate::netbox::Store::default(),

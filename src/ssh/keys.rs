@@ -10,6 +10,8 @@ use anyhow::Context;
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::{Ed25519Keypair, PrivateKey};
 
+use crate::model::NodeId;
+
 /// `<tillståndskatalogen>/natlabb/ssh`.
 pub fn state_dir() -> Option<PathBuf> {
     Some(
@@ -39,21 +41,41 @@ pub(super) fn write_private(path: &Path, text: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Enhetens nyckel; skapas första gången. `lab` är labbets nyckel
-/// (`journal::lab_key`).
-pub fn host_key(dir: &Path, lab: &str, device: &str) -> anyhow::Result<PrivateKey> {
-    let safe = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_alphanumeric() || matches!(c, '_' | '-') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
-    let path = dir.join(safe(lab)).join(format!("{}.ed25519", safe(device)));
+/// Labbets katalog. `lab` är labbets nyckel (`journal::lab_key`).
+fn lab_dir(dir: &Path, lab: &str) -> PathBuf {
+    let safe: String = lab
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join(safe)
+}
+
+/// Labbet har sparats som en ny fil: nycklarna följer med, om den nya inte
+/// redan har egna.
+pub fn renamed(dir: &Path, old: &str, new: &str) {
+    let (from, to) = (lab_dir(dir, old), lab_dir(dir, new));
+    if to.exists() {
+        return;
+    }
+    for f in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        if f.path().extension().is_some_and(|e| e == "ed25519")
+            && let Ok(text) = std::fs::read(f.path())
+        {
+            let _ = write_private(&to.join(f.file_name()), &text);
+        }
+    }
+}
+
+/// Enhetens nyckel; skapas första gången. Den hör till noden och inte till
+/// namnet, så att ett namnbyte inte ser ut som en främmande dator.
+pub fn host_key(dir: &Path, lab: &str, device: NodeId) -> anyhow::Result<PrivateKey> {
+    let path = lab_dir(dir, lab).join(format!("{device}.ed25519"));
     match std::fs::read_to_string(&path) {
         Ok(text) => return PrivateKey::from_openssh(text).context("värdnyckeln går inte att läsa"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
