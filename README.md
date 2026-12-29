@@ -1629,6 +1629,27 @@ Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir r
 - DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.
 - Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), automatisk adressering ger bara IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
 
+## Labbtester
+
+Skriv vad som ska gälla i labbet och prova allt på en gång: "pc1 ska nå webben på port 443", "gästnätet ska INTE nå servern", "trafiken ska gå genom r2". Fönstret **Labbtester** öppnas från menyn eller med Ctrl+K. Där lägger du till, ändrar, stänger av och kör tester, ett i taget eller alla. **Föreslå tester** ger förslag som beskriver hur nätet är nu (dator till gateway och tjänster, det som access-listor och brandvägg stoppar, routinggrannar), och du kryssar i vilka som ska läggas till. Med **Kör efter varje bygge** (avstängt från början) körs testerna några sekunder efter att ett bygge lyckats.
+
+Testerna har samma slag av mål som [uppdragen](#egna-uppdrag-och-prov): når och når inte (ping eller TCP-port), namn, väg, grannar, tjänst, rutt, adress, VLAN, DHCP-lån och HTTPS. De sparas i labbfilen (högst 200) och påverkar aldrig bygget. Byter en enhet namn följer testerna med. Tas en enhet bort står testet kvar och går inte att prova.
+
+Varje test provas mot ritningen och, när nätet är byggt, mot det byggda nätet. Utfallet är **godkänt**, **underkänt** (med en förklaring) eller **gick inte att prova**. Ritningen och nätet redovisas var för sig när något inte stämmer, eftersom skillnaden ofta är felet. Ett underkänt test provas en gång till efter tre sekunder. "Når inte" blir bara godkänt om båda ändarna finns, har sina adresser och har kortet uppe, och om kommandot gick att köra. Annars är det "gick inte att prova". Programmet visar också vad som **gick sönder sedan sist** och vad som **fungerar igen**. Senaste utfallet sparas i Nätlabbs tillståndskatalog, inte i labbfilen, och kommer med i [labbrapporten](#labbrapport). Ett underkänt test med avsändare och mål har knappen **Visa vägen**.
+
+I ett skript:
+
+```sh
+sudo natlabb apply labb.json --yes &&
+sudo natlabb test labb.json --junit resultat.xml
+```
+
+`natlabb test FIL [--ritning] [--json] [--junit UTFIL] [--bara NAMN]`. Utgångskoden är 0 när allt är godkänt, 1 när något är underkänt och 2 när något inte gick att prova (till exempel att nätet inte är byggt) eller vid fel. `--ritning` provar bara mot ritningen och behöver inte sudo. `--bara` tar ett nummer, ett namn eller en del av texten. Kör du som en annan användare än den som kör programmet sparas "sedan sist" för sig.
+
+Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen. Kommandon går inte att köra inne i en VM, så tester därifrån går inte att prova i nätet. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. "Når inte" på en port blir godkänt också när tjänsten inte kör; då står det vid testet att inget lyssnar på porten. Exporten till containerlab och Ansible tar inte med testerna.
+
+En AI-klient kör testerna med `natlabb_test` och lägger till och ändrar dem med `natlabb_edit` (`set_test`, `remove_test`), med samma godkännande som andra ändringar.
+
 ## Felsök nätet
 
 Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj **Följ vägen härifrån…**.
@@ -2114,7 +2135,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 52 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 53 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2454,6 +2475,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
+sudo natlabb test FIL [--ritning]    # kör labbtesterna (utgångskod 0, 1 eller 2)
 sudo natlabb faulttest FIL --fel F --mellan A,B   # inför ett fel, mät avbrottet, återställ
 sudo natlabb data list               # sparade filer och brev
 sudo natlabb data clear LABB/ENHET   # ta bort dem (frågar först)

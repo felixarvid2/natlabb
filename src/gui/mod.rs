@@ -6,6 +6,7 @@ mod assistant_panel;
 mod azure_win;
 mod bottom;
 mod canvas;
+mod check_form;
 mod design;
 mod faulttest_win;
 mod flode_win;
@@ -15,6 +16,7 @@ mod inspector_switch;
 mod inspector_vmsys;
 pub mod iot_win;
 mod kommandorad_win;
+mod labbtest_win;
 mod machines_win;
 mod matvarden_win;
 mod netbox_win;
@@ -34,6 +36,8 @@ mod zt_win;
 use crate::i18n::{tr, trl};
 use crate::model::Topology;
 use std::path::PathBuf;
+
+pub(crate) use app::labbtest_feat::watch_rename;
 
 pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
     let opts = eframe::NativeOptions {
