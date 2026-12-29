@@ -179,7 +179,11 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
     let (broker, asks) = Broker::new(Box::new(|| {}));
     broker.set_view(&run.topo, run.built.as_ref(), Some(&run.exec));
     let server = Server::start(broker.clone(), state)?;
-    announce(&run.topo, &server.set(run.config(uid)));
+    let served = server.set(run.config(uid));
+    announce(&run.topo, &served);
+    if served.ports.is_empty() {
+        bail!("ingen enhet gick att servera");
+    }
     if run.built.is_none() {
         println!("{}", tr("Nätet är inte byggt: bara 127.0.0.1 går att nå."));
     }
