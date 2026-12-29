@@ -44,6 +44,14 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         f(&mut c.token);
     }
     for n in &mut t.nodes {
+        for p in &mut n.ns.portals {
+            for c in &mut p.codes {
+                f(&mut c.code);
+            }
+            for a in &mut p.accounts {
+                f(&mut a.password);
+            }
+        }
         if let Some(p) = &mut n.ns.phone {
             f(&mut p.password);
         }
@@ -240,6 +248,24 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 .find(|c| &c.name == cluster)
                 .map(|c| c.token.as_str()),
         ),
+        Edit::SetPortals { device, portals } => {
+            let Some(n) = t.nodes.iter().find(|n| &n.name == device) else {
+                return;
+            };
+            for p in portals {
+                let Some(old) = n.ns.portals.iter().find(|o| o.iface == p.iface) else {
+                    continue;
+                };
+                // Koderna har inget namn: platsen i listan avgör vilken det var.
+                for (i, c) in p.codes.iter_mut().enumerate() {
+                    back(&mut c.code, old.codes.get(i).map(|o| o.code.as_str()));
+                }
+                for a in &mut p.accounts {
+                    let old = old.accounts.iter().find(|o| o.user == a.user);
+                    back(&mut a.password, old.map(|o| o.password.as_str()));
+                }
+            }
+        }
         Edit::SetDevice {
             name,
             nft,
@@ -423,6 +449,19 @@ pub fn refuse_hidden(edits: &[Edit]) -> Result<(), String> {
 /// konton som redan finns sitt lösenord om inget nytt anges.
 pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
     for e in edits {
+        // Ett konto utan lösenord i en ny portallista behåller sitt.
+        if let Edit::SetPortals { device, portals } = e
+            && let Some(n) = t.nodes.iter().find(|n| &n.name == device)
+        {
+            for p in portals.iter_mut() {
+                let old = n.ns.portals.iter().find(|o| o.iface == p.iface);
+                for a in p.accounts.iter_mut().filter(|a| a.password.is_empty()) {
+                    if let Some(o) = old.and_then(|o| o.accounts.iter().find(|o| o.user == a.user)) {
+                        a.password = o.password.clone();
+                    }
+                }
+            }
+        }
         let Edit::SetDevice {
             name,
             service_accounts,
@@ -561,6 +600,15 @@ pub(crate) mod tests {
         plant(&mut t.node_mut(db).unwrap().ns.services[0].sql);
         plant(&mut t.node_mut(gw).unwrap().ns.services[0].ipsec_psk);
         plant(&mut t.node_mut(web).unwrap().ns.services[0].community);
+        let mut portal = crate::gastportal::Portal {
+            iface: "eth0".into(),
+            codes: vec![Default::default()],
+            accounts: vec![Default::default()],
+            ..Default::default()
+        };
+        plant(&mut portal.codes[0].code);
+        plant(&mut portal.accounts[0].password);
+        t.node_mut(gw).unwrap().ns.portals = vec![portal];
         let mut neighbor = crate::frr::BgpNeighbor::default();
         plant(&mut neighbor.password);
         t.node_mut(gw).unwrap().ns.routing.bgp = Some(crate::frr::Bgp {
@@ -852,6 +900,13 @@ pub(crate) mod tests {
                 e["command"] = m.container.command.clone().into();
             }
             edits.push(serde_json::from_value::<Edit>(e).unwrap());
+            if !m.ns.portals.is_empty() {
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_portals", "device": m.name,
+                        "portals": m.ns.portals}))
+                    .unwrap(),
+                );
+            }
         }
         for l in &masked.links {
             if let Some(login) = &l.b.iface.wifi {

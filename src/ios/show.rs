@@ -1092,6 +1092,36 @@ pub(super) fn dhcp_bindings(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+pub(super) fn admission(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    if !crate::gastportal::enabled(&l.n) {
+        return text("Ingen gästportal.");
+    }
+    let argv = crate::gastportal::in_ns(&l.n.name, crate::gastportal::show_argv(&l.n.name));
+    let head = format!(
+        "{:<12} {:<16} {:<18} {:<8} {}",
+        "Interface", "IP address", "Hardware address", "Method", "Left"
+    );
+    show(vec![argv], move |out| {
+        let guests: Vec<crate::gastportal::server::Guest> = out
+            .first()
+            .and_then(|o| o.as_ref().ok())
+            .and_then(|s| serde_json::from_str(s.trim()).ok())
+            .ok_or("Gästportalen svarar inte.")?;
+        let rows = guests
+            .iter()
+            .map(|g| {
+                let left = crate::gastportal::time_left(g.left);
+                format!(
+                    "{:<12} {:<16} {:<18} {:<8} {left}",
+                    g.iface, g.ip, g.mac, g.method
+                )
+            })
+            .collect();
+        Ok(or_none(rows, &head, "Inga gäster är inloggade."))
+    })
+}
+
 pub(super) fn dhcp_pools(e: &mut Env, _: &[String]) -> R {
     let t = e.ctx.topo;
     let id = e.s.node;

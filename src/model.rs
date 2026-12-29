@@ -2044,6 +2044,9 @@ pub struct NsConfig {
     /// Router advertisements och DHCPv6 per gränssnitt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ra: Vec<RaServer>,
+    /// Gästportal per gränssnitt, se `crate::gastportal`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub portals: Vec<crate::gastportal::Portal>,
     /// Namnservrarna i nodens egen `resolv.conf`. Planen skriver dem till
     /// `/etc/netns/<nod>/resolv.conf`, som `ip netns exec` använder i nodens
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
@@ -2226,6 +2229,7 @@ impl Default for NsConfig {
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
             ra: Vec::new(),
+            portals: Vec::new(),
             nameservers: Vec::new(),
             ntp_servers: Vec::new(),
             syslog_server: String::new(),

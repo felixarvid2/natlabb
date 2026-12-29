@@ -125,6 +125,8 @@ jobs:
           sudo modprobe -a mpls_router mpls_iptunnel || true
           sudo modprobe mac80211_hwsim radios=0 || true
           sudo modprobe -a ip_gre nfnetlink_log nft_log || true
+          # Gästportalens spärr: omstyrning och avvisning i nftables.
+          sudo modprobe -a nft_redir nft_reject_inet || true
           # Kubernetes (k3s): överlagringen, brandväggsreglerna och flannels VXLAN. Ladda inte br_netfilter här:
           # då filtrerar Dockers brandvägg (FORWARD DROP) labbens bryggor. Bygget laddar den själv och skyddar dem.
           sudo modprobe -a overlay vxlan nf_conntrack || true
