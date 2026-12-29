@@ -364,6 +364,7 @@ mod tests {
                     name: format!("u{i}"),
                     full_name: format!("Åsa Öberg {i}"),
                     password: "hemligt ord".into(),
+                    vlan: None,
                 })
                 .collect(),
             groups: vec![

@@ -32,6 +32,7 @@ fn ldap_lab() -> Topology {
                 String::new()
             },
             password: format!("{u}s hemliga ord"),
+            vlan: None,
         })
         .to_vec();
     s.groups = vec![LdapGroup {

@@ -1972,6 +1972,46 @@ fn dot1x_fields(ui: &mut egui::Ui, n: &mut Node) {
         });
 }
 
+/// MAC-inloggning, gäst-VLAN och nekad-VLAN på en port med 802.1X.
+fn nac_fields(ui: &mut egui::Ui, iface: &mut Iface) {
+    let mut nac = iface.nac.clone().unwrap_or_default();
+    ui.label("");
+    ui.checkbox(&mut nac.mab, tr("Tillåt MAC-inloggning"))
+        .on_hover_text(tr(
+            "För skrivare, kameror och telefoner utan 802.1X. MAC-adressen går att härma",
+        ));
+    ui.end_row();
+    for (label, value, hover) in [
+        (
+            "Gäst-VLAN",
+            &mut nac.guest_vlan,
+            "När ingen svarar på 802.1X och MAC-adressen inte godkänns. 0 = spärrad",
+        ),
+        (
+            "Nekad-VLAN",
+            &mut nac.fail_vlan,
+            "Efter en nekad inloggning. 0 = spärrad",
+        ),
+    ] {
+        ui.label(tr(label));
+        live::vlan_value(ui, value, tr(hover));
+        ui.end_row();
+    }
+    if nac.mab || nac.guest_vlan.is_some() {
+        ui.label(tr("Vänta (s)"));
+        let mut w = nac.wait.unwrap_or(crate::nac::DEFAULT_WAIT);
+        if ui
+            .add(egui::DragValue::new(&mut w).range(crate::nac::WAIT_RANGE))
+            .on_hover_text(tr("Så länge väntar switchen på 802.1X"))
+            .changed()
+        {
+            nac.wait = (w != crate::nac::DEFAULT_WAIT).then_some(w);
+        }
+        ui.end_row();
+    }
+    iface.nac = (!nac.is_empty()).then_some(nac);
+}
+
 /// Spanning tree på en switch.
 fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut SwitchConfig) {
     ui.checkbox(&mut s.qinq, tr("Operatörsswitch (QinQ)"))
@@ -2200,8 +2240,19 @@ fn iface_fields(
                      alla kablar. Ange switchens managementadress och RADIUS-server under Switch"),
                 );
                 ui.end_row();
+                if iface.dot1x {
+                    nac_fields(ui, iface);
+                }
             }
             if matches!(owner, NodeKind::Pc | NodeKind::Router) {
+                ui.label(tr("MAC-adress"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut iface.mac)
+                        .desired_width(145.0)
+                        .hint_text(tr("ny varje bygge")),
+                )
+                .on_hover_text(tr("En fast adress, t.ex. 02:00:00:00:00:30, för MAC-inloggning"));
+                ui.end_row();
                 ui.label("");
                 let mut on = iface.eap.is_some();
                 if ui.checkbox(&mut on, tr("Logga in med 802.1X")).changed() {

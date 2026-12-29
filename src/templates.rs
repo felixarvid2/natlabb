@@ -4,9 +4,10 @@ use crate::bond::{self, BondMode};
 use crate::labbtest::LabTest;
 use crate::model::{
     Account, Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
-    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId, Mirror,
-    MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
-    Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId,
+    MacAccount, Mirror, MirrorDirection, MirrorSource, NodeId, NodeKind, PortNac, PortSecurity,
+    PortSecurityAction, RaServer, Route, Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode,
+    Vxlan, Zone,
 };
 use crate::qos::{Qos, QosClass, QosMatch, QosProto};
 use crate::uppdrag::Check;
@@ -169,6 +170,12 @@ pub fn all() -> Vec<Template> {
             title: "802.1X med RADIUS",
             description: "En switch där portarna kräver inloggning: en RADIUS-server, en dator med rätt lösenord och en med fel.",
             build: dot1x,
+        },
+        Template {
+            id: "natatkomst",
+            title: "Nätåtkomst efter användare",
+            description: "802.1X lägger datorn i användarens VLAN, en skrivare loggar in på sin MAC-adress och en okänd dator hamnar i gäst-VLAN.",
+            build: natatkomst,
         },
         Template {
             id: "bond",
@@ -3574,6 +3581,115 @@ fn dot1x() -> Topology {
     t
 }
 
+/// Nätåtkomst efter användare: samma inställningar på alla datorportar, och
+/// RADIUS-svaret bestämmer vilket VLAN var och en hamnar i.
+fn natatkomst() -> Topology {
+    const VLANS: [(u16, &str); 4] = [
+        (10, "anstallda"),
+        (20, "elever"),
+        (30, "skrivare"),
+        (99, "gaster"),
+    ];
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [500.0, 230.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [200.0, 60.0]);
+    t.node_mut(radius).unwrap().name = "radius1".into();
+    let r = node(&mut t, NodeKind::Router, "r1", [780.0, 60.0]);
+
+    let l = t.add_link(sw, radius);
+    set(&mut t, l, sw, "v-radius", None);
+    set(&mut t, l, radius, "eth0", Some("10.60.0.10/24"));
+
+    let l = t.add_link(sw, r);
+    set(&mut t, l, sw, "v-r1", None);
+    end(&mut t, l, sw).vlan = VlanMode::Trunk(VLANS.map(|v| v.0).to_vec());
+    set(&mut t, l, r, "eth0", None);
+    end(&mut t, l, r).vlans = VLANS
+        .map(|(vid, _)| SubIface {
+            down: false,
+            vid,
+            addrs: vec![format!("192.168.{vid}.1/24")],
+            mtu: None,
+            vrf: String::new(),
+        })
+        .to_vec();
+    let router = &mut t.node_mut(r).unwrap().ns;
+    router.forwarding = true;
+    router.dhcp_servers = VLANS
+        .map(|(vid, _)| DhcpServer {
+            iface: format!("eth0.{vid}"),
+            pool_start: format!("192.168.{vid}.100"),
+            pool_end: format!("192.168.{vid}.150"),
+            gateway: format!("192.168.{vid}.1"),
+            dns: Vec::new(),
+            lease_secs: 3600,
+            pxe: None,
+        })
+        .to_vec();
+
+    for (name, x, login, mac) in [
+        ("anstalld1", 100.0, Some("anna"), ""),
+        ("elev1", 330.0, Some("elev"), ""),
+        ("skrivare1", 560.0, None, "02:00:00:00:00:30"),
+        ("okand1", 780.0, None, ""),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 440.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, &format!("v-{name}"), None);
+        set(&mut t, l, pc, "eth0", None);
+        let port = end(&mut t, l, sw);
+        port.dot1x = true;
+        port.nac = Some(PortNac {
+            mab: true,
+            guest_vlan: Some(99),
+            fail_vlan: None,
+            wait: None,
+        });
+        let host = end(&mut t, l, pc);
+        host.dhcp = true;
+        host.mac = mac.into();
+        host.eap = login.map(|user| EapLogin {
+            identity: user.into(),
+            password: String::new(),
+        });
+    }
+
+    let server = &mut t.node_mut(radius).unwrap().ns.services[0];
+    server.accounts = [("anna", 10), ("elev", 20)]
+        .map(|(name, vlan)| Account {
+            name: name.into(),
+            full_name: String::new(),
+            password: String::new(),
+            vlan: Some(vlan),
+        })
+        .to_vec();
+    server.mac_accounts = vec![MacAccount {
+        mac: "02:00:00:00:00:30".into(),
+        name: "skrivare1".into(),
+        vlan: Some(30),
+    }];
+
+    let switch = &mut t.node_mut(sw).unwrap().switch;
+    switch.vlan_names = VLANS.map(|(v, n)| (v, n.to_string())).into();
+    switch.dot1x = Some(Dot1x {
+        address: "10.60.0.250/24".into(),
+        server: "10.60.0.10".into(),
+        secret: String::new(),
+        vlan: None,
+    });
+    t.name = "Nätåtkomst efter användare".into();
+    t.notes = "Alla datorportar på sw1 har samma inställningar: 802.1X, MAC-inloggning och \
+               gäst-VLAN 99. radius1 bestämmer VLAN: anna (anstalld1) får VLAN 10, elev (elev1) \
+               VLAN 20 och skrivare1, som saknar 802.1X, loggar in på sin MAC-adress till VLAN 30. \
+               okand1 godkänns inte och hamnar i gäst-VLAN 99 efter tio sekunder. r1 har ett ben \
+               och en DHCP-server i varje VLAN, så adressen visar vilket nät datorn kom till: \
+               192.168.10, .20, .30 eller .99. Vem som är inne syns när kabeln är vald och med \
+               show authentication sessions på sw1. MAC-adresser går att härma, så MAC-inloggning \
+               är ett svagt skydd."
+        .into();
+    t
+}
+
 /// En switch som speglar pc1:s trafik till en IDS som inte har någon adress.
 fn span() -> Topology {
     let mut t = Topology::default();
@@ -4174,6 +4290,7 @@ mod tests {
                 "raguard",
                 "span",
                 "dot1x",
+                "natatkomst",
                 "bond",
                 "mlag",
                 "stp",

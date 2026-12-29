@@ -854,6 +854,90 @@ pub(super) fn mst(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+/// `show authentication sessions [interface X]`: vem som är inne på portarna,
+/// ur vaktens lägesfiler.
+pub(super) fn auth_sessions(e: &mut Env, w: &[String]) -> R {
+    let l = live(e)?;
+    let only = match w.get(4) {
+        Some(input) => Some(ifname::resolve(&l.t, l.n.id, input)?),
+        None => None,
+    };
+    let ports: Vec<(String, String)> = crate::dot1x::status_paths(&l.t, &l.n)
+        .into_iter()
+        .filter(|(p, _)| only.as_ref().is_none_or(|o| o == p))
+        .map(|(p, path)| (ifname::display(&l.t, l.n.id, &p), path))
+        .collect();
+    if ports.is_empty() {
+        return text("Ingen port med 802.1X.");
+    }
+    let reads = ports
+        .iter()
+        .map(|(_, path)| ["tail", "-n", "8", path].map(String::from).to_vec())
+        .collect();
+    show(reads, move |out| {
+        let mut rows = vec![format!(
+            "{:<24} {:<18} {:<7} {:<6} {:<12} {}",
+            "Interface", "MAC Address", "Method", "VLAN", "User", "Status"
+        )];
+        for (i, (port, _)) in ports.iter().enumerate() {
+            let status = get(out, i)?;
+            let sessions = crate::nac::sessions(status);
+            if sessions.is_empty() {
+                rows.push(format!(
+                    "{port:<24} {:<18} {:<7} {:<6} {:<12} Unauthorized",
+                    "-", "-", "-", "-"
+                ));
+            }
+            for s in sessions {
+                rows.push(format!(
+                    "{port:<24} {:<18} {:<7} {:<6} {:<12} Authorized",
+                    s.mac,
+                    s.method.label(),
+                    s.vlan.map_or_else(|| "-".to_string(), |v| v.to_string()),
+                    s.user
+                ));
+            }
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
+/// `show dot1x all`: inställningarna på portarna.
+pub(super) fn dot1x_all(e: &mut Env, _: &[String]) -> R {
+    let t = e.ctx.topo;
+    let id = e.s.node;
+    let mut rows = Vec::new();
+    let server = t.node(id).and_then(|n| n.switch.dot1x.as_ref());
+    for port in ifname::ports(t, id) {
+        let Some(i) = t
+            .link(port.link)
+            .and_then(|l| l.ends_for(id))
+            .map(|(m, _)| &m.iface)
+            .filter(|i| i.dot1x)
+        else {
+            continue;
+        };
+        let nac = i.nac.clone().unwrap_or_default();
+        let vlan = |v: Option<u16>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+        rows.push(format!("Dot1x Info for {}", ifname::display(t, id, &port.name)));
+        rows.push("  PAE = AUTHENTICATOR".into());
+        rows.push("  PortControl = AUTO".into());
+        rows.push(format!(
+            "  MAB = {}",
+            if nac.mab { "enabled" } else { "disabled" }
+        ));
+        rows.push(format!("  Guest VLAN = {}", vlan(nac.guest_vlan)));
+        rows.push(format!("  Auth-Fail VLAN = {}", vlan(nac.fail_vlan)));
+    }
+    if rows.is_empty() {
+        return text("Ingen port med 802.1X.");
+    }
+    if let Some(d) = server {
+        rows.insert(0, format!("RADIUS server = {}", d.server));
+    }
+    Ok(Reply::Text(rows.join("\n")))
+}
+
 pub(super) fn etherchannel(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     let groups = ifname::bonds(&l.t, l.n.id);

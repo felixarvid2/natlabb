@@ -1083,6 +1083,36 @@ pub(super) fn no_dot1x(e: &mut Env, _: &[String]) -> R {
     set_interface(e, "dot1x", json!(false))
 }
 
+pub(super) fn pae(_: &mut Env, _: &[String]) -> R {
+    Ok(Reply::Text(
+        crate::i18n::tr("Switchen är redan authenticator när porten kräver inloggning.").into(),
+    ))
+}
+
+pub(super) fn mab(e: &mut Env, _: &[String]) -> R {
+    set_interface(e, "mab", json!(true))
+}
+
+pub(super) fn no_mab(e: &mut Env, _: &[String]) -> R {
+    set_interface(e, "mab", json!(false))
+}
+
+pub(super) fn guest_vlan(e: &mut Env, w: &[String]) -> R {
+    set_interface(e, "guest_vlan", json!(num::<u16>(last(w))?))
+}
+
+pub(super) fn no_guest_vlan(e: &mut Env, _: &[String]) -> R {
+    set_interface(e, "guest_vlan", json!(0))
+}
+
+pub(super) fn fail_vlan(e: &mut Env, w: &[String]) -> R {
+    set_interface(e, "fail_vlan", json!(num::<u16>(last(w))?))
+}
+
+pub(super) fn no_fail_vlan(e: &mut Env, _: &[String]) -> R {
+    set_interface(e, "fail_vlan", json!(0))
+}
+
 /// Grannen i andra änden av porten man står i.
 pub(super) fn peer_name(e: &Env) -> Result<String, String> {
     let port = current(e)?;

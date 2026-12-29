@@ -110,6 +110,9 @@ pub struct NodeState {
     /// Trådlösa datorers anslutning: `"ansluten till ap1 (Kontor)"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub wifi: BTreeSet<String>,
+    /// Inloggningarna på 802.1X-portar: `"port: användare (mac) metod VLAN"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub auth: BTreeSet<String>,
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
@@ -457,6 +460,15 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
         if !s.missing {
             s.wifi = crate::wifi_roam::snapshot_lines(t, n.id, run);
+            for (port, path) in crate::dot1x::status_paths(t, n) {
+                let argv = ["tail", "-n", "8", &path].map(String::from);
+                if let Ok(out) = run(&argv) {
+                    s.auth.extend(crate::nac::sessions(&out).iter().map(|x| {
+                        let vlan = x.vlan.map_or_else(String::new, |v| format!(" VLAN {v}"));
+                        format!("{port}: {} ({}) {}{vlan}", x.user, x.mac, x.method.label())
+                    }));
+                }
+            }
         }
         if !s.missing
             && crate::nat64::of(n).is_some()
@@ -1361,6 +1373,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.wifi.difference(&x.wifi) {
             d.add(name, format!("Trådlöst nu {new}"));
+        }
+        for gone in x.auth.difference(&y.auth) {
+            d.add(name, format!("Inloggning borta: {gone}"));
+        }
+        for new in y.auth.difference(&x.auth) {
+            d.add(name, format!("Ny inloggning: {new}"));
         }
         for gone in x.isis.difference(&y.isis) {
             d.add(name, format!("IS-IS-granne borta: {gone}"));

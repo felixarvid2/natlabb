@@ -2014,6 +2014,39 @@ Så här fungerar det:
 
 En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktiga test i `tests/real_dot1x.rs` och `tests/real_dot1x_bond.rs`.
 
+## Nätåtkomst efter användare
+
+En port med **Kräv 802.1X-inloggning** kan lägga datorn i olika VLAN beroende på vem som loggar in. Mallen **Nätåtkomst efter användare** visar allt: `anstalld1` hamnar i VLAN 10, `elev1` i VLAN 20, `skrivare1` i VLAN 30 och `okand1` i gäst-VLAN 99, och adressen (192.168.10, .20, .30 eller .99) visar vart datorn kom.
+
+Inställningar:
+
+- **RADIUS-servern:** ett **VLAN** per användare (0 = portens eget), och en lista **MAC-adresser** med namn och VLAN för enheter utan 802.1X. Det är serverns svar som bestämmer, inte ritningen.
+- **Switchporten:** **Tillåt MAC-inloggning**, **Gäst-VLAN**, **Nekad-VLAN** och väntetiden (10 sekunder).
+- **Datorn:** en fast **MAC-adress** (annars får den en ny vid varje bygge).
+
+Så här går det till:
+
+- Loggar datorn in med 802.1X sätts portens VLAN innan spärren öppnas (`bridge vlan ... pvid untagged`, i Open vSwitch `tag`). Vid utloggning eller urdragen kabel stängs spärren först och sedan återställs VLAN:et. Kommer kabeln tillbaka frågar switchen datorn på nytt.
+- Svarar ingen på 802.1X inom väntetiden frågar switchen RADIUS med MAC-adressen (utan kolon, gemener) som namn och lösenord och `Service-Type = Call-Check`. Godkänns den inte heller hamnar porten i gäst-VLAN, om det är satt.
+- Efter en nekad inloggning hamnar porten i nekad-VLAN, annars förblir den spärrad. En dator som pratat 802.1X blir aldrig gäst.
+- En port har ett VLAN åt gången: en andra dator som hör till ett annat VLAN nekas. Ett VLAN som inte finns i switchen (ingen port, trunk eller VLAN-namn) nekas, och loggen säger varför.
+- När porten öppnas börjar datorns DHCP-klient om, så att den får en adress i rätt nät.
+- `hostapd` (drivrutinen `wired`) kan inte sätta VLAN själv. Med nätåtkomst går frågorna därför genom `natlabb nac-vakt` i switchens managementnamnrymd, som skickar dem oförändrade till servern, kontrollerar svarets signatur och läser VLAN:et. Vakten ersätter skalvakten; portarna stängs om `hostapd` eller vakten dör. Switchar utan de här inställningarna byggs som förut.
+
+**MAC-adresser går att härma**, så MAC-inloggning är ett svagt skydd. Ge sådana enheter ett VLAN med få rättigheter.
+
+Kommandoraden: `authentication port-control auto`, `dot1x pae authenticator`, `mab`, `authentication event no-response action authorize vlan N`, `authentication event fail action authorize vlan N`, `show authentication sessions [interface X]` och `show dot1x all`. Vem som är inne syns också när kabeln är markerad och i ögonblicksbilderna.
+
+Gränser:
+
+- Porten ska vara en accessport eller utan VLAN. Trunk, röst-VLAN och operatörsswitch (QinQ) går inte.
+- VLAN från en RADIUS-server utanför ritningen används bara på switchar där någon port har MAC-inloggning, gäst- eller nekad-VLAN.
+- Vägspårningen räknar med det VLAN ritningen pekar ut (konto, MAC-lista, gäst), inte med vad som händer i det byggda nätet.
+- Bara IPv4-DHCP börjar om när porten öppnas.
+- Inloggningarna skickas inte till loggservern eller SIEM.
+
+Riktigt test i `tests/real_natatkomst.rs`.
+
 ## Mallar
 
 Under **Arkiv → Mallar** finns färdiga nät:
@@ -2037,6 +2070,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | span | Portspegling till en IDS: en switch kopierar en dators trafik till en IDS utan adress, nät 10.70.0.0/24 |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
+| natatkomst | Nätåtkomst efter användare: två datorer med 802.1X i var sitt VLAN, en skrivare med MAC-inloggning och en okänd dator i gäst-VLAN, se [Nätåtkomst efter användare](#nätåtkomst-efter-användare) |
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
@@ -2271,6 +2305,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show interfaces description` | >, # | båda | Portarnas läge och texter |
 | `show interfaces switchport` | >, # | switch | Portarnas VLAN-läge i ritningen |
 | `show port-security` | >, # | switch | Portar med port security |
+| `show authentication sessions [interface <if>]` | >, # | switch | Vem som är inloggad på portarna |
+| `show dot1x all` | >, # | switch | Portarna med 802.1X |
 | `hostname <name>` | config | båda | Byt namn på enheten |
 | `interface <if>` | config | båda | Ställ in ett gränssnitt |
 | `vlan <num>` | config | switch | VLAN (finns när en port använder det) |
@@ -2431,6 +2467,15 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no channel-group` | config-if | båda | Vanliga kablar igen |
 | `dot1x port-control auto` | config-if | switch | Kräv 802.1X-inloggning |
 | `no dot1x port-control` | config-if | switch | Inget krav på inloggning |
+| `authentication port-control auto` | config-if | switch | Kräv 802.1X-inloggning |
+| `no authentication port-control` | config-if | switch | Inget krav på inloggning |
+| `dot1x pae authenticator` | config-if | switch | Portens roll i 802.1X |
+| `mab` | config-if | switch | MAC-inloggning för enheter utan 802.1X |
+| `no mab` | config-if | switch | Ingen MAC-inloggning |
+| `authentication event no-response action authorize vlan <num>` | config-if | switch | Gäst-VLAN |
+| `no authentication event no-response` | config-if | switch | Inget gäst-VLAN |
+| `authentication event fail action authorize vlan <num>` | config-if | switch | VLAN efter nekad inloggning |
+| `no authentication event fail` | config-if | switch | Spärrad efter nekad inloggning |
 | `ip dhcp snooping trust` | config-if | switch | Betrodd port |
 | `no ip dhcp snooping trust` | config-if | switch | Obetrodd port |
 | `ip dhcp snooping limit rate <num>` | config-if | switch | Paket per sekund (gäller hela switchen) |
