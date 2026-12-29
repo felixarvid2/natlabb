@@ -26,6 +26,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -171,6 +172,23 @@ fn drop_privileges() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Webbprocessens pid, för [`stop_both`].
+static WEB: AtomicI32 = AtomicI32::new(0);
+
+/// SIGTERM till föräldern: stoppa webbprocessen och vänta in den. Den som
+/// stoppar portalen väntar bara på föräldern, och porten ska vara ledig då.
+extern "C" fn stop_both(_: libc::c_int) {
+    // SAFETY: bara anrop som är tillåtna i en signalhanterare.
+    unsafe {
+        let web = WEB.load(Ordering::SeqCst);
+        if web > 0 {
+            libc::kill(web, libc::SIGKILL);
+            libc::waitpid(web, std::ptr::null_mut(), 0);
+        }
+        libc::_exit(0);
+    }
+}
+
 fn serve(dir: &str) -> anyhow::Result<()> {
     let cfg = read_config(dir)?;
     let listeners = cfg
@@ -193,7 +211,15 @@ fn serve(dir: &str) -> anyhow::Result<()> {
             drop_privileges()?;
             super::web::serve(cfg, listeners, state, child)
         }
-        _ => {
+        web => {
+            WEB.store(web, Ordering::SeqCst);
+            // SAFETY: hanteraren har rätt form och gör bara tillåtna anrop.
+            unsafe {
+                libc::signal(
+                    libc::SIGTERM,
+                    stop_both as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                )
+            };
             drop(child);
             drop(listeners);
             drop(state);
