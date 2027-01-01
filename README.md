@@ -91,6 +91,48 @@ NATLABB_LANG=en natlabb --help
 
 Utan variabel och sparat val är kommandoraden på svenska. Kommandon, flaggor, JSON, exporterade filer och kommentarerna i `show running-config` är desamma på båda språken.
 
+## Skydda labbfilen
+
+Labbfilen är JSON och innehåller labbets lösenord och nycklar. **Arkiv, Skydda med lösenord…**
+krypterar hela labbet (Argon2id med 64 MiB och tre varv, XChaCha20-Poly1305, nytt salt och ny
+nonce vid varje sparning). Samma val byter lösenordet eller tar bort skyddet. Filen sparas direkt,
+och ögonblicksbilderna bredvid får samma skydd. **Glömmer du lösenordet går filen inte att öppna.**
+
+När filen öppnas frågar fönstret om lösenordet. Det finns sedan bara i minnet, tills labbet stängs,
+så att Spara fungerar utan ny fråga. Det sparade tillståndet för det byggda nätet krypteras med samma
+lösenord, så vid nästa start frågar Nätlabb efter det innan något byggs. En äldre Nätlabb nekar
+filen och säger att den är skyddad.
+
+På kommandoraden frågar alla kommandon som läser en labbfil i terminalen, utan eko. Utan terminal:
+
+```bash
+natlabb check labb.json --losenordsfil hemligt.txt
+pass visa labb | natlabb plan labb.json --losenordsfil -   # stdin, bara första raden
+natlabb skydda labb.json                      # skydda, eller byt lösenord
+natlabb skydda labb.json -o kopia.json        # en skyddad kopia
+natlabb oppna-skydd labb.json                 # ta bort skyddet
+natlabb utan-hemligheter labb.json -o ren.json
+```
+
+Lösenordet tas aldrig som argument eller ur miljön. `skydda` på en skyddad fil byter lösenord
+(`--nytt-losenordsfil` ger det nya). `natlabb mcp` läser inga labbfiler: AI:n arbetar mot det
+fönstret har öppnat, och ser aldrig lösenorden.
+
+**Spara utan hemligheter…** (`utan-hemligheter`) skriver en kopia att dela, där alla lösenord och
+nycklar är tomma, liksom fri text som kan bära dem (anteckningar, SQL, extra argument till VM och
+containrar). Lösenord som står inskrivna i annan fri text stryks, och inklistrade privata nycklar
+och certifikat tas bort. Namn på enheter och användare rörs inte. Nätlabb säger vilka enheter som
+behöver nya lösenord.
+
+En ny fil med egna lösenord skapas med rättigheten 0600; en befintlig fil behåller sina. Filer
+skrivs till en tillfällig fil som sedan byter namn, så att ett avbrott inte förstör labbet.
+
+Skyddet gäller labbfilen, ögonblicksbilderna och det byggda nätets sparade tillstånd. Det gäller
+**inte** det byggda nätet (konfigurationen under `/run/natlabb` och processernas argument), byggets
+logg, inspelningar (lösenorden är maskade), exporterade skript (`bygg.sh` och `riv.sh` innehåller
+lösenorden), uppdragsfiler och inlämningar, eller cloud-init-filerna för virtuella maskiner. De som
+innehåller lösenord går bara att läsa för dig, utom det som redan fanns med andra rättigheter.
+
 ## Bygga ett nät
 
 Välj en enhet i paletten till vänster och klicka på ritytan för att placera den. Du kan söka efter både enheter och tjänster. Skriv till exempel `nginx` för att hitta **Webbserver**.
@@ -1657,7 +1699,7 @@ Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir r
 
 Skriv vad som ska gälla i labbet och prova allt på en gång: "pc1 ska nå webben på port 443", "gästnätet ska INTE nå servern", "trafiken ska gå genom r2". Fönstret **Labbtester** öppnas från menyn eller med Ctrl+K. Där lägger du till, ändrar, stänger av och kör tester, ett i taget eller alla. **Föreslå tester** ger förslag som beskriver hur nätet är nu (dator till gateway och tjänster, det som access-listor och brandvägg stoppar, routinggrannar), och du kryssar i vilka som ska läggas till. Med **Kör efter varje bygge** (avstängt från början) körs testerna några sekunder efter att ett bygge lyckats.
 
-Testerna har samma slag av mål som [uppdragen](#egna-uppdrag-och-prov): når och når inte (ping eller TCP-port), namn, väg, grannar, tjänst, rutt, adress, VLAN, DHCP-lån och HTTPS. De sparas i labbfilen (högst 200) och påverkar aldrig bygget. Byter en enhet namn följer testerna med. Tas en enhet bort står testet kvar och går inte att prova.
+Testerna har samma slag av mål som [uppdragen](#egna-uppdrag-och-prov): når och når inte (ping, TCP- eller UDP-port), namn, väg, grannar, tjänst, rutt, adress, VLAN, DHCP-lån och HTTPS. De sparas i labbfilen (högst 200) och påverkar aldrig bygget. Byter en enhet namn följer testerna med. Tas en enhet bort står testet kvar och går inte att prova.
 
 Varje test provas mot ritningen och, när nätet är byggt, mot det byggda nätet. Utfallet är **godkänt**, **underkänt** (med en förklaring) eller **gick inte att prova**. Ritningen och nätet redovisas var för sig när något inte stämmer, eftersom skillnaden ofta är felet. Ett underkänt test provas en gång till efter tre sekunder. "Når inte" blir bara godkänt om båda ändarna finns, har sina adresser och har kortet uppe, och om kommandot gick att köra. Annars är det "gick inte att prova". Programmet visar också vad som **gick sönder sedan sist** och vad som **fungerar igen**. Senaste utfallet sparas i Nätlabbs tillståndskatalog, inte i labbfilen, och kommer med i [labbrapporten](#labbrapport). Ett underkänt test med avsändare och mål har knappen **Visa vägen**.
 
@@ -1670,7 +1712,20 @@ sudo natlabb test labb.json --junit resultat.xml
 
 `natlabb test FIL [--ritning] [--json] [--junit UTFIL] [--bara NAMN]`. Utgångskoden är 0 när allt är godkänt, 1 när något är underkänt och 2 när något inte gick att prova (till exempel att nätet inte är byggt) eller vid fel. `--ritning` provar bara mot ritningen och behöver inte sudo. `--bara` tar ett nummer, ett namn eller en del av texten. Kör du som en annan användare än den som kör programmet sparas "sedan sist" för sig.
 
-Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen. Kommandon går inte att köra inne i en VM, så tester därifrån går inte att prova i nätet. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. "Når inte" på en port blir godkänt också när tjänsten inte kör; då står det vid testet att inget lyssnar på porten. Exporten till containerlab och Ansible tar inte med testerna.
+I det byggda nätet läses eller mäts det som verkligen gäller, och texten vid testet säger vad som mättes:
+
+| Test | Det byggda nätet |
+|---|---|
+| Adress | `ip -j addr` i enhetens namnrymd, också adresser som kommit av DHCP |
+| VLAN och trunk | `bridge vlan` eller `ovs-vsctl` för porten, också VLAN som delats ut vid 802.1X. Frågar testet om en dator läses porten i switchen i andra änden |
+| Rutt | `ip -j route show` i enheten, i rätt VRF, med nästa hopp och protokoll (OSPF, BGP, statisk). Bara rutten med lägst metrik räknas |
+| UDP-port | DNS (53) och NTP (123) får tjänstens egen fråga och ska svara. För andra portar skickas ett märkt datagram från källans namnrymd, och en tillfällig nftables-räknare i målet (som alltid tas bort) visar att det kom fram förbi brandväggen. För syslog (514) letas raden upp i serverns logg. ICMP port unreachable betyder att porten är stängd |
+
+Kan det inte avgöras blir utfallet "gick inte att prova" med skälet, aldrig godkänt. För SNMP, RADIUS, WireGuard och andra UDP-tjänster mäts alltså bara att datagrammet kom fram och att något lyssnar, inte att tjänsten svarar. Proven är enstaka datagram till den port testet nämner, ingen portskanning.
+
+"Når inte" på en port är bara godkänt när en tjänst i labbet lyssnar på porten och anslutningen ändå inte kom fram. Kör tjänsten inte, eller ligger målet utanför labbet, blir det "gick inte att prova", eftersom tystnaden då inte säger något om vad som spärras.
+
+Gränser: Kommandon går inte att köra inne i en VM, en Azure-VM eller ett befintligt gränssnitt, så tester därifrån provas bara mot ritningen och säger det. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. Exporten till containerlab och Ansible tar inte med testerna.
 
 En AI-klient kör testerna med `natlabb_test` och lägger till och ändrar dem med `natlabb_edit` (`set_test`, `remove_test`), med samma godkännande som andra ändringar.
 
@@ -1705,6 +1760,35 @@ sudo natlabb speedtest LAB.json --fran pc1 --till pc2 [--udp --mbit 20] [--riktn
 ```
 
 En AI-klient har verktyget `natlabb_speedtest`.
+
+## Adressplanerare
+
+**Nät → Adressplanerare…** (eller Ctrl+K) delar upp ett eller flera IPv4-nät efter antalet enheter i ritningens nät (switchar, VLAN och länkar), och kanske ett IPv6-block med ett /64 per nät. Varje nät får fältet **Plats för**, störst först och rätt justerat, /30 eller /31 på routerlänkar och /32 på loopbackar. Gateway ligger först eller sist, sedan servrar, sedan klienter, och ett DHCP-område räknas ut där det finns en DHCP-server. Nät kan låsas. Publika nät (till exempel leverantörens), nät som överlappar andra och nät som går till datorns gränssnitt är låsta från början.
+
+**Förhandsvisa** listar allt som ändras: gränssnitt, gateway, DHCP, statiska rutter, routingprotokollens nät, access-listor, brandvägg, NAT, DNS, VRRP och VPN-nät. Det som inte säkert går att översätta ändras inte utan står under **Se över själv**, liksom fri text. **Använd** är ett ångra-steg. Planen kan kopieras som CSV eller sparas som CSV eller labbrapport. Fliken **Kalkylator** visar nätadress, broadcast, mask och wildcardmask och delar ett nät i N delar.
+
+```
+natlabb adressplan lab.json --nat 10.10.0.0/16              # förslag, ändrar inget
+natlabb adressplan lab.json --nat 10.10.0.0/16 --anvand -o ny.json
+natlabb adressplan lab.json --nat "10.10.0.0/16, 2001:db8:10::/48" --csv
+natlabb adressplan rakna 10.0.0.0/22 --dela 5
+```
+
+Flaggorna `--gateway-sist`, `--lank31`, `--gruppera`, `--reserv`, `--las NAMN`, `--las-upp NAMN`, `--json` och `--rapport` finns också. AI:n har verktyget `natlabb_address_plan` (bara förslag).
+
+## Vad händer om?
+
+**Nät → Vad händer om?…**, eller högerklicka på en enhet eller kabel, visar utan att bygga vad som slutar fungera om kablar, enheter eller VLAN-gränssnitt försvinner: vilka par och tjänster som inte längre når varandra, vilka som byter väg (före och efter), vilka labbtester som går sönder och vad som inte räknas med. Det tappade märks på ritytan. **Hitta svaga punkter** går igenom varje kabel och enhet och listar de enda felpunkterna.
+
+Vägspårningen räknar om VRRP-master och OSPF-, IS-IS-, RIP- och BGP-rutter. Den räknar inte med hur lång tid omställningen tar, vilka portar spanning tree spärrar, hälsokontrollen mot en leverantör, SD-WAN-agentens mätningar eller multicast, och säger det i resultatet.
+
+```
+natlabb vad-hander-om lab.json --utan r1
+natlabb vad-hander-om lab.json --utan "r1 eth0" --utan sw1-sw2
+natlabb vad-hander-om lab.json --svaga-punkter --json
+```
+
+`natlabb report lab.json --adressplan --svaga-punkter` tar med båda i rapporten. AI:n har verktyget `natlabb_what_if`.
 
 ## Feltest
 
@@ -1957,6 +2041,28 @@ AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig 
 
 **Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
+## Importera från GNS3 och EVE-NG
+
+**Arkiv → Importera GNS3 eller EVE-NG…** (eller `natlabb import FIL`) gör en ritning av ett projekt:
+
+- **GNS3:** `.gns3` (projektfilen i sin mapp, format 2.x och 3.x) eller ett portabelt projekt, `.gns3project`.
+- **EVE-NG:** `.unl`, flera `.unl` på en gång, eller en exporterad `.zip`.
+
+```sh
+natlabb import projekt.gns3 -o lab.json          # skriver inte över; rapporten på stderr
+natlabb import ett.unl tva.unl -o lab.json       # läggs bredvid varandra
+```
+
+**Så översätts enheterna.** VPCS blir datorer med adress och gateway ur `startup.vpc`. Dynamips-, IOL- och QEMU-enheter blir routrar, switchar eller datorer efter avbildens namn. GNS3:s switch behåller portarnas VLAN. Hubbar, och EVE-NG-nät med fler än två portar, blir switchar. Ett EVE-NG-nät med två portar blir en kabel, liksom en seriell länk. Docker blir en container med bara avbildens namn: importen hämtar och startar inget, men **ett bygge gör det**, så kontrollera avbilden först. Startinställningar som känns igen (Cisco, Junos, RouterOS) läses med samma tolkar som [konfigurationsimporten](#importera-konfiguration-cisco-junos-routeros). Heter portarna olika i projektet och i inställningen matchas de i ordning, och rapporten säger det. Placeringen följer projektet. Kablarna är projektets egna: inga gissas.
+
+**Moln, NAT och management** (`pnet`) kopplas aldrig till datorns riktiga nät. I deras ställe står en fristående switch, och rapporten säger det.
+
+**Rapporten** listar allt som inte gick att ta med och allt som antogs, som för Cisco. Lösenord och nycklar tas aldrig med.
+
+**Filerna räknas som opålitliga.** Arkiv läses i minnet och inga sökvägar ur dem skrivs. Gränser: 200 enheter, 500 kablar, 4 MB per fil, 32 MB uppackat, 5 000 filer i ett arkiv och högst 200 gångers uppackning. XML med DTD nekas, så inga entiteter expanderas. Startskript och startkommandon tas aldrig med.
+
+**Gränser:** VirtualBox, VMware och okända typer blir datorer eller utelämnas; avbilder och diskar följer aldrig med. QinQ blir en trunk. Inställningar för QEMU-enheter finns bara med om projektet har dem som textfil. Importen är provad med påhittade projekt och med ett portabelt projekt skapat av GNS3-server 2.2 (VPCS, switch och hubb). Den är **inte provad med GNS3-routrar eller mot en riktig EVE-NG-installation**.
+
 ## NetBox: hämta och lämna adressplanen
 
 Har du ett eget NetBox (3.7 eller 4.x) kan **Arkiv, NetBox…** (eller kommandopaletten) rita ditt nät efter det och lämna labbets adressplan dit. Allt går genom NetBox REST-API, som din vanliga användare.
@@ -2193,7 +2299,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 53 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 55 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2637,6 +2743,7 @@ sudo natlabb teardown FIL [--force] [--dry-run]
 natlabb snapshot save|list|diff|restore|delete FIL …  # ögonblicksbilder
 natlabb export clab|ansible FIL [-o UT]   # containerlab-fil eller Ansible-playbook
 natlabb import clab FIL.clab.yml [-o UT]  # ritning ur en containerlab-fil
+natlabb import PROJEKT... [-o UT]          # ritning ur GNS3 eller EVE-NG
 natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell

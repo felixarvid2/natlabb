@@ -5181,7 +5181,7 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
     }) {
         masked(argv).into_owned()
     } else {
-        argv.to_vec()
+        crate::dolda::for_log(argv)
     }
 }
 

@@ -205,7 +205,9 @@ impl Submission {
     /// Skriver en ny fil. En befintlig skrivs aldrig över.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = self.to_json()?;
-        write_new(path, &text)
+        let secret = self.tasks.iter().any(|t| crate::skydd::has_secrets(&t.drawing));
+        crate::skydd::create_new(path, text.as_bytes(), secret)
+            .with_context(|| format!("kunde inte skriva {}", path.display()))
     }
 }
 

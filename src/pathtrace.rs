@@ -2270,6 +2270,12 @@ impl<'a> Ctx<'a> {
             .forwards
             .iter()
             .filter(|f| f.external != 0)
+            // Med känd trafik räknas bara raden för just den porten.
+            .filter(|f| {
+                self.flow.is_none_or(|w| {
+                    w.port == f.external && w.udp == (f.proto == crate::model::ForwardProto::Udp)
+                })
+            })
             .filter_map(|f| {
                 let a = if dst.is_ipv6() {
                     f.addr6().map(IpAddr::V6)
@@ -2519,6 +2525,8 @@ impl<'a> Ctx<'a> {
         let mut v6 = dst.is_ipv6();
         // En portvidarebefordran skriver bara om målet en gång.
         let mut translated = false;
+        // Trafiken som brandväggen ser den: porten byts av en portvidarebefordran.
+        let mut flow = self.flow;
         let mut ttl = 32;
         // Avkapslingen som nästa hopp ska göra, efter en tunnel.
         let mut unpack: Option<Tunnel> = None;
@@ -2638,6 +2646,9 @@ impl<'a> Ctx<'a> {
                         port: wan_port,
                     });
                     dst = to;
+                    if let Some(f) = &mut flow {
+                        f.port = int_port;
+                    }
                     translated = true;
                 } else {
                     // WAN-adressen svarar routern själv när ingen port
@@ -2985,7 +2996,15 @@ impl<'a> Ctx<'a> {
                 && cur != start
                 && let Some(src) = w.src_now
                 && let Some(node) = self.t.node(cur)
-                && let Some(v) = firewall::decide(node, &in_name, &ename, src, dst, FirewallProto::Icmp, 0)
+                && let Some(v) = {
+                    // Utan angiven trafik prövas en ping.
+                    let (proto, port) = match flow {
+                        Some(f) if f.udp => (FirewallProto::Udp, f.port),
+                        Some(f) => (FirewallProto::Tcp, f.port),
+                        None => (FirewallProto::Icmp, 0),
+                    };
+                    firewall::decide(node, &in_name, &ename, src, dst, proto, port)
+                }
             {
                 if v.action == FirewallAction::Allow {
                     fw = Some(v);
@@ -4625,6 +4644,28 @@ fn trace_with(
         dst = crate::nat64::embed(crate::nat64::lab_prefix(t), v4).into();
         to_ip = dst.to_string();
     }
+    Ok(finish(
+        &ctx,
+        from,
+        dst,
+        to_ip,
+        to_node,
+        established,
+        live.is_some(),
+    ))
+}
+
+/// Följer paketet och svaret i ett färdigt sammanhang.
+fn finish(
+    ctx: &Ctx,
+    from: NodeId,
+    dst: IpAddr,
+    to_ip: String,
+    to_node: Option<NodeId>,
+    established: bool,
+    live: bool,
+) -> Trace {
+    let t = ctx.t;
     let mut walk = ctx.walk(from, dst, to_node, established, None);
     let mut findings = std::mem::take(&mut walk.findings);
     let mut hops = std::mem::take(&mut walk.hops);
@@ -4739,15 +4780,63 @@ fn trace_with(
             tunnel: None,
         });
     }
-    Ok(Trace {
+    Trace {
         from,
         to_ip,
         to_node,
         hops,
         outcome,
         findings,
-        live: live.is_some(),
-    })
+        live,
+    }
+}
+
+/// Många spårningar i samma ritning: tabellerna och valen (VRRP, routing)
+/// räknas ut en gång. Ritningen ska vara förberedd som [`trace`] gör (röst-VLAN,
+/// nätåtkomst, bond och trådlösa datorer).
+pub struct Tracer<'a>(Ctx<'a>);
+
+impl<'a> Tracer<'a> {
+    pub fn new(t: &'a Topology) -> Tracer<'a> {
+        Tracer(Ctx::new(t, None))
+    }
+
+    /// Adresserna (utan IPv6 länklokala) på varje nod, och standardgatewayen
+    /// från DHCP.
+    pub fn addresses(&self, node: NodeId) -> Vec<IpAddr> {
+        self.0
+            .ifs
+            .iter()
+            .filter(|f| f.node == node)
+            .flat_map(|f| f.addrs.iter().map(|a| a.0))
+            .collect()
+    }
+
+    /// Lån som ritningen antar: (kabel, nod, adress med prefix, gateway).
+    pub fn leases(&self) -> Vec<(LinkId, NodeId, String, Option<Ipv4Addr>)> {
+        let c = &self.0;
+        (0..c.ifs.len())
+            .filter(|&i| c.ifs[i].dhcp && c.ifs[i].vid.is_none())
+            .filter_map(|i| {
+                let f = &c.ifs[i];
+                let a = f.addrs.iter().find(|a| a.0.is_ipv4())?;
+                Some((f.link, f.node, cidr(a.0, a.1), c.dhcp_gw.get(&i).copied()))
+            })
+            .collect()
+    }
+
+    /// Följer ett paket (med `flow`, annars en ping) från `from` till `ip`,
+    /// som hör till `to`.
+    pub fn trace(
+        &mut self,
+        from: NodeId,
+        ip: IpAddr,
+        to: Option<NodeId>,
+        flow: Option<crate::wan::policy::Flow>,
+    ) -> Trace {
+        self.0.flow = flow;
+        finish(&self.0, from, ip, ip.to_string(), to, false, false)
+    }
 }
 
 /// "1 överträdelse" eller "3 överträdelser".
@@ -5979,6 +6068,47 @@ mod tests {
             "{}",
             hop.note
         );
+    }
+
+    /// Brandväggen ser porten efter vidarebefordran, och bara den port som
+    /// vidarebefordras når in.
+    #[test]
+    fn brandvaggen_ser_porten_efter_vidarebefordran() {
+        use crate::wan::policy::Flow;
+        for (rule, port, reached) in [(80, 8080, true), (8080, 8080, false), (80, 80, false)] {
+            let (mut t, pc, r, srv) = fw_net();
+            let wan: IpAddr = "203.0.113.1".parse().unwrap();
+            for l in &mut t.links {
+                for e in [&mut l.a, &mut l.b] {
+                    if e.node == r && e.iface.name == "eth1" {
+                        e.iface.addrs = vec![format!("{wan}/24")];
+                    } else if e.node == srv {
+                        e.iface.addrs = vec!["203.0.113.10/24".into()];
+                    }
+                }
+            }
+            t.node_mut(srv).unwrap().ns.gateway = wan.to_string();
+            let ns = &mut t.node_mut(r).unwrap().ns;
+            ns.nat_iface = "eth1".into();
+            ns.forwards = vec![ForwardPort {
+                proto: ForwardProto::Tcp,
+                external: 8080,
+                to: "10.92.1.10".into(),
+                internal: 80,
+            }];
+            ns.firewall_rules[1] = FirewallRule {
+                in_zone: "outside".into(),
+                out_zone: "inside".into(),
+                proto: FirewallProto::Tcp,
+                port: rule,
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            };
+            let flow = Some(Flow { udp: false, port });
+            let tr = Tracer::new(&t).trace(srv, wan, None, flow);
+            let at_pc = tr.outcome == Outcome::Reached && tr.hops.last().unwrap().node == pc;
+            assert_eq!(at_pc, reached, "regel {rule}, port {port}: {}", report(&t, &tr));
+        }
     }
 
     #[test]

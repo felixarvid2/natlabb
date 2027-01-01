@@ -145,6 +145,8 @@ pub enum CanvasAction {
     ContainerLogs(NodeId),
     /// Öppna Feltest med det här felet valt.
     Faulttest(crate::faulttest::Fault),
+    /// Öppna "Vad händer om?" med den här delen vald.
+    WhatIf(crate::vadhanderom::Item),
 }
 
 const ZOOM_MIN: f32 = 0.3;
@@ -741,6 +743,9 @@ pub fn show(
                     Some(NodeKind::Router) => Some(crate::faulttest::Fault::Router(id)),
                     _ => None,
                 };
+                if menu_item(ui, tr("Vad händer om den försvinner?"), true) {
+                    actions.push(CanvasAction::WhatIf(crate::vadhanderom::Item::Node(id)));
+                }
                 if let Some(f) = off
                     && menu_item(ui, tr("Feltest: stäng av…"), true)
                 {
@@ -798,6 +803,9 @@ pub fn show(
                 }
                 if !ends.is_empty() {
                     ui.separator();
+                }
+                if menu_item(ui, tr("Vad händer om den försvinner?"), true) {
+                    actions.push(CanvasAction::WhatIf(crate::vadhanderom::Item::Cable(id)));
                 }
                 if menu_item(ui, tr("Feltest: dra ur kabeln…"), true) {
                     actions.push(CanvasAction::Faulttest(crate::faulttest::Fault::Cable(id)));

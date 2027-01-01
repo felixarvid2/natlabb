@@ -110,7 +110,8 @@ const GUEST_AI_OFF: &str =
 impl App {
     pub(super) fn init_features(&mut self) {
         self.refresh_missing();
-        self.feat.welcome = !self.prefs.welcome_seen;
+        // Frågan om lösenord till en skyddad fil får inte hamna bakom välkomstrutan.
+        self.feat.welcome = !self.prefs.welcome_seen && !self.skydd.is_asking();
         match ControlServer::start() {
             Ok(s) => self.feat.control = Some(s),
             Err(e) => eprintln!("{}", trf(format!("natlabb: AI-styrningen startade inte: {e:#}"))),
@@ -1365,6 +1366,8 @@ impl App {
             Request::Siem { .. } | Request::Test { .. } => self.ai_read(p),
             Request::Metrics { .. } => self.ai_read(p),
             Request::Netbox { .. } => self.ai_read(p),
+            // Räknas på en egen tråd: de enda felpunkterna kan ta några sekunder.
+            Request::AddressPlan { .. } | Request::WhatIf { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);

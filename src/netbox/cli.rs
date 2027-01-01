@@ -169,7 +169,7 @@ pub fn run_with(cmd: NetboxCmd, store: &Store) -> anyhow::Result<()> {
                     say(&line);
                 }
                 if write {
-                    create_new(&out, &made.topo)?;
+                    crate::skydd::create(&out, &made.topo)?;
                     println!("{}", trf(format!("Ritningen sparades i {}.", out.display())));
                 } else {
                     say("Torrkörning: inget skrevs. Lägg till --utfor.");
@@ -228,17 +228,5 @@ pub fn run_with(cmd: NetboxCmd, store: &Store) -> anyhow::Result<()> {
             }
         }
     }
-    Ok(())
-}
-
-/// Skriver en ny fil; en befintlig skrivs aldrig över.
-fn create_new(path: &std::path::Path, t: &Topology) -> anyhow::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("kunde inte skapa {}", path.display()))?;
-    f.write_all(t.to_json()?.as_bytes())?;
     Ok(())
 }

@@ -66,6 +66,8 @@ mod portal_feat;
 mod sdwan_feat;
 #[path = "../siem_feat.rs"]
 mod siem_feat;
+#[path = "../skydd_feat.rs"]
+mod skydd_feat;
 #[path = "../speedtest_feat.rs"]
 mod speedtest_feat;
 #[path = "../ssh_feat.rs"]
@@ -97,6 +99,7 @@ mod overview;
 mod palette;
 mod panel_actions;
 mod persistence;
+mod planning;
 mod report_export;
 #[path = "../samtid_feat.rs"]
 mod samtid_feat;
@@ -261,7 +264,13 @@ impl eframe::App for App {
                 let groups: &[crate::overview::Group] =
                     self.ov.groups.as_ref().map_or(&[], |(_, g)| g.as_slice());
                 let problems = self.problems_and_alarms();
-                let marked = self.siem.win.marked(&self.topo);
+                let mut marked = self.siem.win.marked(&self.topo);
+                let (hurt, cut) = self.whatif.highlight(&self.topo);
+                marked.extend(hurt);
+                // Bara "Vad händer om?" skriver på kablarna i det vanliga läget.
+                if !self.rec.playing() {
+                    self.canvas.link_notes = cut.into_iter().collect();
+                }
                 let live = LiveView {
                     applied: self.applied.is_some(),
                     status: &self.status,
@@ -285,6 +294,7 @@ impl eframe::App for App {
         self.inspector_actions(&ctx, ins_actions);
         self.bottom_actions(bottom_actions);
         self.dialogs(&ctx);
+        self.skydd_ui(&ctx);
         self.palette_window(&ctx);
         self.academy_dialogs(&ctx);
         self.tx_dialogs(&ctx);
@@ -346,6 +356,7 @@ impl eframe::App for App {
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);
+        self.planning_windows(&ctx);
         self.academy_windows(&ctx);
         self.overview_windows(&ctx);
 

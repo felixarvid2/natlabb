@@ -87,7 +87,7 @@ jobs:
       - name: Installera nätverksverktyg
         run: |
           sudo -E apt-get install -y iputils-ping openvswitch-switch tcpdump nftables wireguard-tools dnsmasq-base \
-            isc-dhcp-client jq conntrack netcat-openbsd nginx haproxy bind9 bind9-dnsutils frr keepalived traceroute
+            isc-dhcp-client jq conntrack netcat-openbsd nginx haproxy bind9 bind9-dnsutils frr keepalived openvpn traceroute
           sudo modprobe -a 8021q vxlan openvswitch wireguard || true
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
           sudo modprobe -a sch_netem vrf bonding || true

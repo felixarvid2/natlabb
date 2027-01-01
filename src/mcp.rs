@@ -614,7 +614,7 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 24] = [
+const READ_ONLY: [&str; 26] = [
     "natlabb_test",
     "natlabb_netbox",
     "natlabb_recording_list",
@@ -636,6 +636,8 @@ const READ_ONLY: [&str; 24] = [
     "natlabb_trace_path",
     "natlabb_troubleshoot",
     "natlabb_check",
+    "natlabb_address_plan",
+    "natlabb_what_if",
     "natlabb_diagnose",
     "natlabb_azure_status",
     "natlabb_azure_list_vms",
@@ -749,6 +751,25 @@ fn tool_list() -> Vec<Value> {
             "natlabb_check",
             "Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.",
             json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_address_plan",
+            "Propose a new IPv4 (and optionally IPv6) address plan for the whole drawing: one subnet per segment sized by host count, gateways, DHCP pools, and every field that would change (routes, ACLs, NAT, DNS ...) plus what must be checked by hand. Read-only; apply with natlabb_propose_edits or let the user press Apply in the address planner.",
+            json!({
+                "nets": {"type": "string", "description": "Comma separated blocks to split, e.g. \"10.10.0.0/16, 2001:db8:10::/48\""},
+                "link31": {"type": "boolean", "description": "Use /31 on router links"},
+                "gateway_last": {"type": "boolean", "description": "Put the gateway last in each subnet"}
+            }),
+            &["nets"],
+        ),
+        tool(
+            "natlabb_what_if",
+            "What stops working if cables, devices or interfaces disappear? Computed on a copy of the drawing without building: lost pairs and services, changed paths, lab tests that would break, and what is not modelled. With weak_points, list every single point of failure. Read-only.",
+            json!({
+                "without": {"type": "array", "items": {"type": "string"}, "description": "Things to remove: a device (\"r1\"), an interface (\"r1 eth0\") or a cable (\"sw1-sw2\")"},
+                "weak_points": {"type": "boolean"}
+            }),
             &[],
         ),
         tool(
@@ -1152,6 +1173,22 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
     Ok(match name {
         "natlabb_get_network" => Request::GetNetwork,
         "natlabb_check" => Request::Check,
+        "natlabb_address_plan" => Request::AddressPlan {
+            nat: s("nets")?,
+            lank31: args.get("link31").and_then(|v| v.as_bool()).unwrap_or(false),
+            gateway_sist: args
+                .get("gateway_last")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        },
+        "natlabb_what_if" => Request::WhatIf {
+            utan: args
+                .get("without")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+            svaga_punkter: args.get("weak_points").and_then(|v| v.as_bool()).unwrap_or(false),
+        },
         "natlabb_grade" => Request::Grade,
         "natlabb_build" => Request::Build,
         "natlabb_teardown" => Request::Teardown,
@@ -1636,6 +1673,8 @@ mod tests {
                 "natlabb_troubleshoot",
                 "natlabb_reset_port",
                 "natlabb_check",
+                "natlabb_address_plan",
+                "natlabb_what_if",
                 "natlabb_build",
                 "natlabb_teardown",
                 "natlabb_faulttest",

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -111,6 +111,7 @@ impl Policy {
 /// Huvudloopen för `natlabb helper`. Återvänder när stdin stängs; dödar då
 /// alla jobb som fortfarande körs.
 pub fn run_helper() -> anyhow::Result<()> {
+    crate::dolda::prepare();
     let stdin = std::io::stdin();
     serve(stdin.lock(), std::io::stdout())
 }
@@ -195,11 +196,11 @@ fn start_job<W: Write + Send + 'static>(
     argv: &[String],
     timeout: Option<Duration>,
 ) -> Result<Job, String> {
-    let Some((prog, args)) = argv.split_first() else {
+    let Some(prog) = argv.first() else {
         return Err("tomt kommando".into());
     };
-    let mut child = Command::new(prog)
-        .args(args)
+    let mut child = crate::dolda::command(argv)
+        .map_err(|e| format!("{prog}: {e}"))?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

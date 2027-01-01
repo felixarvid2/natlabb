@@ -102,8 +102,14 @@ pub fn junit(suite: &str, results: &[Outcome]) -> String {
             .collect();
         let why = esc(&why.join("; "));
         match r.status {
-            Status::Godkant => {
+            Status::Godkant if why.is_empty() => {
                 out.push_str(&format!("  <testcase classname=\"{suite}\" name=\"{name}\"/>\n"));
+            }
+            // Vad som mättes följer med också för ett godkänt test.
+            Status::Godkant => {
+                out.push_str(&format!(
+                    "  <testcase classname=\"{suite}\" name=\"{name}\">\n    <system-out>{why}</system-out>\n  </testcase>\n"
+                ));
             }
             s => {
                 let tag = if s == Status::Underkant {

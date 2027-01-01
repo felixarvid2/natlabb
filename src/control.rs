@@ -1173,6 +1173,22 @@ pub enum Request {
     Calls,
     /// Kontrollera ritningen (validate).
     Check,
+    /// Förslag på adressplan för nätet `nat` (som `natlabb adressplan --nat`). Ändrar inget;
+    /// `data` = `{rows, changes, review, ...}`.
+    AddressPlan {
+        nat: String,
+        #[serde(default)]
+        lank31: bool,
+        #[serde(default)]
+        gateway_sist: bool,
+    },
+    /// Vad slutar fungera utan delarna `utan`, och eller de enda felpunkterna.
+    WhatIf {
+        #[serde(default)]
+        utan: Vec<String>,
+        #[serde(default)]
+        svaga_punkter: bool,
+    },
     /// Rätta övningen eller uppdraget (`assistant::tutor::grade`).
     Grade,
     /// Bygg nu (i läget Bygg med knappen; i Bygg direkt väntar den tills bygget är klart).

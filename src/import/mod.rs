@@ -9,16 +9,22 @@
 //! hashar, communities och nycklar tas aldrig med. Rapporten säger vad som
 //! inte följde med och vad som är antaget.
 
+mod archive;
 mod build;
 pub(crate) mod device;
+mod eve;
+mod gns3;
 mod junos;
 mod junos_map;
 pub(crate) mod parse;
+mod project;
 mod routeros;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_other;
+#[cfg(test)]
+mod tests_project;
 
 /// Vems inställning en fil är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +272,88 @@ fn read(path: &Path) -> Result<String> {
         bail!("{} är större än 1 MiB.", path.display());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Är det ett GNS3- eller EVE-NG-projekt (efter filnamnet)?
+pub fn is_project(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["gns3", "gns3project", "unl", "zip"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Läser ett GNS3-projekt (`.gns3` eller `.gns3project`), en eller flera `.unl`-filer eller
+/// en exporterad zip från EVE-NG. Filerna är opålitliga: de läses i minnet, inget i dem körs
+/// och inget hämtas.
+pub fn load_project(paths: &[PathBuf]) -> Result<Import> {
+    use archive::Files;
+    if paths.is_empty() {
+        bail!("Ingen fil att läsa.");
+    }
+    if paths.len() > MAX_FILES {
+        bail!("För många filer (högst {MAX_FILES}).");
+    }
+    let mut eve: Option<project::Project> = None;
+    let mut gns3: Option<project::Project> = None;
+    let add = |into: &mut Option<project::Project>, p: project::Project| match into {
+        Some(all) => all.append(p),
+        None => *into = Some(p),
+    };
+    for path in paths {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "gns3" => {
+                let json = archive::read_file(path, archive::MAX_ENTRY)?;
+                let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+                let mut files = archive::Dir::open(dir.unwrap_or(Path::new(".")));
+                add(&mut gns3, gns3::read(&json, &mut files, "")?);
+            }
+            "unl" => add(
+                &mut eve,
+                eve::read(&archive::read_file(path, archive::MAX_ENTRY)?)?,
+            ),
+            "gns3project" | "zip" => {
+                let mut zip = archive::Zip::open(path)?;
+                let mut names = zip.names().to_vec();
+                names.sort();
+                let ends = |n: &str, e: &str| n.to_ascii_lowercase().ends_with(e);
+                if let Some(name) = names
+                    .iter()
+                    .find(|n| ends(n, "project.gns3"))
+                    .or_else(|| names.iter().find(|n| ends(n, ".gns3")))
+                {
+                    let json = zip.read(name)?.unwrap_or_default();
+                    let base = name.rfind('/').map_or("", |i| &name[..=i]);
+                    add(&mut gns3, gns3::read(&json, &mut zip, base)?);
+                } else {
+                    let labs: Vec<&String> = names.iter().filter(|n| ends(n, ".unl")).collect();
+                    if labs.is_empty() {
+                        bail!("Arkivet har varken ett GNS3-projekt eller någon .unl-fil.");
+                    }
+                    if labs.len() > MAX_FILES {
+                        bail!("För många filer (högst {MAX_FILES}).");
+                    }
+                    for name in labs {
+                        let bytes = zip.read(name)?.unwrap_or_default();
+                        add(&mut eve, eve::read(&bytes)?);
+                    }
+                }
+            }
+            _ => bail!("{} är inget GNS3- eller EVE-NG-projekt.", path.display()),
+        }
+    }
+    match (gns3, eve) {
+        (Some(g), None) => project::convert(g, "Import från GNS3"),
+        (None, Some(e)) => project::convert(e, "Import från EVE-NG"),
+        (Some(mut g), Some(e)) => {
+            g.append(e);
+            project::convert(g, "Import från GNS3 och EVE-NG")
+        }
+        (None, None) => bail!("Ingen fil att läsa."),
+    }
 }
 
 /// Läser filerna. En mapp tar med sina `.txt`-, `.cfg`-, `.conf`-, `.log`-,

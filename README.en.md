@@ -32,6 +32,24 @@ cargo build --release
 
 The Debian package is built with `sh packaging/build-deb.sh` and ends up in `target/debian/`.
 
+## Protecting the lab file
+
+The lab file is JSON and holds the lab's passwords and keys. **File, Protect with password…**
+encrypts the whole lab (Argon2id with 64 MiB and three passes, XChaCha20-Poly1305). The same item
+changes the password or removes the protection. **If you forget the password the file cannot be
+opened.**
+
+Commands that read a lab file ask for the password in the terminal. Without a terminal use
+`--losenordsfil FILE` (`-` reads the first line of stdin). `natlabb skydda FILE` protects or changes
+the password, `natlabb oppna-skydd FILE` removes it, and `natlabb utan-hemligheter FILE -o OUT`
+(**File, Save without secrets…**) writes a copy with all passwords and keys empty. The MCP server
+does not read lab files.
+
+The protection covers the lab file, its snapshots and the saved state of the built network. It does
+not cover the built network itself (`/run/natlabb` and process arguments), the build log,
+recordings (passwords masked), exported scripts (they contain the passwords), assignment files and
+submissions, or cloud-init files of virtual machines.
+
 ## Language
 
 In the window, choose under **View → Språk / Language**: follow the system, Swedish or English. The choice is saved in `~/.config/natlabb/language.json`, so that the command line speaks the same language. The environment variable `NATLABB_LANG` (`en`, `sv` or `system`) takes precedence:
