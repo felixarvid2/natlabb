@@ -684,6 +684,18 @@ pub enum Edit {
         /// Sekunder mellan sensorns mätningar (0 = 5).
         #[serde(default)]
         iot_interval: Option<u32>,
+        /// Zonen enligt Purdue: `kontor`, `dmz`, `drift`, `styrning` (tom = ingen).
+        #[serde(default)]
+        zone: Option<String>,
+        /// Styrenhet: `{process, port, unit}`, eller `false` för att ta bort.
+        #[serde(default)]
+        plc: Option<serde_json::Value>,
+        /// Operatörspanel: `{plcs, via, interval}`, eller `false`.
+        #[serde(default)]
+        hmi: Option<serde_json::Value>,
+        /// Modbusfilter: `{targets, rules}`, eller `false`.
+        #[serde(default)]
+        modbus_filter: Option<serde_json::Value>,
         /// Bara för en MQTT-mäklare: tillåt anonyma anslutningar.
         #[serde(default)]
         mqtt_anonymous: Option<bool>,
@@ -1246,6 +1258,16 @@ pub enum Request {
     Iot,
     /// Skicka ett kommando till ett styrdon.
     IotCommand { device: String, command: String },
+    /// Styrnätet: värden, loggar och zoner (`data` = `modbus::state::Report`).
+    Modbus,
+    /// Skriv ett register i en styrenhet genom en operatörspanel.
+    ModbusWrite {
+        plc: String,
+        register: String,
+        value: u16,
+        #[serde(default)]
+        hmi: String,
+    },
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
     /// Händelser och larm ur SIEM:et i det byggda nätet (`data` = `siem::view::Report`).
@@ -2992,6 +3014,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             iot_password,
             iot_topic,
             iot_interval,
+            zone,
+            plc,
+            hmi,
+            modbus_filter,
             mqtt_anonymous,
             mqtt_acl,
             mqtt_rules,
@@ -5708,6 +5734,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         }
                     }
                 }
+                parts.extend(
+                    crate::modbus::apply_settings(
+                        n,
+                        zone.as_deref(),
+                        plc.as_ref(),
+                        hmi.as_ref(),
+                        modbus_filter.as_ref(),
+                    )
+                    .map_err(anyhow::Error::msg)?
+                    .into_iter()
+                    .map(String::from),
+                );
                 if let Some(word) = iot_kind.as_deref().map(str::trim) {
                     if word.is_empty() {
                         n.ns.iot = None;

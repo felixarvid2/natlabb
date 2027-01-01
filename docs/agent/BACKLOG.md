@@ -1537,7 +1537,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: tjänsten Webbrandvägg (nginx med ModSecurity och CRS) med lägena Upptäck och Blockera, egna regler ur en fast lista, händelselogg till syslog och SIEM, Prova, mallen waf och övningen sak-4. Begränsningar: HTTP mot servrarna bakom, ändrad inställning startar om tjänsten, regel 920350 alltid av, händelselistan och provtabellen är inte sedda med data på skärm. tests/real_waf.rs körd på 6.8 och 7.0.
 - [x] Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
   Klart: DoT och DoH på Bind9 med certifikat från labbets CA, dnsdist som vidarebefordrare i datorn, DNS-regler på routern (spärr, omstyrning, vem som försökt), kanariedomänen, mallen doh. Begränsningar: DoH spärras bara mot kända adresser, omstyrningen är IPv4, paketflödet visar inga DNS-uppslag (skillnaden syns i fångst), försöken är inte sedda med data på skärm. tests/real_kryptdns.rs körd på 6.8 och 7.0.
-- [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
+- [x] Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
+  Klart: styrenhet (egen Modbus TCP-server, tank, transportband, värme), operatörspanel, fönstret Industrinät, zoner, Modbusfilter, CLI, MCP, mallen industri och Academy-kursen. Riktigt test tests/real_modbus.rs godkänt på 6.8 och 7.0. Gränser: bara IPv4, inget registerkrav i Labbtest, paketflödet visar inte Modbus för sig, inte över flera datorer eller i Ansible/containerlab-exporten.
 - [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
 - [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
 - [x] Paket för arm64, till exempel för Raspberry Pi.

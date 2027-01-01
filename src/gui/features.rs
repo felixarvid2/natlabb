@@ -1488,6 +1488,13 @@ impl App {
             Request::TrafficStatus => self.traffic_status_request(p),
             Request::CallStart { from, to, seconds } => self.call_start_request(from, to, seconds, p),
             Request::Calls => self.calls_request(p),
+            Request::Modbus => self.modbus_request(p),
+            Request::ModbusWrite {
+                plc,
+                register,
+                value,
+                hmi,
+            } => self.modbus_write_request(hmi, plc, register, value, p),
             Request::Iot => self.iot_request(p),
             Request::IotCommand { device, command } => self.iot_command_request(device, command, p),
             Request::ResetPort { device, iface } => {

@@ -984,6 +984,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Styrenheten, panelen och Modbusfiltret också.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::modbus::device::start_script()
+        && *name == crate::modbus::device::START_NAME
+        && crate::modbus::device::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Filserverns startskript skriver pid-filen i tjänstekatalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && crate::fileserver::start_engine(script, name).is_some()
@@ -1223,6 +1231,16 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         && *name == crate::iot::device::START_NAME
     {
         return Some(format!("startar IoT-enheten på {ns}"));
+    }
+    if let ["sh", "-c", script, name, _, _, role] = &a[4..]
+        && *script == crate::modbus::device::start_script()
+        && *name == crate::modbus::device::START_NAME
+    {
+        return Some(match *role {
+            "plc" => format!("startar styrenheten på {ns}"),
+            "hmi" => format!("startar operatörspanelen på {ns}"),
+            _ => format!("startar Modbusfiltret på {ns}"),
+        });
     }
     // Filservern startar med ett fast skript per motor.
     if let ["sh", "-c", script, name, ..] = &a[4..]

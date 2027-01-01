@@ -468,6 +468,21 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
     }
+    // Styrnätet läses och skrivs bara på den här datorn.
+    for n in &t.nodes {
+        if crate::modbus::on_node(n) {
+            problem(
+                out,
+                Error,
+                Some(n.id),
+                None,
+                format!(
+                    "{}: industrinät går inte när labbet ligger på flera datorer.",
+                    n.name
+                ),
+            );
+        }
+    }
     // Gästportalen startas och läses bara på den här datorn.
     for n in &t.nodes {
         if crate::gastportal::enabled(n) {

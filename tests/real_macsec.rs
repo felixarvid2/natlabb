@@ -80,7 +80,7 @@ fn captured(ns: Option<&str>, dev: &str, filter: &str, send: impl FnOnce()) -> S
     if let Some(ns) = ns {
         argv.extend(["ip", "netns", "exec", ns]);
     }
-    argv.extend(["timeout", "8", "tcpdump", "-nn", "-e", "-l", "-i", dev]);
+    argv.extend(["timeout", "120", "tcpdump", "-nn", "-e", "-l", "-i", dev]);
     let child = Command::new(argv[0])
         .args(&argv[1..])
         .arg(filter)
@@ -89,12 +89,9 @@ fn captured(ns: Option<&str>, dev: &str, filter: &str, send: impl FnOnce()) -> S
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(3));
+    let dump = listening(child);
     send();
-    let out = child.wait_with_output().unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("listening on"), "tcpdump startade inte: {err}");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    dump.captured().trim().to_string()
 }
 
 /// På kabeln går bara MACsec (0x88e5) och MKA (EAPOL, 0x888e).

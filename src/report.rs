@@ -64,6 +64,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     services(&mut o, t);
     telephony(&mut o, t);
     iot_devices(&mut o, t);
+    industry(&mut o, t);
     kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -2515,6 +2516,61 @@ fn iot_devices(o: &mut String, t: &Topology) {
         &rows,
     );
     section(o, tr("IoT-enheter"), b);
+}
+
+/// Styrnätet: styrenheter, paneler, filter och zoner.
+fn industry(o: &mut String, t: &Topology) {
+    use crate::modbus;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for n in &t.nodes {
+        let zone = modbus::zones::zone_of(t, n).map_or(String::new(), |z| tr(z.label()).to_string());
+        let mut row = |what: &'static str, detail: String| {
+            rows.push(vec![n.name.clone(), tr(what).to_string(), detail, zone.clone()]);
+        };
+        if let Some(c) = &n.ns.plc {
+            let text = format!("{}, TCP {}, unit {}", tr(c.process.label()), c.port(), c.unit());
+            row("Styrenhet", text);
+        }
+        if n.ns.hmi.is_some() {
+            let names: Vec<String> = modbus::hmi_targets(t, n)
+                .iter()
+                .filter_map(|x| name(&x.name))
+                .collect();
+            row("Operatörspanel", names.join(", "));
+        }
+        if let Some(f) = &n.ns.modbus_filter {
+            let routes: Vec<String> = f
+                .targets
+                .iter()
+                .filter_map(|x| Some(format!("TCP {} -> {}", x.port, name(&x.plc)?)))
+                .collect();
+            let rules = trf(format!("{} regler", f.rules.len()));
+            row("Modbusfilter", format!("{}; {rules}", routes.join(", ")));
+        }
+    }
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Roll"), tr("Inställningar"), tr("Zon")],
+        &rows,
+    );
+    let flows: Vec<Vec<String>> = modbus::zones::flows(t)
+        .iter()
+        .filter_map(|f| {
+            Some(vec![
+                name(&f.from)?.to_string(),
+                name(&f.to)?.to_string(),
+                format!("{}, TCP {}", trl(&f.service), f.port),
+            ])
+        })
+        .collect();
+    if !flows.is_empty() {
+        table(&mut b, &[tr("Från"), tr("Till"), tr("Släpps")], &flows);
+    }
+    section(o, tr("Industrinät"), b);
 }
 
 fn kubernetes(o: &mut String, t: &Topology) {

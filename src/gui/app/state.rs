@@ -201,6 +201,7 @@ pub struct App {
     /// Sidan som ska öppnas i webbläsaren när nästa bild ritas.
     pub(super) open_grafana_url: Option<String>,
     pub(super) iot: iot_feat::IotState,
+    pub(super) modbus: modbus_feat::ModbusState,
     pub(super) term: kommandorad_feat::TermState,
     pub(super) ssh: ssh_feat::SshState,
     pub(super) mcast: mcast_win::McastState,
@@ -383,6 +384,7 @@ impl App {
             matt: Default::default(),
             open_grafana_url: None,
             iot: Default::default(),
+            modbus: Default::default(),
             term: Default::default(),
             ssh: Default::default(),
             mcast: Default::default(),

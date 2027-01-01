@@ -58,6 +58,8 @@ mod live_feat;
 mod matvarden_feat;
 #[path = "../mcast_win.rs"]
 mod mcast_win;
+#[path = "../modbus_feat.rs"]
+mod modbus_feat;
 #[path = "../netbox_feat.rs"]
 mod netbox_feat;
 #[path = "../portal_feat.rs"]
@@ -347,6 +349,7 @@ impl eframe::App for App {
         self.metrics_windows(&ctx);
         self.grafana_tick(&ctx);
         self.iot_windows(&ctx);
+        self.modbus_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

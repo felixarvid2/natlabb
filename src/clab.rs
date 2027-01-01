@@ -144,6 +144,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DMVPN", ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", ns.phone.is_some()),
         ("IoT-enheter (MQTT)", ns.iot.is_some()),
+        (
+            "styrenheter, operatörspaneler och Modbusfilter",
+            ns.plc.is_some() || ns.hmi.is_some() || ns.modbus_filter.is_some(),
+        ),
         ("gästportal", !ns.portals.is_empty()),
         (
             "internetlänkar och regler",

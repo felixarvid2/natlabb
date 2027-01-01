@@ -408,7 +408,7 @@ fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
 
 /// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
-    if (n.ns.phone.is_some() || n.ns.iot.is_some()) && n.netns().is_some() {
+    if (n.ns.phone.is_some() || n.ns.iot.is_some() || crate::modbus::on_node(n)) && n.netns().is_some() {
         return true;
     }
     n.creates_netns()
@@ -2487,6 +2487,27 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("IoT-enheter", c));
 
+    // Styrenheterna före filtret och panelerna, så att de svarar direkt.
+    let mut c = Vec::new();
+    for role in [
+        crate::modbus::device::Role::Plc,
+        crate::modbus::device::Role::Filter,
+        crate::modbus::device::Role::Hmi,
+    ] {
+        for n in t.nodes.iter().filter(|n| {
+            crate::modbus::device::roles(n).contains(&role)
+                && n.netns().is_some()
+                && (sel.node(n.id) || sel.svc.contains(&n.id))
+        }) {
+            let setup = crate::modbus::device::setup_argv(t, n, role);
+            if !setup.is_empty() {
+                c.push(cmd_v(setup));
+                c.push(in_ns_v(n.netns(), crate::modbus::device::start_argv(n, role)));
+            }
+        }
+    }
+    steps.extend(step("Styrnät", c));
+
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
     if sel.dot1x {
@@ -3530,6 +3551,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.services = n.ns.services.clone();
                 o2.ns.phone = n.ns.phone.clone();
                 o2.ns.iot = n.ns.iot.clone();
+                o2.ns.plc = n.ns.plc.clone();
+                o2.ns.hmi = n.ns.hmi.clone();
+                o2.ns.modbus_filter = n.ns.modbus_filter.clone();
+                // Zonen är bara en märkning och bygger ingenting.
+                o2.ns.purdue = n.ns.purdue;
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
@@ -3667,6 +3693,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                     .into_iter()
                     .map(|(name, ip)| format!("{name} {ip}")),
             );
+            for role in crate::modbus::device::roles(n) {
+                v.extend(crate::modbus::device::setup_argv(t, n, role));
+            }
             if n.ns.phone.is_some() {
                 v.extend(voip::phone::setup_argv(t, n));
                 v.extend(voip::phone::sound_argv(n));
@@ -4943,6 +4972,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
         if n.ns.iot.is_some() {
             c.push(ign(cmd_v(crate::iot::device::stop_argv(&n.name))));
+        }
+        for role in crate::modbus::device::roles(n) {
+            c.push(ign(cmd_v(crate::modbus::device::stop_argv(&n.name, role))));
         }
         if crate::gastportal::enabled(n) {
             c.push(ign(in_ns_v(n.netns(), crate::gastportal::stop_argv(&n.name))));

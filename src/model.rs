@@ -2091,6 +2091,18 @@ pub struct NsConfig {
     /// IoT-enhet: en sensor eller ett styrdon som pratar MQTT. Se `crate::iot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iot: Option<crate::iot::IotConfig>,
+    /// Styrenhet (PLC) med en Modbus-server. Se `crate::modbus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plc: Option<crate::modbus::PlcConfig>,
+    /// Operatörspanel (HMI) som läser styrenheterna.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hmi: Option<crate::modbus::HmiConfig>,
+    /// Modbusfilter framför styrenheterna.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modbus_filter: Option<crate::modbus::FilterConfig>,
+    /// Zonen enligt Purdue-modellen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purdue: Option<crate::modbus::zones::Zone>,
     /// IP-telefon: namnrymden kör en SIP-klient. Se `crate::voip`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<crate::voip::PhoneConfig>,
@@ -2363,6 +2375,10 @@ impl Default for NsConfig {
         NsConfig {
             phone: None,
             iot: None,
+            plc: None,
+            hmi: None,
+            modbus_filter: None,
+            purdue: None,
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),

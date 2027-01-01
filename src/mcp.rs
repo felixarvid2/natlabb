@@ -531,6 +531,10 @@ fn edit_schema() -> Value {
                 "iot_password": {"type": "string", "description": "Secret: the device's MQTT password (empty = natlabb)"},
                 "iot_topic": {"type": "string", "description": "IoT device only: base topic (empty = iot/<name>)"},
                 "iot_interval": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "Sensor only: seconds between readings (0 = 5)"},
+                "zone": {"type": "string", "enum": ["", "kontor", "dmz", "drift", "styrning"], "description": "Purdue zone of the device (or of a switch = the whole segment); only a mark, used by the zone check"},
+                "plc": {"type": ["object", "boolean"], "description": "Computer (Pc) only: {process: tank|band|varme, port (0=502), unit (0=1)} makes it a PLC with a Modbus TCP server; false removes. Modbus has no login or encryption"},
+                "hmi": {"type": ["object", "boolean"], "description": "Computer (Pc) only: {plcs: [names] (empty = all), via: name of the device with the Modbus filter (empty = direct), interval (s)} makes it an operator panel; false removes"},
+                "modbus_filter": {"type": ["object", "boolean"], "description": "Router or Pc: {targets: [{port, plc}], rules: [{allow, source (IPv4 or CIDR), unit, functions: [codes], first, last}]}; first matching rule wins, otherwise reads pass and writes are denied; false removes"},
                 "mqtt_anonymous": {"type": "boolean", "description": "MQTT broker only: allow connections without a user. Setting any mqtt_ field makes the computer a broker (mosquitto); users are set with service_accounts, TLS with service_https"},
                 "mqtt_acl": {"type": "array", "items": {"type": "object", "properties": {"user": {"type": "string", "description": "Empty = anonymous"}, "topic": {"type": "string"}, "access": {"type": "string", "enum": ["readwrite", "read", "write"]}}, "required": ["topic"]}, "description": "MQTT broker only: replaces the ACL (empty = all logged-in users may do everything)"},
                 "mqtt_rules": {"type": "array", "items": {"type": "object", "properties": {"sensor": {"type": "string"}, "op": {"type": "string", "enum": ["over", "under", "lika"]}, "value": {"type": "string"}, "device": {"type": "string", "description": "Actuator"}, "command": {"type": "string"}}, "required": ["sensor", "value", "device", "command"]}, "description": "MQTT broker only: replaces the rules (when the sensor's value is over/under/equal to value, send command to device)"},
@@ -884,6 +888,23 @@ fn tool_list() -> Vec<Value> {
             "Read the flow collector in the built network: who talks to whom (top sources, destinations, ports, DSCP), the flows with device names and which exporters have been heard. Add a FlowCollector service (service_engine flowcollector) to a computer and flow_export on a router or switch first.",
             json!({"node": {"type": "string", "description": "only flows to or from this device"}, "minutes": {"type": "integer", "minimum": 1, "maximum": 30, "description": "default 5"}}),
             &[],
+        ),
+        tool(
+            "natlabb_modbus",
+            "Read the industrial network in the built lab: process values fetched over the lab network by the operator panel, the access log in each PLC (who read or wrote which register), what the Modbus filter denied, and the Purdue zone flows the drawing allows. Modbus has no authentication or encryption.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_modbus_write",
+            "Write one register in a PLC in the built lab through an operator panel (e.g. borvarde = setpoint, auto 0/1, pump/motor/varmare 0/1, nodstopp = emergency stop 0/1). Read the result with natlabb_modbus.",
+            json!({
+                "plc": {"type": "string", "description": "Name of the PLC"},
+                "register": {"type": "string", "description": "Register name or table:address"},
+                "value": {"type": "integer", "minimum": 0, "maximum": 65535},
+                "hmi": {"type": "string", "description": "Panel to write from (empty = the one that reads the PLC)"}
+            }),
+            &["plc", "register", "value"],
         ),
         tool(
             "natlabb_iot",
@@ -1391,6 +1412,17 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             app: s("app")?,
             device: s("device").ok(),
         },
+        "natlabb_modbus" => Request::Modbus,
+        "natlabb_modbus_write" => Request::ModbusWrite {
+            plc: s("plc")?,
+            register: s("register")?,
+            value: args
+                .get("value")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| "value måste vara ett heltal 0-65535.".to_string())?,
+            hmi: s("hmi").unwrap_or_default(),
+        },
         "natlabb_iot" => Request::Iot,
         "natlabb_iot_command" => Request::IotCommand {
             device: s("device")?,
@@ -1733,6 +1765,8 @@ mod tests {
                 "natlabb_traffic_status",
                 "natlabb_metrics",
                 "natlabb_flows",
+                "natlabb_modbus",
+                "natlabb_modbus_write",
                 "natlabb_iot",
                 "natlabb_iot_command",
                 "natlabb_call_start",
@@ -1838,6 +1872,10 @@ mod tests {
             "iot_password",
             "iot_topic",
             "iot_interval",
+            "zone",
+            "plc",
+            "hmi",
+            "modbus_filter",
             "mqtt_anonymous",
             "mqtt_acl",
             "mqtt_rules",

@@ -842,6 +842,14 @@ enum Command {
     /// Intern: IoT-enheternas klient och regelmotor i en namnrymd.
     #[command(hide = true, name = "iot-agent")]
     IotAgent { args: Vec<String> },
+    /// Industrinät: styrenheter, värden och zoner (läsning och skrivning kräver sudo).
+    Modbus {
+        #[command(subcommand)]
+        cmd: ModbusCmd,
+    },
+    /// Intern: styrenheten, panelen och filtret i en namnrymd.
+    #[command(hide = true, name = "modbus-agent")]
+    ModbusAgent { args: Vec<String> },
     /// Intern: trafikgeneratorns klient i en enhets namnrymd.
     #[command(hide = true, name = "trafik-klient")]
     TrafikKlient,
@@ -891,6 +899,48 @@ enum GastportalCmd {
     /// Intern: kopplar från en gäst.
     #[command(hide = true)]
     Koppla { dir: String, iface: String, ip: String },
+}
+
+#[derive(Subcommand)]
+enum ModbusCmd {
+    /// Värdena i styrenheterna, hämtade av operatörspanelerna, och loggarna.
+    Status {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Zonerna och vilka flöden mellan dem som ritningen släpper.
+    Zoner { file: PathBuf },
+    /// Läs register från en enhet i ritningen till en annan.
+    Las {
+        file: PathBuf,
+        /// Enheten som frågar, till exempel kontorsdatorn.
+        node: String,
+        /// Styrenheten eller Modbusfiltret (namn eller adress i ritningen).
+        target: String,
+        /// Registrets namn, eller tabell:adress (coil, discrete, holding, input).
+        register: String,
+        /// Antal register.
+        #[arg(long = "antal", default_value_t = 1)]
+        count: u16,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Skriv register från en enhet i ritningen till en annan.
+    Skriv {
+        file: PathBuf,
+        /// Enheten som skriver.
+        node: String,
+        /// Styrenheten eller Modbusfiltret.
+        target: String,
+        /// Registrets namn, eller tabell:adress.
+        register: String,
+        #[arg(required = true)]
+        values: Vec<u16>,
+        #[arg(long)]
+        port: Option<u16>,
+    },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -2387,6 +2437,8 @@ mod natlabb_cli {
                 json,
             } => zerotrust(&file, &probe, device.as_deref(), json),
             Command::IotAgent { args } => natlabb::iot::agent::main(&args),
+            Command::ModbusAgent { args } => natlabb::modbus::agent::main(&args),
+            Command::Modbus { cmd } => modbus(cmd),
             Command::Gastportal { cmd } => gastportal(cmd),
             Command::Iot {
                 file,
@@ -2569,6 +2621,102 @@ mod natlabb_cli {
         }
         Ok(())
     }
+    fn modbus(cmd: crate::ModbusCmd) -> anyhow::Result<()> {
+        use crate::ModbusCmd as C;
+        use natlabb::modbus::{self, state, zones};
+        let load = |file: &std::path::Path| -> anyhow::Result<Topology> {
+            let t = load_checked(file)?;
+            only_here(&t, "Industrinätet")?;
+            if !modbus::used(&t) {
+                bail!("Ritningen har inga styrenheter.");
+            }
+            Ok(t)
+        };
+        let root = || -> anyhow::Result<()> {
+            if !is_root() {
+                bail!("Kör med sudo: sudo natlabb modbus ...");
+            }
+            Ok(())
+        };
+        let run = natlabb::speedtest::run_local;
+        let access = |t: &Topology,
+                      node: &str,
+                      target: &str,
+                      register: &str,
+                      values: &[u16],
+                      count: u16,
+                      port: Option<u16>|
+         -> anyhow::Result<()> {
+            let (call, _) =
+                state::resolve(t, node, target, register, values, count, port).map_err(anyhow::Error::msg)?;
+            let from = modbus::by_name(t, node).context("enheten")?;
+            let answer = state::call(&run, from, &call).map_err(anyhow::Error::msg)?;
+            if !answer.ok {
+                bail!("{}", trl(&format!("{node} till {target}: {}", answer.error)));
+            }
+            if call.is_write() {
+                say!("{node} skrev {register} i {target}.");
+            } else {
+                for (i, v) in answer.values.iter().enumerate() {
+                    println!("{}:{} = {v}", call.table.word(), usize::from(call.addr) + i);
+                }
+            }
+            Ok(())
+        };
+        match cmd {
+            C::Status { file, json } => {
+                let t = load(&file)?;
+                root()?;
+                let r = state::read(&run, &t);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    for line in r.lines() {
+                        println!("{}", trl(&line));
+                    }
+                    let mut all: Vec<_> = r.log.iter().chain(&r.denied).collect();
+                    all.sort_by_key(|e| e.access.t);
+                    for e in all.iter().skip(all.len().saturating_sub(20)) {
+                        let kind = r.plcs.iter().find(|p| p.name == e.plc).map(|p| p.process);
+                        println!("{}", trl(&e.text(kind.unwrap_or_default())));
+                    }
+                }
+                Ok(())
+            }
+            C::Zoner { file } => {
+                let t = load_checked(&file)?;
+                for line in zones::lines(&t) {
+                    println!("{}", trl(&line));
+                }
+                Ok(())
+            }
+            C::Las {
+                file,
+                node,
+                target,
+                register,
+                count,
+                port,
+            } => {
+                let t = load(&file)?;
+                root()?;
+                access(&t, &node, &target, &register, &[], count, port)
+            }
+            C::Skriv {
+                file,
+                node,
+                target,
+                register,
+                values,
+                port,
+            } => {
+                let t = load(&file)?;
+                root()?;
+                access(&t, &node, &target, &register, &values, 1, port)
+            }
+        }
+    }
+
     fn iot(
         file: &std::path::Path,
         to: Option<&str>,

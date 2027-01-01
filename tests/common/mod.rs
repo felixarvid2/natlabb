@@ -426,4 +426,17 @@ impl Dump {
         let _ = self.child.wait();
         out + &self.head
     }
+
+    /// Stoppar `tcpdump` när trafiken är skickad och ger det som fångades. De
+    /// två sekunderna är för paket som är på väg.
+    pub fn captured(mut self) -> String {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = run(&["kill", &self.child.id().to_string()]);
+        let mut out = String::new();
+        if let Some(mut o) = self.child.stdout.take() {
+            let _ = o.read_to_string(&mut out);
+        }
+        let _ = self.child.wait();
+        out
+    }
 }

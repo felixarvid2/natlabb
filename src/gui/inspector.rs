@@ -30,6 +30,8 @@ mod isis_ui;
 mod mat_ui;
 #[path = "inspector_mcast.rs"]
 mod mcast_ui;
+#[path = "inspector_modbus.rs"]
+mod modbus_section;
 #[path = "inspector_mpls.rs"]
 mod mpls_ui;
 #[path = "inspector_nat64.rs"]
@@ -152,6 +154,7 @@ pub enum InspectorAction {
     Telefoni(NodeId),
     /// Fönstret IoT.
     OpenIot,
+    OpenModbus,
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -904,6 +907,13 @@ fn node_view(
         .filter(|n| crate::iot::broker_service(n).is_some())
         .map(|n| n.name.clone())
         .collect();
+    let plc_names: Vec<String> = crate::modbus::plcs(topo).iter().map(|n| n.name.clone()).collect();
+    let filter_names: Vec<String> = topo
+        .nodes
+        .iter()
+        .filter(|n| n.ns.modbus_filter.is_some())
+        .map(|n| n.name.clone())
+        .collect();
     // Enheterna som hör till den här mäklaren (för reglerna).
     let (mut sensors, mut actuators) = (Vec::new(), Vec::new());
     for d in crate::iot::devices_of(topo, node) {
@@ -995,6 +1005,9 @@ fn node_view(
             live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
         }
         iot_section::broker_section(ui, n, id, &sensors, &actuators);
+        if n.creates_netns() || n.kind.is_switch() {
+            modbus_section::section(ui, n, id, &plc_names, &filter_names, actions);
+        }
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
             dns_section::node_section(ui, n, info, actions);

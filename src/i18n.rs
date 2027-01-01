@@ -169,7 +169,8 @@ catalog![
     "labbtest2",
     "gns3",
     "waf",
-    "kryptdns"
+    "kryptdns",
+    "modbus"
 ];
 
 fn files() -> Vec<(String, String)> {

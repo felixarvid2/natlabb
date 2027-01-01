@@ -293,6 +293,30 @@ Begränsningar: bara IPv4, en mäklare per dator och en dator (inte delade labb)
 
 Kräver paketet `mosquitto`. Paketet startar en egen tjänst på datorn; Nätlabb använder den inte (`sudo systemctl disable --now mosquitto` stänger av den).
 
+## Industrinät med Modbus
+
+Mallen **Industrinät med Modbus** visar hur ett styrsystem (OT) hålls åtskilt från kontoret (IT): ett kontorsnät, en DMZ med historikserver och filter, ett driftnät med operatörspanelen och ett styrnät med två styrenheter. Allt är en simulering i labbet; ingenting ansluts till riktig utrustning.
+
+**Modbus har ingen inloggning och ingen kryptering.** Den som når TCP-port 502 kan läsa och skriva. Skyddet är att bara rätt datorer når porten.
+
+- **Styrenhet (PLC)** väljs i inspektorn under Industrinät på en dator. Det är en egen Modbus TCP-server (funktionskod 1–6, 15 och 16, felkod 01–03) med en enkel process: vattentank, transportband eller värme, med automatik eller manuellt läge, börvärde, gränser och nödstopp.
+- **Operatörspanel (HMI)** läser styrenheterna med valt intervall, direkt eller genom ett filter, och kan skriva.
+- Fönstret **Industrinät** (Ctrl+K) visar processbilden med värden hämtade över labbets nät genom panelen, en kurva, styrenheternas logg (vem som läste eller skrev vad och när, i UTC) och fliken **Zoner**.
+- **Zoner** (kontor, DMZ, drift, styrning, enligt Purdue-modellen) märks på enheter och switchar. Nätlabb visar vilka flöden brandväggarna och access-listorna släpper och varnar när kontoret når port 502.
+- **Modbusfiltret** på en router eller dator i DMZ släpper eller nekar per källa, unit id, funktionskod och registerområde. Utan regel får man bara läsa. Det nekade får felkod 01, loggas och kan skickas till loggservern.
+- Academy har kursen **Industrinät**, där kontoret från början når styrenheten.
+
+```
+sudo natlabb modbus status labb.json [--json]
+natlabb modbus zoner labb.json
+sudo natlabb modbus las labb.json pc1 plc-tank niva
+sudo natlabb modbus skriv labb.json hmi plc-tank borvarde 80
+```
+
+Kommandona använder samma vanliga klient som panelen och går bara mellan enheter i ritningen. AI-klienter har `natlabb_modbus` och `natlabb_modbus_write`.
+
+Begränsningar: bara IPv4. Fel unit id ger felkod 0B. Ett filter på en enhet med brandvägg går förbi reglerna för vidarebefordran (nätkontrollen varnar), så lägg det på en egen dator. Labbtest kan kräva att port 502 nås eller inte, men inte ett registervärde. Paketflödet visar inte Modbus för sig. Zoner märks inte på VLAN. Industrinätet går inte i ett labb över flera datorer och följer inte med i Ansible- eller containerlab-exporten.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -2410,7 +2434,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 58 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 60 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, `natlabb_modbus`, `natlabb_modbus_write`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

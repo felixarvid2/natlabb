@@ -706,6 +706,10 @@ fn set_device(
         iot_password: None,
         iot_topic: None,
         iot_interval: None,
+        zone: None,
+        plc: None,
+        hmi: None,
+        modbus_filter: None,
         mqtt_anonymous: None,
         mqtt_acl: None,
         mqtt_rules: None,
@@ -4960,6 +4964,16 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
                 vec![],
                 "Tillåt TCP till mäklarens port (1883, eller 8883 med TLS).",
+                vec![],
+            ),
+        );
+    }
+    // Modbus mellan panelerna, filtren och styrenheterna.
+    for (node, message) in crate::modbus::blocked(t) {
+        out.push(
+            finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
+                vec![],
+                "Tillåt TCP till styrenhetens port (502) från panelen eller filtret.",
                 vec![],
             ),
         );
