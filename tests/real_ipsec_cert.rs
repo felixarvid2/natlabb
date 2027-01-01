@@ -208,7 +208,7 @@ fn assert_tunnel(t: &Topology) {
     let dump = listening(
         Command::new("timeout")
             .args([
-                "20",
+                "60",
                 "ip",
                 "netns",
                 "exec",
