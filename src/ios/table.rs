@@ -4,27 +4,45 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, acl, config, routemap, show, ssh, switching, tunnel};
+use super::{Env, Mode, Reply, aaa, acl, config, routemap, show, ssh, switching, tunnel};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
 pub mod mode {
-    pub const USER: u16 = 1;
-    pub const PRIV: u16 = 2;
-    pub const CONFIG: u16 = 4;
-    pub const IF: u16 = 8;
-    pub const VLAN: u16 = 16;
-    pub const OSPF: u16 = 32;
-    pub const BGP: u16 = 64;
-    pub const RIP: u16 = 128;
-    pub const DHCP: u16 = 256;
-    pub const VRF: u16 = 512;
-    pub const LINE: u16 = 1024;
-    pub const ACL: u16 = 2048;
-    pub const RMAP: u16 = 8192;
-    pub const SVI: u16 = 4096;
-    pub const EXEC: u16 = USER | PRIV;
-    pub const SUB: u16 = IF | VLAN | OSPF | BGP | RIP | DHCP | VRF | LINE | ACL | RMAP | SVI;
+    pub const USER: u32 = 1;
+    pub const PRIV: u32 = 2;
+    pub const CONFIG: u32 = 4;
+    pub const IF: u32 = 8;
+    pub const VLAN: u32 = 16;
+    pub const OSPF: u32 = 32;
+    pub const BGP: u32 = 64;
+    pub const RIP: u32 = 128;
+    pub const DHCP: u32 = 256;
+    pub const VRF: u32 = 512;
+    pub const LINE: u32 = 1024;
+    pub const ACL: u32 = 2048;
+    pub const RMAP: u32 = 8192;
+    pub const SVI: u32 = 4096;
+    pub const CHAIN: u32 = 1 << 14;
+    pub const CHAINUSER: u32 = 1 << 15;
+    pub const SERVER: u32 = 1 << 16;
+    pub const GROUP: u32 = 1 << 17;
+    pub const EXEC: u32 = USER | PRIV;
+    pub const SUB: u32 = IF
+        | VLAN
+        | OSPF
+        | BGP
+        | RIP
+        | DHCP
+        | VRF
+        | LINE
+        | ACL
+        | RMAP
+        | SVI
+        | CHAIN
+        | CHAINUSER
+        | SERVER
+        | GROUP;
 }
 use mode::*;
 
@@ -57,7 +75,7 @@ impl Dev {
 pub(crate) type Run = fn(&mut Env<'_, '_>, &[String]) -> Result<Reply, String>;
 
 pub struct Cmd {
-    pub modes: u16,
+    pub modes: u32,
     pub dev: Dev,
     pub syntax: &'static str,
     pub help: &'static str,
@@ -66,7 +84,7 @@ pub struct Cmd {
     pub(crate) run: Run,
 }
 
-const fn cmd(modes: u16, dev: Dev, syntax: &'static str, help: &'static str, run: Run) -> Cmd {
+const fn cmd(modes: u32, dev: Dev, syntax: &'static str, help: &'static str, run: Run) -> Cmd {
     Cmd {
         modes,
         dev,
@@ -78,7 +96,7 @@ const fn cmd(modes: u16, dev: Dev, syntax: &'static str, help: &'static str, run
 }
 
 /// Ett kommando som ändrar ritningen eller filen.
-const fn set(modes: u16, dev: Dev, syntax: &'static str, help: &'static str, run: Run) -> Cmd {
+const fn set(modes: u32, dev: Dev, syntax: &'static str, help: &'static str, run: Run) -> Cmd {
     Cmd {
         modes,
         dev,
@@ -302,6 +320,42 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(CONFIG, Any, "crypto key generate rsa modulus <num>", "Ingen verkan: Nätlabb skapar värdnycklarna", ssh::generate_key),
     cmd(CONFIG, Any, "crypto key generate rsa general-keys modulus <num>", "Ingen verkan: Nätlabb skapar värdnycklarna", ssh::generate_key),
 
+    // Publika nycklar, scp och AAA.
+    set(CONFIG, Any, "username <name> privilege <num>", "Nivån för en användare med nyckel", aaa::username_privilege),
+    cmd(CONFIG, Any, "ip ssh pubkey-chain", "Publika nycklar för SSH", aaa::pubkey_chain),
+    cmd(CHAIN, Any, "username <name>", "Användaren vars nycklar ställs in", aaa::chain_user),
+    set(CHAIN, Any, "no username <name>", "Ta bort användarens nycklar", aaa::no_chain_user),
+    cmd(CHAINUSER, Any, "key-string", "Klistra in en publik nyckel, sedan exit", aaa::key_string),
+    set(CHAINUSER, Any, "no key-string", "Ta bort användarens nycklar", aaa::no_key_string),
+    set(CONFIG, Any, "ip scp server enable", "scp av running-config", aaa::scp_on),
+    set(CONFIG, Any, "no ip scp server enable", "Ingen scp", aaa::scp_off),
+    set(CONFIG, Any, "aaa new-model", "Slå på AAA", aaa::new_model),
+    set(CONFIG, Any, "no aaa new-model", "Stäng av AAA och ta bort dess inställningar", aaa::no_new_model),
+    set(CONFIG, Any, "tacacs server <name>", "En TACACS+-server", aaa::tacacs_server),
+    set(CONFIG, Any, "no tacacs server <name>", "Ta bort servern", aaa::no_tacacs_server),
+    set(CONFIG, Any, "radius server <name>", "En RADIUS-server", aaa::radius_server),
+    set(CONFIG, Any, "no radius server <name>", "Ta bort servern", aaa::no_radius_server),
+    set(SERVER, Any, "address ipv4 <ip>", "Serverns adress", aaa::server_address),
+    set(SERVER, Any, "address ipv4 <ip> auth-port <num> acct-port <num>", "Adress och portar (RADIUS)", aaa::server_address_ports),
+    set(SERVER, Any, "port <num>", "Serverns port", aaa::server_port),
+    set(SERVER, Any, "key <line>", "Den delade nyckeln", aaa::server_key),
+    set(CONFIG, Any, "aaa group server {tacacs+|radius} <name>", "En grupp av servrar", aaa::group),
+    set(CONFIG, Any, "no aaa group server {tacacs+|radius} <name>", "Ta bort gruppen", aaa::no_group),
+    set(GROUP, Any, "server name <name>", "Servern i gruppen", aaa::group_server),
+    set(CONFIG, Any, "aaa authentication login default <line>", "Var inloggningen prövas", aaa::authentication_login),
+    set(CONFIG, Any, "no aaa authentication login default", "Bara lokala användare", aaa::no_authentication_login),
+    set(CONFIG, Any, "aaa authorization exec default <line>", "Var nivån bestäms", aaa::authorization_exec),
+    set(CONFIG, Any, "no aaa authorization exec default", "Ingen prövning av nivån", aaa::no_authorization_exec),
+    set(CONFIG, Any, "aaa authorization commands <num> default <line>", "Var kommandon prövas", aaa::authorization_commands),
+    set(CONFIG, Any, "no aaa authorization commands <num> default", "Ingen prövning av kommandon", aaa::no_authorization_commands),
+    set(CONFIG, Any, "aaa accounting exec default start-stop group <name>", "Bokför inloggningar", aaa::accounting_exec),
+    set(CONFIG, Any, "no aaa accounting exec default", "Bokför inte inloggningar", aaa::no_accounting_exec),
+    set(CONFIG, Any, "aaa accounting commands <num> default start-stop group <name>", "Bokför kommandon", aaa::accounting_commands),
+    set(CONFIG, Any, "no aaa accounting commands <num> default", "Bokför inte kommandon", aaa::no_accounting_commands),
+    cmd(EXEC, Any, "show aaa servers", "AAA-servrarna", aaa::show_aaa_servers),
+    cmd(EXEC, Any, "show accounting", "Loggen över vem som körde vad (SSH)", aaa::show_accounting),
+    cmd(EXEC, Any, "show ip ssh pubkey-chain", "Publika nycklar", aaa::show_pubkey_chain),
+
     // Gränssnitt.
     set(IF, Router, "ip address <ip> <ip> [secondary]", "Adress och nätmask", config::ip_address),
     set(IF, Router, "no ip address", "Ta bort IPv4-adresserna", config::no_ip_address),
@@ -502,7 +556,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("enable password", "Använd enable secret."),
     ("service", ""),
     ("banner", ""),
-    ("aaa", ""),
     ("crypto", "VPN och IPsec ställs in i inspektorn."),
     ("snmp-server", "SNMP ställs in som tjänst i inspektorn."),
     ("reload", "Riv och bygg nätet i programmet."),
@@ -546,7 +599,7 @@ pub(crate) fn unsupported(mode: &Mode, words: Vec<String>) -> Option<&'static st
 }
 
 /// Lägenas namn i README:s tabell.
-fn mode_names(bits: u16) -> String {
+fn mode_names(bits: u32) -> String {
     if bits == CONFIG | SUB {
         return "alla config-lägen".into();
     }
@@ -565,6 +618,10 @@ fn mode_names(bits: u16) -> String {
         (ACL, "config-nacl"),
         (RMAP, "config-route-map"),
         (SVI, "config-if (vlan)"),
+        (CHAIN, "ssh-pubkey-chain"),
+        (CHAINUSER, "ssh-pubkey-user"),
+        (SERVER, "config-server"),
+        (GROUP, "config-sg"),
     ]
     .iter()
     .filter(|(b, _)| bits & b != 0)

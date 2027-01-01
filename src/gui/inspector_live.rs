@@ -1291,7 +1291,10 @@ pub(super) fn services_section(
                         ui.end_row();
                         return;
                     }
-                    if matches!(s.kind, ServiceKind::Fileserver | ServiceKind::Radius) {
+                    if matches!(
+                        s.kind,
+                        ServiceKind::Fileserver | ServiceKind::Radius | ServiceKind::Tacacs
+                    ) {
                         ui.label(tr("Port"));
                         ui.label(s.engine.port().to_string());
                         ui.end_row();
@@ -1348,6 +1351,7 @@ pub(super) fn services_section(
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
+                ServiceKind::Tacacs => tacacs_fields(ui, &mut s.tacacs, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
                 ServiceKind::Pbx => super::voip_section::pbx_fields(ui, s),
                 ServiceKind::Rpki => rpki_fields(ui, s, id, i, roa_hints),
@@ -1598,6 +1602,14 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Radius,
                     engine: ServiceEngine::Freeradius,
+                    ..Service::default()
+                });
+            }
+            if ui.button(tr("TACACS+-server")).clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Tacacs,
+                    engine: ServiceEngine::Tacacs,
                     ..Service::default()
                 });
             }
@@ -1919,6 +1931,14 @@ fn account_fields(
                 );
                 if vlan {
                     vlan_value(ui, &mut a.vlan, tr("VLAN för användaren. 0 = portens eget"));
+                    let mut admin = a.level == Some(15);
+                    if ui
+                        .checkbox(&mut admin, "15")
+                        .on_hover_text(tr("Får logga in på routrar och switchar med nivå 15."))
+                        .changed()
+                    {
+                        a.level = admin.then_some(15);
+                    }
                 }
                 if ui.small_button("×").on_hover_text(tr("Ta bort")).clicked() {
                     del = Some(ai);
@@ -2083,6 +2103,111 @@ fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.weak(tr(
         "Slå på 802.1X på switchens portar och logga in på datorns ände av kabeln.",
     ));
+}
+
+/// Nyckel, grupper och användare för TACACS+-servern.
+fn tacacs_fields(ui: &mut egui::Ui, t: &mut crate::aaa::TacacsConfig, id: NodeId, i: usize) {
+    use crate::aaa::{TacacsGroup, TacacsUser};
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(tr("Delad nyckel"));
+        ui.add(
+            egui::TextEdit::singleline(&mut t.key)
+                .password(true)
+                .desired_width(120.0),
+        )
+        .on_hover_text(tr(
+            "Ska vara densamma på routrarna. Bara bokstäver, siffror och . _ -",
+        ));
+    });
+    ui.label(RichText::new(tr("Grupper")).strong());
+    let mut del = None;
+    for (gi, g) in t.groups.iter_mut().enumerate() {
+        ui.push_id(("tacacs_group", id, i, gi), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut g.name)
+                        .hint_text(tr("gruppnamn"))
+                        .desired_width(80.0),
+                );
+                ui.add(egui::DragValue::new(&mut g.privilege).range(0..=15))
+                    .on_hover_text(tr("Nivå 0-15"));
+                if ui.small_button("×").on_hover_text(tr("Ta bort gruppen")).clicked() {
+                    del = Some(gi);
+                }
+            });
+            let mut rules = g.commands.join("\n");
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut rules)
+                        .hint_text(tr("tom = allt"))
+                        .desired_rows(1)
+                        .desired_width(140.0),
+                )
+                .on_hover_text(tr(
+                    "En regel per rad: permit eller deny och början av kommandot. Utan regler får gruppen köra allt.",
+                ))
+                .changed()
+            {
+                g.commands = if rules.is_empty() {
+                    Vec::new()
+                } else {
+                    rules.split('\n').map(String::from).collect()
+                };
+            }
+        });
+    }
+    if let Some(gi) = del {
+        t.groups.remove(gi);
+    }
+    if ui.button(tr("+ Lägg till grupp")).clicked() {
+        t.groups.push(TacacsGroup {
+            name: String::new(),
+            privilege: 15,
+            commands: Vec::new(),
+        });
+    }
+    ui.label(RichText::new(tr("Användare")).strong());
+    let mut del = None;
+    let groups: Vec<String> = t.groups.iter().map(|g| g.name.clone()).collect();
+    for (ui_index, u) in t.users.iter_mut().enumerate() {
+        ui.push_id(("tacacs_user", id, i, ui_index), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut u.name)
+                        .hint_text(tr("namn"))
+                        .desired_width(80.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut u.password)
+                        .password(true)
+                        .hint_text(tr("lösenord"))
+                        .desired_width(80.0),
+                );
+                if ui.small_button("×").on_hover_text(tr("Ta bort")).clicked() {
+                    del = Some(ui_index);
+                }
+            });
+            egui::ComboBox::from_id_salt("group")
+                .selected_text(u.group.clone())
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    for g in &groups {
+                        ui.selectable_value(&mut u.group, g.clone(), g);
+                    }
+                });
+        });
+    }
+    if let Some(ui_index) = del {
+        t.users.remove(ui_index);
+    }
+    if ui.button(tr("+ Lägg till användare")).clicked() {
+        t.users.push(TacacsUser {
+            name: String::new(),
+            password: String::new(),
+            group: groups.first().cloned().unwrap_or_default(),
+        });
+    }
 }
 
 /// ROA:erna för en RPKI-server.

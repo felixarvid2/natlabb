@@ -15,6 +15,7 @@ use crate::control::{self, Edit};
 use crate::i18n::{tr, trf, trl};
 use crate::model::{Node, NodeId, NodeKind, Topology};
 
+mod aaa;
 mod acl;
 mod config;
 pub mod ifname;
@@ -49,6 +50,8 @@ pub enum Reply {
     Close,
     /// `enable` i en SSH-session: fråga om lösenordet (se [`Vty`]).
     Enable,
+    /// `show accounting` i en SSH-session: de senaste posterna i loggen.
+    Accounting,
 }
 
 type Render = Box<dyn FnOnce(&[Output]) -> String + Send>;
@@ -136,10 +139,20 @@ pub enum Mode {
     Acl(String, bool),
     /// `ipv6 access-list NAMN`.
     Acl6(String),
+    /// `ip ssh pubkey-chain`.
+    PubkeyChain,
+    /// `username NAMN` i pubkey-chain.
+    PubkeyUser(String),
+    /// Nyckeln klistras in (se `aaa::key_line`).
+    KeyString(String),
+    TacacsServer(String),
+    RadiusServer(String),
+    /// `aaa group server ...`.
+    AaaGroup(String),
 }
 
 impl Mode {
-    pub(crate) fn bit(&self) -> u16 {
+    pub(crate) fn bit(&self) -> u32 {
         match self {
             Mode::User => mode::USER,
             Mode::Priv => mode::PRIV,
@@ -155,6 +168,10 @@ impl Mode {
             Mode::Vrf(_) => mode::VRF,
             Mode::Line => mode::LINE,
             Mode::Acl(..) | Mode::Acl6(..) => mode::ACL,
+            Mode::PubkeyChain => mode::CHAIN,
+            Mode::PubkeyUser(_) | Mode::KeyString(_) => mode::CHAINUSER,
+            Mode::TacacsServer(_) | Mode::RadiusServer(_) => mode::SERVER,
+            Mode::AaaGroup(_) => mode::GROUP,
         }
     }
 
@@ -180,6 +197,12 @@ impl Mode {
             Mode::Acl(_, false) => "(config-std-nacl)#",
             Mode::Acl(_, true) => "(config-ext-nacl)#",
             Mode::Acl6(_) => "(config-ipv6-acl)#",
+            Mode::PubkeyChain => "(conf-ssh-pubkey-chain)#",
+            Mode::PubkeyUser(_) => "(conf-ssh-pubkey-user)#",
+            Mode::KeyString(_) => "(conf-ssh-pubkey-data)#",
+            Mode::TacacsServer(_) => "(config-server-tacacs)#",
+            Mode::RadiusServer(_) => "(config-radius-server)#",
+            Mode::AaaGroup(_) => "(config-sg)#",
         }
     }
 }
@@ -225,6 +248,8 @@ pub struct Session {
     pub length: Option<u16>,
     /// Inne i `line vty`.
     pub(crate) vty_line: bool,
+    /// Nyckeln som klistras in i `key-string`.
+    pub(crate) key_text: String,
     /// DHCP-poolernas namn och gränssnitt, så länge kommandoraden är öppen.
     pub(crate) pools: BTreeMap<String, String>,
     pub(crate) drafts: BTreeMap<String, PoolDraft>,
@@ -378,7 +403,11 @@ fn tokenize(line: &str) -> Vec<Token> {
     out.extend(current);
     let mut i = 0;
     while i + 1 < out.len() {
-        if ifname::is_type_word(&out[i].text) && out[i + 1].text.starts_with(|c: char| c.is_ascii_digit()) {
+        // `port 49` på en TACACS+-server är ett kommando, inte Port-channel 49.
+        if ifname::is_type_word(&out[i].text)
+            && !(i == 0 && out[i].text.eq_ignore_ascii_case("port"))
+            && out[i + 1].text.starts_with(|c: char| c.is_ascii_digit())
+        {
             let next = out.remove(i + 1);
             out[i].text.push_str(&next.text);
         }
@@ -441,7 +470,7 @@ fn narrow<'a>(
 }
 
 /// Varianterna som finns i läget för den här sortens enhet.
-fn available(bit: u16, kind: NodeKind) -> Vec<&'static Variant> {
+fn available(bit: u32, kind: NodeKind) -> Vec<&'static Variant> {
     variants()
         .iter()
         .filter(|v| v.cmd.modes & bit != 0 && v.cmd.dev.allows(kind))
@@ -456,7 +485,7 @@ fn finished<'a>(cands: &[&'a Variant], n: usize) -> Option<&'a Variant> {
 }
 
 /// `do` i ett konfigurationsläge: resten tolkas som i `#`.
-fn split_do<'a>(mode: &Mode, tokens: &'a [Token]) -> (u16, &'a [Token]) {
+fn split_do<'a>(mode: &Mode, tokens: &'a [Token]) -> (u32, &'a [Token]) {
     match tokens.first() {
         Some(t) if mode.is_config() && t.text.eq_ignore_ascii_case("do") && tokens.len() > 1 => {
             (mode::PRIV, &tokens[1..])
@@ -537,6 +566,7 @@ impl Session {
             vty: None,
             length: None,
             vty_line: false,
+            key_text: String::new(),
             pools: BTreeMap::new(),
             drafts: BTreeMap::new(),
             excluded: BTreeSet::new(),
@@ -560,6 +590,11 @@ impl Session {
         let Some(kind) = ctx.topo.node(self.node).map(|n| n.kind) else {
             return Err(Fail::plain("% Enheten finns inte längre i ritningen."));
         };
+        // Nyckelrader tolkas inte som kommandon och sparas inte i historiken.
+        if let Mode::KeyString(user) = self.mode.clone() {
+            let mut env = Env { s: self, ctx };
+            return aaa::key_line(&mut env, &user, text).map_err(Fail::plain);
+        }
         if let Some(asked) = line.strip_suffix('?') {
             return Ok(Reply::Text(self.help(ctx, asked)));
         }
@@ -585,12 +620,36 @@ impl Session {
         })
     }
 
-    fn dispatch(&mut self, ctx: Context<'_>, kind: NodeKind, line: &str) -> Result<Reply, Fail> {
-        let tokens = tokenize(line);
-        if tokens.is_empty() {
-            return Ok(Reply::Text(String::new()));
+    /// Kommandot med orden utskrivna (utan `do` och `| filter`), som loggen
+    /// och behörighetsprövningen ser det. `None` om raden inte går att tolka.
+    pub fn canonical(&self, ctx: Context<'_>, line: &str) -> Option<String> {
+        let kind = ctx.topo.node(self.node)?.kind;
+        let tokens = tokenize(split_pipe(line.trim()).0);
+        if tokens.is_empty() || matches!(self.mode, Mode::KeyString(_)) {
+            return None;
         }
-        let (bit, rest) = split_do(&self.mode, &tokens);
+        let (_, rest) = split_do(&self.mode, &tokens);
+        let (parsed, _, rest_len) = self.parse(kind, &tokens);
+        debug_assert_eq!(rest_len, rest.len());
+        match parsed {
+            Ok(Some((_, words))) => Some(words.join(" ")),
+            _ => None,
+        }
+    }
+
+    /// Vilket kommando orden är: varianten och orden, om det blev global
+    /// tolkning och hur många ord som tolkades.
+    #[allow(clippy::type_complexity)]
+    fn parse(
+        &self,
+        kind: NodeKind,
+        tokens: &[Token],
+    ) -> (
+        Result<Option<(&'static Variant, Vec<String>)>, ParseError>,
+        bool,
+        usize,
+    ) {
+        let (bit, rest) = split_do(&self.mode, tokens);
         let cands = available(bit, kind);
         let mut result = narrow(cands, rest);
         // I ett underläge går också de globala kommandona, som byter läge.
@@ -608,6 +667,16 @@ impl Session {
             }
         }
         let parsed = result.map(|(c, w)| finished(&c, rest.len()).map(|v| (v, w)));
+        (parsed, global, rest.len())
+    }
+
+    fn dispatch(&mut self, ctx: Context<'_>, kind: NodeKind, line: &str) -> Result<Reply, Fail> {
+        let tokens = tokenize(line);
+        if tokens.is_empty() {
+            return Ok(Reply::Text(String::new()));
+        }
+        let (bit, rest) = split_do(&self.mode, &tokens);
+        let (parsed, global, _) = self.parse(kind, &tokens);
         match parsed {
             Ok(Some((variant, words))) => {
                 if variant.cmd.writes && self.read_only {
@@ -745,7 +814,7 @@ fn rest_words(tokens: &[Token]) -> Vec<String> {
 }
 
 /// Förklaringen när raden finns, men inte här.
-fn wrong_place(kind: NodeKind, bit: u16, tokens: &[Token]) -> Option<String> {
+fn wrong_place(kind: NodeKind, bit: u32, tokens: &[Token]) -> Option<String> {
     let fits = |v: &&Variant| v.cmd.modes & bit != 0 && !v.cmd.dev.allows(kind);
     let (c, _) = narrow(variants().iter().filter(fits).collect(), tokens).ok()?;
     let v = finished(&c, tokens.len())?;

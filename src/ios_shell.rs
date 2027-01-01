@@ -89,6 +89,8 @@ impl Shell<'_> {
             Reply::Text(s) => (s, false, false),
             // Bara SSH-sessioner får frågan om lösenord.
             Reply::Enable => (String::new(), false, false),
+            // Bara SSH-sessioner har någon logg att visa.
+            Reply::Accounting => (String::new(), false, false),
             Reply::Edits { edits, note } => match ios::apply(&self.topo, &edits, &note) {
                 Ok((t, out)) => {
                     self.unsaved |= t != self.topo;

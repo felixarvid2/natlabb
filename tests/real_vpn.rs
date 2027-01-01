@@ -149,9 +149,10 @@ fn wait_tunnel(nsp: &str, addr: &str) -> Out {
 /// Fångar första UDP-paketet för tunnelns port på gränssnittet. `timeout` gör
 /// att tcpdump inte väntar för evigt om inget paket kommer.
 fn capture_tunnel(nsp: &str, iface: &str, port: u16) -> Child {
+    // Tiden räknas från start, och `-c 1` avslutar så fort paketet syns.
     Command::new("timeout")
         .args([
-            "10",
+            "60",
             "ip",
             "netns",
             "exec",

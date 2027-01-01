@@ -2306,6 +2306,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // TACACS+-serverns nyckel, grupper och användare.
+            if crate::aaa::service::is_tacacs(s) {
+                for message in s.tacacs.problems() {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {

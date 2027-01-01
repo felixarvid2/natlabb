@@ -34,8 +34,10 @@ fn ssh() -> Ssh {
             name: "admin".into(),
             password: PASSWORD.into(),
             privilege: 15,
+            ..SshUser::default()
         }],
         enable_secret: String::new(),
+        ..Ssh::default()
     }
 }
 

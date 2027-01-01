@@ -1582,7 +1582,24 @@ fn routing(o: &mut String, t: &Topology) {
         .iter()
         .filter(|n| crate::ssh::active(n))
         .map(|n| {
-            let users: Vec<&str> = n.ssh.users.iter().map(|u| u.name.as_str()).collect();
+            let mut users: Vec<String> = n
+                .ssh
+                .users
+                .iter()
+                .map(|u| {
+                    if u.keys.is_empty() {
+                        u.name.clone()
+                    } else {
+                        format!("{} ({})", u.name, tr("publik nyckel"))
+                    }
+                })
+                .collect();
+            if n.ssh.aaa.remote_login() {
+                users.push(format!("AAA: {}", n.ssh.aaa.login.join(" ")));
+            }
+            if n.ssh.scp {
+                users.push("scp".into());
+            }
             vec![n.name.clone(), users.join(", ")]
         })
         .collect();
@@ -2258,6 +2275,22 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push(tr("MAC-adresser"), macs.join(", "));
         }
+        ServiceKind::Tacacs => {
+            let users: Vec<String> = s
+                .tacacs
+                .users
+                .iter()
+                .filter_map(|u| Some(format!("{} ({})", name(&u.name)?, name(&u.group)?)))
+                .collect();
+            push(tr("användare"), users.join(", "));
+            let groups: Vec<String> = s
+                .tacacs
+                .groups
+                .iter()
+                .filter_map(|g| Some(format!("{} ({})", name(&g.name)?, g.privilege)))
+                .collect();
+            push(tr("grupper"), groups.join(", "));
+        }
         ServiceKind::Pbx => push(tr("ringgrupp"), s.ring_group.trim().to_string()),
         ServiceKind::Rpki => {
             let roas: Vec<String> = crate::rpki::roas_of(s)
@@ -2737,6 +2770,14 @@ mod tests {
         };
         let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
         plant(&mut t.notes, secret());
+        let aaa = &mut t.node_mut(sw).unwrap().ssh.aaa;
+        aaa.new_model = true;
+        aaa.tacacs.push(crate::aaa::Server::default());
+        plant(&mut aaa.tacacs[0].key, secret());
+        let tacacs = t.add_appliance(Appliance::Tacacsserver, [800.0, 0.0]);
+        let config = &mut t.node_mut(tacacs).unwrap().ns.services[0].tacacs;
+        plant(&mut config.key, secret());
+        plant(&mut config.users[0].password, secret());
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
