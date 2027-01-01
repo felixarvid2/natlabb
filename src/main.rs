@@ -541,6 +541,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: EIGRP-tjänsten för en router.
+    #[command(hide = true, name = "eigrp-vakt")]
+    EigrpVakt {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: HSRP-tjänsten för en router.
     #[command(hide = true, name = "hsrp-vakt")]
     HsrpVakt {
@@ -2283,6 +2289,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
+            Command::EigrpVakt { args } => natlabb::eigrp::daemon::main(&args),
             Command::HsrpVakt { args } => natlabb::hsrp::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
