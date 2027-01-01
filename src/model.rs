@@ -1903,6 +1903,15 @@ pub struct Ssh {
     /// Inloggning mot TACACS+ och RADIUS (se `crate::aaa`).
     #[serde(default, skip_serializing_if = "crate::aaa::Aaa::is_empty")]
     pub aaa: crate::aaa::Aaa,
+    /// `netconf-yang`: NETCONF över SSH (se `crate::prognat`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netconf: bool,
+    /// `restconf`: RESTCONF över HTTPS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restconf: bool,
+    /// `gnxi`: gNMI över gRPC med TLS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gnmi: bool,
 }
 
 impl Ssh {

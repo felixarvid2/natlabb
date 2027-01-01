@@ -44,7 +44,7 @@ pub(in crate::gui) struct SshState {
     confirm: Vec<crate::model::Node>,
     syslog: (Instant, u32),
     /// Katalogen för värdnycklarna.
-    keys: Option<std::path::PathBuf>,
+    pub(super) keys: Option<std::path::PathBuf>,
     /// Loggen över vem som körde vad, och vilket labb den gäller.
     pub(in crate::gui) audit: std::sync::Arc<std::sync::Mutex<crate::ssh::audit::Log>>,
     audit_lab: Option<String>,

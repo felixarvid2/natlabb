@@ -926,6 +926,15 @@ pub struct SshSettings {
     /// Ersätter AAA-inställningarna; en tom eller dold nyckel behåller den gamla.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aaa: Option<crate::aaa::Aaa>,
+    /// `netconf-yang`: NETCONF (subsystemet `netconf` och port 830).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netconf: Option<bool>,
+    /// `restconf`: RESTCONF över HTTPS (port 443).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restconf: Option<bool>,
+    /// `gnxi`: gNMI med TLS (port 9339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gnmi: Option<bool>,
 }
 
 /// Inställningarna efter ändringen, kontrollerade.
@@ -973,6 +982,15 @@ fn ssh_settings(n: &crate::model::Node, s: &SshSettings) -> anyhow::Result<crate
     }
     if let Some(on) = s.scp {
         ssh.scp = on;
+    }
+    if let Some(on) = s.netconf {
+        ssh.netconf = on;
+    }
+    if let Some(on) = s.restconf {
+        ssh.restconf = on;
+    }
+    if let Some(on) = s.gnmi {
+        ssh.gnmi = on;
     }
     if let Some(aaa) = &s.aaa {
         if let Some(problem) = aaa.problems().first() {

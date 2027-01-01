@@ -126,11 +126,22 @@ impl Run<'_> {
 }
 
 fn announce(t: &Topology, served: &server::Served) {
-    for (id, port) in &served.ports {
-        let Some(n) = t.node(*id) else { continue };
-        let mut at = vec![format!("127.0.0.1:{port}")];
-        at.extend(super::addresses(t, *id).iter().map(|a| format!("{a}:22")));
-        println!("SSH: {} {}", n.name, at.join(", "));
+    for (what, ports, inside) in [
+        ("SSH", &served.ports, 22),
+        ("RESTCONF", &served.rest_ports, super::RESTCONF_PORT),
+        ("gNMI", &served.gnmi_ports, super::GNMI_PORT),
+    ] {
+        for (id, port) in ports {
+            let Some(n) = t.node(*id) else { continue };
+            // SSH-porten bär också NETCONF (subsystemet `netconf`).
+            let inside = match inside {
+                22 if !n.ssh.enabled => super::NETCONF_PORT,
+                other => other,
+            };
+            let mut at = vec![format!("127.0.0.1:{port}")];
+            at.extend(super::addresses(t, *id).iter().map(|a| format!("{a}:{inside}")));
+            println!("{what}: {} {}", n.name, at.join(", "));
+        }
     }
     for e in &served.errors {
         eprintln!("{e}");
@@ -170,7 +181,10 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
         lab,
     };
     if server::devices(&run.topo, |_| true).is_empty() {
-        bail!("ingen enhet har SSH på (username ... och transport input ssh)");
+        bail!(
+            "ingen enhet har SSH, NETCONF, RESTCONF eller gNMI på med en användare (username ... och \
+             transport input ssh, netconf-yang, restconf eller gnxi)"
+        );
     }
     let state = super::keys::state_dir().context("hittar ingen tillståndskatalog")?;
     // Att starta servern är att godkänna filens inställningar.
@@ -183,7 +197,7 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
     let server = Server::start(broker.clone(), state)?;
     let served = server.set(run.config(uid));
     announce(&run.topo, &served);
-    if served.ports.is_empty() {
+    if served.ports.is_empty() && served.rest_ports.is_empty() && served.gnmi_ports.is_empty() {
         bail!("ingen enhet gick att servera");
     }
     if run.built.is_none() {

@@ -516,6 +516,11 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         enable_secret: String::new(),
         scp: true,
         aaa: Default::default(),
+        ssh: true,
+        netconf: false,
+        restconf: false,
+        gnmi: false,
+        addresses: Vec::new(),
     };
     let config = Config {
         lab: "test".into(),
@@ -1052,6 +1057,11 @@ fn nyckel_scp_och_logg_mot_servern() {
         enable_secret: String::new(),
         scp: true,
         aaa: Default::default(),
+        ssh: true,
+        netconf: false,
+        restconf: false,
+        gnmi: false,
+        addresses: Vec::new(),
     };
     let config = Config {
         lab: "test".into(),

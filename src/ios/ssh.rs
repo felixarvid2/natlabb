@@ -27,6 +27,40 @@ fn set(e: &Env, ssh: serde_json::Value, note: &str) -> R {
     )
 }
 
+/// `netconf-yang`, `restconf` och `gnxi` (se [`crate::prognat`]).
+fn api(e: &Env, field: &str, on: bool) -> R {
+    let note = if on && e.node().ssh.users.is_empty() {
+        "Startar när det finns en användare (username NAMN privilege 15 secret LÖSENORD)."
+    } else {
+        ""
+    };
+    set(e, json!({ field: on }), note)
+}
+
+pub(super) fn netconf_on(e: &mut Env, _: &[String]) -> R {
+    api(e, "netconf", true)
+}
+
+pub(super) fn netconf_off(e: &mut Env, _: &[String]) -> R {
+    api(e, "netconf", false)
+}
+
+pub(super) fn restconf_on(e: &mut Env, _: &[String]) -> R {
+    api(e, "restconf", true)
+}
+
+pub(super) fn restconf_off(e: &mut Env, _: &[String]) -> R {
+    api(e, "restconf", false)
+}
+
+pub(super) fn gnxi_on(e: &mut Env, _: &[String]) -> R {
+    api(e, "gnmi", true)
+}
+
+pub(super) fn gnxi_off(e: &mut Env, _: &[String]) -> R {
+    api(e, "gnmi", false)
+}
+
 /// Lösenordet som det står efter `secret` eller `password`.
 fn password(raw: &str) -> Result<String, String> {
     let p = match raw.split_once(' ') {

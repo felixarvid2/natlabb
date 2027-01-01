@@ -93,6 +93,7 @@ pub mod portsecurity;
 pub mod postgres;
 pub mod pppoe;
 pub mod preview;
+pub mod prognat;
 pub mod proxy;
 pub mod pxe;
 pub mod qinq;

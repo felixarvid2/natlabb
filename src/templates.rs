@@ -184,6 +184,12 @@ pub fn all() -> Vec<Template> {
             build: aaa_login,
         },
         Template {
+            id: "automation",
+            title: "Automation med NETCONF och RESTCONF",
+            description: "Två routrar och en switch som går att läsa och ändra med NETCONF, RESTCONF, gNMI och Terraform.",
+            build: automation,
+        },
+        Template {
             id: "bond",
             title: "Länkaggregering med LACP",
             description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
@@ -3669,6 +3675,57 @@ fn aaa_login() -> Topology {
     t
 }
 
+/// Enheter som styrs med NETCONF, RESTCONF, gNMI och Terraform.
+fn automation() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [360.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [360.0, 60.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [640.0, 60.0]);
+    let pc = node(&mut t, NodeKind::Pc, "auto1", [360.0, 380.0]);
+    for (n, addr) in [(r1, "10.80.0.1/24"), (pc, "10.80.0.20/24")] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let l = t.add_link(r1, r2);
+    set(&mut t, l, r1, "eth1", Some("10.80.12.1/24"));
+    set(&mut t, l, r2, "eth0", Some("10.80.12.2/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "10.80.0.1".into();
+    t.node_mut(r2).unwrap().ns.gateway = "10.80.12.1".into();
+    let users = vec![
+        crate::model::SshUser {
+            name: "admin".into(),
+            password: "natlabb-automation".into(),
+            privilege: 15,
+            keys: Vec::new(),
+        },
+        crate::model::SshUser {
+            name: "titta".into(),
+            password: "natlabb-titta".into(),
+            privilege: 1,
+            keys: Vec::new(),
+        },
+    ];
+    for device in [r1, r2, sw] {
+        let ssh = &mut t.node_mut(device).unwrap().ssh;
+        ssh.enabled = true;
+        ssh.netconf = true;
+        ssh.restconf = true;
+        ssh.gnmi = true;
+        ssh.users = users.clone();
+    }
+    t.name = "Automation med NETCONF och RESTCONF".into();
+    t.notes = "r1, r2 och sw1 har netconf-yang, restconf och gnxi. Bygg nätet och prova från auto1 mot \
+               r1 (10.80.0.1): curl -k -u admin:natlabb-automation \
+               https://10.80.0.1/restconf/data/ietf-interfaces:interfaces. NETCONF går på port 830 (ncclient) \
+               och gNMI på port 9339 (gnmic). Från den här datorn går samma tjänster att nå på 127.0.0.1; \
+               portarna står i inspektorns SSH-del. Arkiv, Exportera, Terraform skriver en main.tf. \
+               Kontot titta (natlabb-titta) får läsa men inte ändra."
+        .into();
+    t
+}
+
 /// Nätåtkomst efter användare: samma inställningar på alla datorportar, och
 /// RADIUS-svaret bestämmer vilket VLAN var och en hamnar i.
 fn natatkomst() -> Topology {
@@ -4381,6 +4438,7 @@ mod tests {
                 "dot1x",
                 "natatkomst",
                 "aaa",
+                "automation",
                 "bond",
                 "mlag",
                 "stp",
