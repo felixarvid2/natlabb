@@ -42,6 +42,7 @@ struct Stash {
     undo: Vec<Topology>,
     redo: Vec<Topology>,
     exec: Option<Executor>,
+    pw: Option<crate::skydd::Password>,
 }
 
 enum Dialog {
@@ -147,6 +148,7 @@ impl App {
             redo: std::mem::take(&mut self.redo),
             // Utan hjälpprocessen kan inget som värdens ritning säger köras som root här.
             exec: self.exec.take(),
+            pw: self.skydd.pw.take(),
         };
         self.samtid.stash = Some(Box::new(stash));
         // Ett pågående AI-svar avbryts, så att det inte fortsätter i värdens ritning.
@@ -195,6 +197,7 @@ impl App {
                 self.applied = s.applied;
                 self.before_dry_run = s.before_dry_run;
                 self.exec = s.exec;
+                self.skydd.pw = s.pw;
                 self.samtid_reset_history();
                 self.undo = s.undo;
                 self.redo = s.redo;

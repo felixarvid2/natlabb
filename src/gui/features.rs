@@ -110,7 +110,8 @@ const GUEST_AI_OFF: &str =
 impl App {
     pub(super) fn init_features(&mut self) {
         self.refresh_missing();
-        self.feat.welcome = !self.prefs.welcome_seen;
+        // Frågan om lösenord till en skyddad fil får inte hamna bakom välkomstrutan.
+        self.feat.welcome = !self.prefs.welcome_seen && !self.skydd.is_asking();
         match ControlServer::start() {
             Ok(s) => self.feat.control = Some(s),
             Err(e) => eprintln!("{}", trf(format!("natlabb: AI-styrningen startade inte: {e:#}"))),

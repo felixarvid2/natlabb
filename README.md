@@ -91,6 +91,48 @@ NATLABB_LANG=en natlabb --help
 
 Utan variabel och sparat val är kommandoraden på svenska. Kommandon, flaggor, JSON, exporterade filer och kommentarerna i `show running-config` är desamma på båda språken.
 
+## Skydda labbfilen
+
+Labbfilen är JSON och innehåller labbets lösenord och nycklar. **Arkiv, Skydda med lösenord…**
+krypterar hela labbet (Argon2id med 64 MiB och tre varv, XChaCha20-Poly1305, nytt salt och ny
+nonce vid varje sparning). Samma val byter lösenordet eller tar bort skyddet. Filen sparas direkt,
+och ögonblicksbilderna bredvid får samma skydd. **Glömmer du lösenordet går filen inte att öppna.**
+
+När filen öppnas frågar fönstret om lösenordet. Det finns sedan bara i minnet, tills labbet stängs,
+så att Spara fungerar utan ny fråga. Det sparade tillståndet för det byggda nätet krypteras med samma
+lösenord, så vid nästa start frågar Nätlabb efter det innan något byggs. En äldre Nätlabb nekar
+filen och säger att den är skyddad.
+
+På kommandoraden frågar alla kommandon som läser en labbfil i terminalen, utan eko. Utan terminal:
+
+```bash
+natlabb check labb.json --losenordsfil hemligt.txt
+pass visa labb | natlabb plan labb.json --losenordsfil -   # stdin, bara första raden
+natlabb skydda labb.json                      # skydda, eller byt lösenord
+natlabb skydda labb.json -o kopia.json        # en skyddad kopia
+natlabb oppna-skydd labb.json                 # ta bort skyddet
+natlabb utan-hemligheter labb.json -o ren.json
+```
+
+Lösenordet tas aldrig som argument eller ur miljön. `skydda` på en skyddad fil byter lösenord
+(`--nytt-losenordsfil` ger det nya). `natlabb mcp` läser inga labbfiler: AI:n arbetar mot det
+fönstret har öppnat, och ser aldrig lösenorden.
+
+**Spara utan hemligheter…** (`utan-hemligheter`) skriver en kopia att dela, där alla lösenord och
+nycklar är tomma, liksom fri text som kan bära dem (anteckningar, SQL, extra argument till VM och
+containrar). Lösenord som står inskrivna i annan fri text stryks, och inklistrade privata nycklar
+och certifikat tas bort. Namn på enheter och användare rörs inte. Nätlabb säger vilka enheter som
+behöver nya lösenord.
+
+En ny fil med egna lösenord skapas med rättigheten 0600; en befintlig fil behåller sina. Filer
+skrivs till en tillfällig fil som sedan byter namn, så att ett avbrott inte förstör labbet.
+
+Skyddet gäller labbfilen, ögonblicksbilderna och det byggda nätets sparade tillstånd. Det gäller
+**inte** det byggda nätet (konfigurationen under `/run/natlabb` och processernas argument), byggets
+logg, inspelningar (lösenorden är maskade), exporterade skript (`bygg.sh` och `riv.sh` innehåller
+lösenorden), uppdragsfiler och inlämningar, eller cloud-init-filerna för virtuella maskiner. De som
+innehåller lösenord går bara att läsa för dig, utom det som redan fanns med andra rättigheter.
+
 ## Bygga ett nät
 
 Välj en enhet i paletten till vänster och klicka på ritytan för att placera den. Du kan söka efter både enheter och tjänster. Skriv till exempel `nginx` för att hitta **Webbserver**.

@@ -435,9 +435,12 @@ fn write_seed_files(dir: &Path, node: &Node, mac: &str) -> anyhow::Result<()> {
             ));
         }
     }
-    std::fs::write(dir.join("meta-data"), meta)?;
-    std::fs::write(dir.join("user-data"), user)?;
-    std::fs::write(dir.join("network-config"), net)?;
+    // user-data bär VM:ens lösenord: bara ägaren får läsa.
+    for (name, text) in [("meta-data", meta), ("user-data", user), ("network-config", net)] {
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        crate::skydd::create_new(&path, text.as_bytes(), true)?;
+    }
     Ok(())
 }
 
@@ -625,6 +628,8 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     if seed {
         write_seed_files(&dir, node, &mac)?;
         make_seed_iso(&dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("seed.iso"), std::fs::Permissions::from_mode(0o600))?;
     }
     let argv = build_argv(&ArgvIn {
         node,

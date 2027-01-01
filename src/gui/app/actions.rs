@@ -18,8 +18,13 @@ impl App {
         if let Some(applied) = &mut self.applied {
             crate::svcdata::pin(applied, &data_lab);
         }
-        match self.topo.save(&path) {
+        match crate::skydd::save(&path, &self.topo, self.skydd.pw.as_ref()) {
             Ok(()) => {
+                // Den gamla filens lösenord behövs inte när labbet har bytt fil.
+                if let Some(old) = self.path.as_deref().filter(|old| *old != path) {
+                    crate::skydd::forget(old);
+                }
+                self.after_save(&path);
                 self.prefs.last_file = Some(path.clone());
                 self.path = Some(path);
                 self.dirty = false;
@@ -34,6 +39,9 @@ impl App {
     }
 
     pub(super) fn load_from(&mut self, path: PathBuf) {
+        if crate::skydd::file_is_protected(&path) && crate::skydd::key_for(&path).is_none() {
+            return self.ask_unlock(path);
+        }
         match Topology::load(&path) {
             Ok(t) => self.replace_confirm(t, Some(path)),
             Err(e) => self.message(
@@ -50,6 +58,8 @@ impl App {
             self.toast(tr("Ritningen byttes ut, så delningen avslutades."));
         }
         self.samtid.changed.clear();
+        // Labbet stängs: lösenordet nollställs.
+        self.skydd.pw = None;
         self.topo = t;
         self.pf.reset();
         self.last_edit = None;
@@ -203,8 +213,11 @@ impl App {
         for (name, kind) in [("bygg.sh", ScriptKind::Bygg), ("riv.sh", ScriptKind::Riv)] {
             let text = plan::script(&self.topo, &opts, kind);
             let p = dir.join(name);
-            let r = std::fs::write(&p, text)
-                .and_then(|_| std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)));
+            // Skripten bär lösenorden i klartext: då bara för ägaren.
+            let secret = crate::skydd::has_secrets(&self.topo);
+            let mode = if secret { 0o700 } else { 0o755 };
+            let r = crate::skydd::write_file(&p, text.as_bytes(), secret)
+                .and_then(|_| std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)));
             match r {
                 Ok(()) => {
                     self.bottom
@@ -216,10 +229,14 @@ impl App {
                 ),
             }
         }
-        self.toast(trf(format!(
-            "Exporterade bygg.sh och riv.sh till {}.",
-            dir.display()
-        )));
+        self.toast(if crate::skydd::has_secrets(&self.topo) {
+            trf(format!(
+                "Exporterade bygg.sh och riv.sh till {}. De innehåller lösenorden i klartext.",
+                dir.display()
+            ))
+        } else {
+            trf(format!("Exporterade bygg.sh och riv.sh till {}.", dir.display()))
+        });
     }
 
     // -----------------------------------------------------------------------

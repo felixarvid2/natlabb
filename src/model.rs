@@ -3585,19 +3585,14 @@ impl Topology {
         Ok(serde_json::from_str(s)?)
     }
 
+    /// Läser en labbfil, även en skyddad (se [`crate::skydd`]).
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
-        let s = std::fs::read_to_string(path)?;
-        Self::from_json(&s)
+        crate::skydd::load(path)
     }
 
+    /// Sparar labbfilen som den är: skyddad förblir skyddad.
     pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, self.to_json()?)?;
-        Ok(())
+        crate::skydd::save_as_is(path, self)
     }
 }
 

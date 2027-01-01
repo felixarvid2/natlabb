@@ -116,6 +116,8 @@ impl App {
             Cmd::Oppna => self.request(After::Open),
             Cmd::Spara => self.do_save(),
             Cmd::SparaSom => self.open_file_dialog(true, None),
+            Cmd::SkyddaLosenord => self.open_protect_dialog(),
+            Cmd::SparaUtanHemligheter => self.open_stripped_dialog(),
             Cmd::ExporteraBild => self.open_export_image(),
             Cmd::ExporteraRapport => self.open_report_export(),
             Cmd::ImporteraClab => self.open_interop(interop::Kind::Import),

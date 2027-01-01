@@ -53,6 +53,8 @@ pub(super) enum Purpose {
     Script,
     Export,
     Audio,
+    /// Spara utan hemligheter.
+    Stripped,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,6 +167,8 @@ pub struct App {
     pub(super) file_dialog: Option<FileDialog>,
     pub(super) ask_save: Option<After>,
     pub(super) quit_ok: bool,
+    /// Skyddade labbfiler (lösenord, dialoger).
+    pub(super) skydd: skydd_feat::SkyddState,
     /// Dialogen Exportera rapport: sökvägen.
     pub(super) report_path: Option<String>,
     pub(super) script: Option<bool>,
@@ -266,7 +270,9 @@ impl App {
             Some((t, gone)) => (Some(t), gone),
             None => (None, false),
         };
+        let locked_state = skydd_feat::locked_state(state_path(backend));
         let (mut topo, mut path) = (Topology::default(), None);
+        let mut locked_file = None;
         let mode = prefs.mode;
         let candidate = file.or_else(|| {
             if mode == Mode::Direct {
@@ -288,12 +294,17 @@ impl App {
         if gone {
             applied = None;
         }
-        if let Some(p) = candidate
-            && let Ok(t) = Topology::load(&p)
-        {
-            topo = t;
-            path = Some(p);
-            want_fit = true;
+        if let Some(p) = candidate {
+            match Topology::load(&p) {
+                Ok(t) => {
+                    topo = t;
+                    path = Some(p);
+                    want_fit = true;
+                }
+                // Skyddad med lösenord: frågan kommer när fönstret är uppe.
+                Err(_) if crate::skydd::file_is_protected(&p) => locked_file = Some(p),
+                Err(_) => {}
+            }
         }
         let problems = validate::validate(&topo);
         let pending_since = (mode == Mode::Direct
@@ -337,6 +348,7 @@ impl App {
             ask_save: None,
             quit_ok: false,
             report_path: None,
+            skydd: skydd_feat::SkyddState::new(locked_state),
             script: None,
             help: None,
             ping: None,
@@ -389,6 +401,11 @@ impl App {
             palette: Default::default(),
             ft: Default::default(),
         };
+        if !app.state_is_locked()
+            && let Some(p) = locked_file
+        {
+            app.ask_unlock(p);
+        }
         if gone {
             app.bottom.push_log(
                 tr("Datorn har startats om sedan nätet byggdes, så det finns inte kvar. Bygg det igen.")

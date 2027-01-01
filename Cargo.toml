@@ -37,4 +37,16 @@ rustls = { version = "0.23", default-features = false, features = ["std", "aws_l
 russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
 
+# Skyddade labbfiler (se src/skydd.rs). zeroize finns redan i trädet genom russh.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1"
+
 [dev-dependencies]
+
+# Nyckelhärledningen är orimligt långsam utan optimering.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

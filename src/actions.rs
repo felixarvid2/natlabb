@@ -8,6 +8,8 @@ pub enum Cmd {
     Oppna,
     Spara,
     SparaSom,
+    SkyddaLosenord,
+    SparaUtanHemligheter,
     ExporteraBild,
     ExporteraRapport,
     ImporteraClab,
@@ -208,6 +210,14 @@ pub const DEFS: &[Def] = &[
         .short(&[ctrl("S")])
         .keys(Keys::Always),
     d(Cmd::SparaSom, "spara_som", "Spara som…"),
+    d(Cmd::SkyddaLosenord, "skydda_losenord", "Skydda med lösenord…")
+        .hover("Kryptera labbfilen, byt lösenordet eller ta bort skyddet"),
+    d(
+        Cmd::SparaUtanHemligheter,
+        "spara_utan_hemligheter",
+        "Spara utan hemligheter…",
+    )
+    .hover("En kopia där alla lösenord och nycklar är tomma"),
     d(Cmd::ExporteraBild, "exportera_bild", "Exportera bild (SVG/PNG)…"),
     d(Cmd::ExporteraRapport, "exportera_rapport", "Exportera rapport…"),
     d(Cmd::ImporteraClab, "importera_clab", "Importera containerlab…"),
@@ -348,6 +358,8 @@ pub const MENUS: &[Menu] = &[
             C(Cmd::Oppna),
             C(Cmd::Spara),
             C(Cmd::SparaSom),
+            C(Cmd::SkyddaLosenord),
+            C(Cmd::SparaUtanHemligheter),
             Templates,
             C(Cmd::ExporteraBild),
             C(Cmd::ExporteraRapport),

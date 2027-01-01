@@ -1133,9 +1133,18 @@ impl Exercise {
         Ok(text + "\n")
     }
 
+    /// Har någon av ritningarna i filen egna lösenord?
+    pub fn has_secrets(&self) -> bool {
+        self.tasks
+            .iter()
+            .flat_map(|t| std::iter::once(&t.start).chain(&t.facit))
+            .any(crate::skydd::has_secrets)
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = self.to_json()?;
-        std::fs::write(path, text).with_context(|| format!("kunde inte skriva {}", path.display()))
+        crate::skydd::write_file(path, text.as_bytes(), self.has_secrets())
+            .with_context(|| format!("kunde inte skriva {}", path.display()))
     }
 }
 
