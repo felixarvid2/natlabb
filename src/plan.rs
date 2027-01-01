@@ -2327,6 +2327,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .map(|s| in_ns_v(Some(&s.name), s.start))
         .collect();
     steps.extend(step("SSH-relä", c));
+    let c = crate::ssh::aaa_setups(t, opts.tap_owner_uid)
+        .into_iter()
+        .filter(|s| sel.node(s.node) || sel.aaa.contains(&s.node))
+        .map(|s| in_ns_v(Some(&s.name), s.start))
+        .collect();
+    steps.extend(step("Relä till AAA-servrar", c));
     let mut c = Vec::new();
     for s in matvarden::setups(t) {
         if sel.node(s.node) || sel.metrics.contains(&s.node) {
@@ -2998,6 +3004,8 @@ struct Sel {
     metrics_files: HashSet<NodeId>,
     /// Orörda noder vars SSH-relä ska startas eller stoppas.
     ssh: HashSet<NodeId>,
+    /// Orörda noder vars relä till AAA-servrarna ska startas eller stoppas.
+    aaa: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -3049,6 +3057,7 @@ impl Sel {
             metrics: HashSet::new(),
             metrics_files: HashSet::new(),
             ssh: HashSet::new(),
+            aaa: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -3111,6 +3120,7 @@ impl Sel {
             metrics: nodes(&self.metrics),
             metrics_files: nodes(&self.metrics_files),
             ssh: nodes(&self.ssh),
+            aaa: nodes(&self.aaa),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             apps: self.apps.clone(),
@@ -3408,6 +3418,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             if n.ns.iot.is_some() {
                 v.extend(crate::iot::device::setup_argv(t, n));
             }
+            // RADIUS-serverns klienter är enheterna som frågar den.
+            v.extend(
+                radius::admin_clients(t, n)
+                    .into_iter()
+                    .map(|(name, ip)| format!("{name} {ip}")),
+            );
             if n.ns.phone.is_some() {
                 v.extend(voip::phone::setup_argv(t, n));
                 v.extend(voip::phone::sound_argv(n));
@@ -3605,6 +3621,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let ssh: HashSet<NodeId> = {
         let relays = |t: &Topology| -> std::collections::HashMap<NodeId, Vec<String>> {
             crate::ssh::setups(t, opts.tap_owner_uid)
+                .into_iter()
+                .map(|s| (s.node, s.start))
+                .collect()
+        };
+        let (a, b) = (relays(old), relays(new));
+        new.nodes
+            .iter()
+            .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+            .filter(|n| a.get(&n.id) != b.get(&n.id))
+            .map(|n| n.id)
+            .collect()
+    };
+    // Reläet till AAA-servrarna för sig: port 22 ska inte tappas.
+    let aaa: HashSet<NodeId> = {
+        let relays = |t: &Topology| -> std::collections::HashMap<NodeId, Vec<String>> {
+            crate::ssh::aaa_setups(t, opts.tap_owner_uid)
                 .into_iter()
                 .map(|s| (s.node, s.start))
                 .collect()
@@ -3970,6 +4002,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             metrics: metrics.clone(),
             metrics_files: metrics_files.clone(),
             ssh: ssh.clone(),
+            aaa: aaa.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -4048,6 +4081,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             metrics: metrics.clone(),
             metrics_files: metrics_files.clone(),
             ssh: ssh.clone(),
+            aaa: aaa.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -4120,6 +4154,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             metrics,
             metrics_files,
             ssh,
+            aaa,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -4435,6 +4470,16 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggkällor till SIEM", c));
+
+    // Reläerna till AAA-servrarna.
+    let mut c = Vec::new();
+    for s in crate::ssh::aaa_setups(t, None) {
+        if dirty(s.node) || sel.aaa.contains(&s.node) {
+            c.push(ign(cmd_v(crate::ssh::aaa_stop_argv(&s.name))));
+            c.push(ign(cmd(&["rm", "-rf", &crate::ssh::aaa_relay_dir(&s.name)])));
+        }
+    }
+    steps.extend(step("Relä till AAA-servrar", c));
 
     // SSH-reläerna.
     let mut c = Vec::new();
@@ -5111,7 +5156,8 @@ pub(crate) fn can_run(installed: bool) -> bool {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 20] = [
+const SECRET_SCRIPTS: [&str; 21] = [
+    crate::aaa::service::SETUP_NAME,
     crate::iot::broker::SETUP_NAME,
     crate::iot::device::SETUP_NAME,
     crate::gastportal::SETUP_NAME,
@@ -5176,6 +5222,7 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::voip::phone::SETUP_NAME,
             crate::iot::broker::SETUP_NAME,
             crate::iot::device::SETUP_NAME,
+            crate::aaa::service::SETUP_NAME,
         ]
         .contains(&a.as_str())
     }) {

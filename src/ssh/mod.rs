@@ -22,20 +22,27 @@
 //! själv har ställt in SSH eller svarat ja på frågan vid Bygg ([`approve`]).
 
 pub mod approve;
+pub mod audit;
 pub mod cli;
 pub mod headless;
 pub mod keys;
+pub mod pubkey;
 pub mod relay;
 pub mod scope;
+pub mod scp;
 pub mod server;
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 use crate::model::{Node, NodeId, NodeKind, Ssh, Topology};
 use crate::validate::Severity;
 
 /// Underkommandot för reläet.
 pub const RELAY_COMMAND: &str = "ssh-rela";
+/// Underkommandot för reläet som frågar AAA-servrar.
+pub const AAA_COMMAND: &str = "ssh-aaa";
+/// Flest mål reläet får.
+const DESTINATIONS_MAX: usize = 8;
 /// Uid för reläet när ingen vanlig användare är känd (hela programmet är root).
 pub const NOBODY: u32 = 65534;
 /// Första porten på 127.0.0.1.
@@ -66,9 +73,9 @@ pub fn supported(kind: NodeKind) -> bool {
     crate::ios::has_cli(kind)
 }
 
-/// Är SSH på, med någon som får logga in?
+/// Är SSH på, med någon som får logga in (här eller på en AAA-server)?
 pub fn active(n: &Node) -> bool {
-    supported(n.kind) && n.ssh.enabled && !n.ssh.users.is_empty()
+    supported(n.kind) && n.ssh.enabled && (!n.ssh.users.is_empty() || n.ssh.aaa.remote_login())
 }
 
 /// Vem reläet körs som: användaren bakom programmet, aldrig root.
@@ -176,6 +183,86 @@ pub fn relay_args(args: &[String]) -> Option<(&str, &str, u32)> {
     (name_ok(node) && name_ok(device) && uid != 0 && uid != u32::MAX).then_some((dir, device, uid))
 }
 
+pub fn aaa_relay_dir(node: &str) -> String {
+    format!("{}/aaa", crate::services::node_dir(node))
+}
+
+/// Uttaget där reläet tar emot serverns frågor.
+pub fn aaa_socket_path(uid: u32, device: &str) -> String {
+    format!("{}/{device}.aaa", socket_dir(uid))
+}
+
+/// Reläerna som frågar AAA-servrarna, för enheter vars metodlistor har servrar.
+pub fn aaa_setups(t: &Topology, owner: Option<u32>) -> Vec<Setup> {
+    let uid = relay_uid(owner);
+    setups(t, owner)
+        .into_iter()
+        .filter_map(|s| {
+            let device = t.node(target_of(t, s.node)?)?;
+            let dests: Vec<String> = device
+                .ssh
+                .aaa
+                .destinations()
+                .into_iter()
+                .take(DESTINATIONS_MAX)
+                .map(|(a, port, udp)| {
+                    format!(
+                        "{}:{}",
+                        if udp { "udp" } else { "tcp" },
+                        SocketAddrV4::new(a, port)
+                    )
+                })
+                .collect();
+            if dests.is_empty() {
+                return None;
+            }
+            let mut start = vec![
+                crate::rstpd::exe(),
+                AAA_COMMAND.into(),
+                aaa_relay_dir(&s.name),
+                device.name.clone(),
+                uid.to_string(),
+            ];
+            start.extend(dests);
+            Some(Setup {
+                node: s.node,
+                name: s.name,
+                start,
+            })
+        })
+        .collect()
+}
+
+/// Katalogen, enheten, uid och målen i AAA-reläets argument.
+#[allow(clippy::type_complexity)]
+pub fn aaa_relay_args(args: &[String]) -> Option<(&str, &str, u32, Vec<(bool, SocketAddrV4)>)> {
+    let [dir, device, uid, dests @ ..] = args else {
+        return None;
+    };
+    let node = dir
+        .strip_prefix(crate::services::RUN_DIR)?
+        .strip_prefix('/')?
+        .strip_suffix("/aaa")?;
+    let uid: u32 = uid.parse().ok()?;
+    if !(1..=DESTINATIONS_MAX).contains(&dests.len()) {
+        return None;
+    }
+    let allowed = dests
+        .iter()
+        .map(|d| relay::destination(d))
+        .collect::<Option<Vec<_>>>()?;
+    (name_ok(node) && name_ok(device) && uid != 0 && uid != u32::MAX).then_some((dir, device, uid, allowed))
+}
+
+/// argv som stoppar AAA-reläet.
+pub fn aaa_stop_argv(node: &str) -> Vec<String> {
+    let mut argv = stop_argv(node);
+    if let Some(last) = argv.last_mut() {
+        *last = format!("{}/service.pid", aaa_relay_dir(node));
+    }
+    argv
+}
+
 /// argv som stoppar reläet.
 pub fn stop_argv(node: &str) -> Vec<String> {
     vec![
@@ -276,10 +363,18 @@ fn check_config(n: &Node, ssh: &Ssh, out: &mut Vec<(Severity, String)>) {
         if !seen.insert(u.name.as_str()) {
             bad(format!("SSH på {}: användaren {name} finns två gånger.", n.name));
         }
-        if !password_ok(&u.password) {
+        let key_only = u.password.is_empty() && !u.keys.is_empty();
+        if !key_only && !password_ok(&u.password) {
             bad(format!(
-                "SSH på {}: användaren {name} behöver ett lösenord (inga mellanslag i kanterna).",
+                "SSH på {}: användaren {name} behöver ett lösenord (inga mellanslag i kanterna) eller en nyckel.",
                 n.name
+            ));
+        }
+        if u.keys.len() > pubkey::KEYS_MAX || u.keys.iter().any(|k| !pubkey::ok(k)) {
+            bad(format!(
+                "SSH på {}: användaren {name} har en ogiltig nyckel (högst {}).",
+                n.name,
+                pubkey::KEYS_MAX
             ));
         }
         if u.privilege > 15 {
@@ -288,6 +383,9 @@ fn check_config(n: &Node, ssh: &Ssh, out: &mut Vec<(Severity, String)>) {
     }
     if !ssh.enable_secret.is_empty() && !password_ok(&ssh.enable_secret) {
         bad(format!("SSH på {}: enable-lösenordet är ogiltigt.", n.name));
+    }
+    for problem in ssh.aaa.problems() {
+        bad(format!("AAA på {}: {problem}", n.name));
     }
 }
 
@@ -306,9 +404,27 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
                     n.name
                 ));
             } else {
-                if n.ssh.users.is_empty() {
+                if !active(n) {
                     warn(format!(
                         "SSH på {} startar inte förrän det finns en användare.",
+                        n.name
+                    ));
+                }
+                let aaa = &n.ssh.aaa;
+                if aaa.remote_login() && !aaa.login.iter().any(|m| m == crate::aaa::LOCAL) {
+                    warn(format!(
+                        "AAA på {} saknar local: svarar inte servern kan ingen logga in.",
+                        n.name
+                    ));
+                }
+                if aaa
+                    .tacacs
+                    .iter()
+                    .chain(&aaa.radius)
+                    .any(|s| aaa.new_model && (s.ip().is_none() || s.key.is_empty()))
+                {
+                    warn(format!(
+                        "AAA på {}: en server saknar adress eller nyckel.",
                         n.name
                     ));
                 }

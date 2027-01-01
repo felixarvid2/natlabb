@@ -56,10 +56,13 @@ pub(super) fn username(e: &mut Env, w: &[String]) -> R {
     if privilege > 15 {
         return Err("% Nivån är 0-15.".into());
     }
+    // Nycklarna finns kvar när lösenordet byts.
+    let keys = e.node().ssh.users.iter().find(|u| u.name == name);
     let user = SshUser {
         name: name.clone(),
         password: password(last(w))?,
         privilege,
+        keys: keys.map(|u| u.keys.clone()).unwrap_or_default(),
     };
     let mut users = e.node().ssh.users.clone();
     match users.iter_mut().find(|u| u.name == name) {
@@ -136,10 +139,9 @@ pub(super) fn terminal_width(_: &mut Env, w: &[String]) -> R {
 }
 
 pub(super) fn show_ip_ssh(e: &mut Env, _: &[String]) -> R {
-    let ssh = &e.node().ssh;
-    text(if ssh.enabled && !ssh.users.is_empty() {
+    text(if crate::ssh::active(e.node()) {
         format!(
-            "SSH Enabled - version 2.0\nAuthentication methods: password\nAuthentication timeout: {} secs; Authentication retries: {}",
+            "SSH Enabled - version 2.0\nAuthentication methods: publickey,password\nAuthentication timeout: {} secs; Authentication retries: {}",
             crate::ssh::server::LOGIN_SECS,
             crate::ssh::server::AUTH_TRIES
         )

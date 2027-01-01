@@ -1,7 +1,8 @@
 //! SSH-servern: protokoll, inloggning och gränser. Körs i Nätlabbs vanliga
-//! process, i en egen tråd. Bara lösenord, bara en `session`-kanal med skal
-//! eller `exec` och pty: ingen vidarebefordran, ingen agent, X11, sftp eller
-//! miljö.
+//! process, i en egen tråd. Lösenord eller publik nyckel, bara en
+//! `session`-kanal med skal, `exec` eller (med `ip scp server enable`) `scp`
+//! och pty: ingen vidarebefordran, ingen agent, X11 eller miljö. Inloggningen
+//! går till de lokala användarna eller till AAA-servrar (se [`crate::aaa`]).
 //!
 //! Servern rör inte ritningen själv. Ändringar, sparningar och loggrader går
 //! som [`Ask`] till den som äger ritningen (fönstret eller [`super::headless`]).
@@ -17,13 +18,17 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use russh::keys::ssh_key::PrivateKey;
+use russh::keys::ssh_key::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Session as SshSession};
 use russh::{Channel, ChannelId, ChannelMsg, MethodKind, MethodSet, Pty};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
+use super::audit::{self, Outcome, Record};
 use super::cli::{By, Cli, Host};
+use super::scp;
+use crate::aaa::client::{Ask as AaaAsk, Granted, Relay, Who};
+use crate::aaa::{Aaa, Server as AaaServer, tacacs as tac};
 use crate::control::Edit;
 use crate::exec::Executor;
 use crate::i18n::{tr, trf};
@@ -32,6 +37,10 @@ use crate::model::{NodeId, SshUser, Topology};
 
 /// Så länge får inloggningen ta.
 pub const LOGIN_SECS: u64 = 30;
+/// Avvisade försök per förbindelse, nycklar och `none` inräknade.
+const REJECTS_MAX: usize = AUTH_TRIES + 6;
+/// Bokföringsposter som väntar på att skickas.
+const ACCOUNTING_QUEUE: usize = 256;
 /// Lösenordsförsök per förbindelse.
 pub const AUTH_TRIES: usize = 3;
 /// Väntan efter ett fel lösenord.
@@ -129,6 +138,8 @@ pub enum What {
     Locked,
     Logout,
     EnableDenied,
+    /// Ett kommando (till loggservern; loggfönstret har dem redan).
+    Command,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +149,8 @@ pub struct Event {
     pub user: String,
     pub peer: String,
     pub what: What,
+    /// Kommandot, maskerat. Tomt utom för [`What::Command`].
+    pub command: String,
 }
 
 impl Event {
@@ -154,6 +167,10 @@ impl Event {
             )),
             What::Logout => trf(format!("SSH: {user} loggade ut från {device}.")),
             What::EnableDenied => trf(format!("SSH: fel enable-lösenord av {user} på {device}.")),
+            What::Command => {
+                let command = &self.command;
+                trf(format!("SSH: {user} körde {command} på {device}."))
+            }
         }
     }
 
@@ -165,9 +182,14 @@ impl Event {
             What::Locked => "login locked out",
             What::Logout => "logout",
             What::EnableDenied => "enable denied",
+            What::Command => "command",
         };
-        format!("{what}: user {} from {} on {device}", self.user, self.peer)
-            .chars()
+        let mut text = format!("{what}: user {} from {} on {device}", self.user, self.peer);
+        if !self.command.is_empty() {
+            text.push_str(": ");
+            text.push_str(&self.command);
+        }
+        text.chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() || " ._:-".contains(c) {
                     c
@@ -202,6 +224,11 @@ pub enum Ask {
         by: By,
         reply: Sender<Result<String, String>>,
     },
+    /// `startup-config`: enhetens inställningar i den sparade labbfilen.
+    Startup {
+        by: By,
+        reply: Sender<Result<String, String>>,
+    },
     Log(Event),
 }
 
@@ -215,17 +242,35 @@ struct View {
 /// Det sessionen loggade in med. Ändras något av det är den inte giltig längre.
 #[derive(Clone)]
 struct Login {
-    user: SshUser,
+    granted: Granted,
     enable_secret: String,
 }
 
 impl Login {
+    fn name(&self) -> &str {
+        match &self.granted.who {
+            Who::Local(u) => &u.name,
+            Who::Remote { name, .. } => name,
+        }
+    }
+
     /// Gäller inloggningen fortfarande? `enable secret` spelar bara roll för
     /// den som behöver det för att få `#`.
     fn holds(&self, cfg: &DeviceCfg) -> bool {
-        cfg.users.contains(&self.user)
-            && (self.user.privilege >= 15 || self.enable_secret == cfg.enable_secret)
+        let who = match &self.granted.who {
+            Who::Local(u) => cfg.users.contains(u),
+            Who::Remote { server, radius, .. } => cfg.aaa.new_model && cfg.aaa.uses(server, *radius),
+        };
+        who && (self.granted.privilege >= 15 || self.enable_secret == cfg.enable_secret)
     }
+}
+
+/// En bokföringspost på väg till en TACACS+-server.
+struct Booking {
+    relay: Relay,
+    servers: Vec<AaaServer>,
+    request: tac::Request,
+    flags: u8,
 }
 
 struct Live {
@@ -246,12 +291,26 @@ pub struct Broker {
     lockout: Mutex<Lockout>,
     started: Instant,
     next: AtomicU64,
+    /// Enheterna som serveras just nu, och reläernas uid.
+    devices: Mutex<(u32, Vec<DeviceCfg>)>,
+    audit: Mutex<Arc<Mutex<audit::Log>>>,
+    books: std::sync::mpsc::SyncSender<Booking>,
 }
 
 impl Broker {
     /// `wake` väcker den som läser frågorna.
     pub fn new(wake: Box<dyn Fn() + Send + Sync>) -> (Arc<Broker>, Receiver<Ask>) {
         let (tx, rx) = channel();
+        let (books, jobs) = std::sync::mpsc::sync_channel::<Booking>(ACCOUNTING_QUEUE);
+        // Bokföringen får aldrig hålla upp en session.
+        std::thread::spawn(move || {
+            for job in jobs {
+                let _ = job
+                    .servers
+                    .iter()
+                    .any(|s| crate::aaa::client::tacacs_account(&job.relay, s, &job.request, job.flags));
+            }
+        });
         let broker = Broker {
             view: Mutex::default(),
             asks: Mutex::new(tx),
@@ -260,6 +319,9 @@ impl Broker {
             lockout: Mutex::default(),
             started: Instant::now(),
             next: AtomicU64::new(1),
+            devices: Mutex::default(),
+            audit: Mutex::default(),
+            books,
         };
         (Arc::new(broker), rx)
     }
@@ -287,7 +349,91 @@ impl Broker {
             user: super::clean_name(user),
             peer: peer.to_string(),
             what,
+            command: String::new(),
         }));
+    }
+
+    /// Loggen där kommandona hamnar (annars bara i minnet).
+    pub fn set_audit(&self, log: Arc<Mutex<audit::Log>>) {
+        *lock(&self.audit) = log;
+    }
+
+    pub fn audit(&self) -> Arc<Mutex<audit::Log>> {
+        lock(&self.audit).clone()
+    }
+
+    fn device(&self, device: NodeId) -> Option<(DeviceCfg, Relay)> {
+        let d = lock(&self.devices);
+        let cfg = d.1.iter().find(|c| c.node == device)?.clone();
+        let relay = Relay {
+            path: super::aaa_socket_path(d.0, &cfg.name),
+            uid: d.0,
+        };
+        Some((cfg, relay))
+    }
+
+    fn record(&self, device: &str, user: &str, peer: &str, command: &str, outcome: Outcome, detail: &str) {
+        let record = Record {
+            time: crate::flode::daemon::now_ms() / 1000,
+            device: device.into(),
+            user: super::clean_name(user),
+            peer: peer.into(),
+            command: command.into(),
+            outcome,
+            detail: tac::cut(detail, 200).into(),
+        };
+        lock(&self.audit()).add(record);
+        (self.wake)();
+    }
+
+    /// Skickar en post till enhetens TACACS+-bokföring, om den har någon.
+    fn book(&self, device: NodeId, commands: bool, user: &str, peer: &str, command: &str, flags: u8) {
+        let Some((cfg, relay)) = self.device(device) else {
+            return;
+        };
+        let group = if commands {
+            &cfg.aaa.command_accounting
+        } else {
+            &cfg.aaa.exec_accounting
+        };
+        let Some(crate::aaa::Method::Servers(servers, false)) =
+            cfg.aaa.method(group).filter(|_| cfg.aaa.new_model)
+        else {
+            return;
+        };
+        let mut args = vec!["service=shell".to_string()];
+        let mut words = command.split_whitespace();
+        if let Some(first) = words.next() {
+            args.push(format!("cmd={first}"));
+            args.extend(words.take(100).map(|w| format!("cmd-arg={w}")));
+        }
+        let _ = self.books.try_send(Booking {
+            relay,
+            servers: servers.into_iter().cloned().collect(),
+            request: tac::Request {
+                user: user.into(),
+                port: "ssh".into(),
+                remote: peer.into(),
+                args,
+            },
+            flags,
+        });
+    }
+
+    /// En förbindelse har loggat in eller ut.
+    fn session_event(&self, device: NodeId, user: &str, peer: IpAddr, what: What) {
+        self.log(device, user, peer, what);
+        let (text, flags, outcome) = match what {
+            What::Login => ("login", tac::ACCT_START, Outcome::Ok),
+            What::Logout => ("logout", tac::ACCT_STOP, Outcome::Ok),
+            _ => ("login", 0, Outcome::Denied),
+        };
+        if let Some((cfg, _)) = self.device(device) {
+            self.record(&cfg.name, user, &peer.to_string(), text, outcome, "");
+        }
+        if flags != 0 {
+            self.book(device, false, user, &peer.to_string(), "", flags);
+        }
     }
 
     /// Antal öppna sessioner.
@@ -339,6 +485,65 @@ impl Broker {
 }
 
 impl Host for Broker {
+    fn authorize(&self, by: &By, command: &str) -> Result<(), String> {
+        let session = lock(&self.sessions)
+            .iter()
+            .find(|s| s.id == by.session)
+            .map(|s| (s.login.name().to_string(), s.login.granted.privilege));
+        let Some((name, privilege)) = session else {
+            return Err(tr(ENDED).into());
+        };
+        let Some((cfg, relay)) = self.device(by.device) else {
+            return Err(tr(ENDED).into());
+        };
+        let ask = AaaAsk {
+            aaa: &cfg.aaa,
+            users: &cfg.users,
+            relay: &relay,
+            device: &cfg.name,
+            remote: &by.peer,
+        };
+        if ask.command(&name, privilege, command) {
+            Ok(())
+        } else {
+            Err(tr("% Behörighet nekad av AAA-servern.").into())
+        }
+    }
+
+    fn audit_command(&self, by: &By, command: &str, outcome: Outcome, detail: &str) {
+        let Some((cfg, _)) = self.device(by.device) else {
+            return;
+        };
+        self.record(&cfg.name, &by.user, &by.peer, command, outcome, detail);
+        self.ask(Ask::Log(Event {
+            device: by.device,
+            user: super::clean_name(&by.user),
+            peer: by.peer.clone(),
+            what: What::Command,
+            command: format!("{command} ({})", outcome.label()),
+        }));
+        self.book(by.device, true, &by.user, &by.peer, command, tac::ACCT_STOP);
+    }
+
+    fn accounting(&self, by: &By) -> Vec<String> {
+        let Some((cfg, _)) = self.device(by.device) else {
+            return Vec::new();
+        };
+        lock(&self.audit()).recent(&cfg.name, 100)
+    }
+
+    fn startup(&self, by: &By) -> Result<String, String> {
+        if !self.alive(by.session) {
+            return Err(tr(ENDED).into());
+        }
+        let (reply, rx) = channel();
+        self.ask(Ask::Startup {
+            by: by.clone(),
+            reply,
+        });
+        Broker::wait(rx)
+    }
+
     fn view(&self) -> (Arc<Topology>, Option<Arc<Topology>>) {
         let v = lock(&self.view);
         (v.topo.clone(), v.built.clone())
@@ -390,7 +595,7 @@ impl Host for Broker {
             .filter(|s| s.device == by.device)
             .map(|s| ios::VtyRow {
                 line: s.line,
-                user: s.login.user.name.clone(),
+                user: s.login.name().to_string(),
                 peer: s.peer.clone(),
                 idle: if s.id == by.session {
                     0
@@ -427,6 +632,8 @@ pub struct DeviceCfg {
     pub name: String,
     pub users: Vec<SshUser>,
     pub enable_secret: String,
+    pub scp: bool,
+    pub aaa: Aaa,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -450,6 +657,8 @@ pub fn devices(built: &Topology, ok: impl Fn(&crate::model::Node) -> bool) -> Ve
             name: n.name.clone(),
             users: n.ssh.users.clone(),
             enable_secret: n.ssh.enable_secret.clone(),
+            scp: n.ssh.scp,
+            aaa: n.ssh.aaa.clone(),
         })
         .collect()
 }
@@ -548,10 +757,10 @@ struct Door {
 fn ssh_config(key: PrivateKey) -> russh::server::Config {
     let mut c = russh::server::Config::default();
     c.server_id = russh::SshId::Standard("SSH-2.0-Natlabb".into());
-    c.methods = MethodSet::from(&[MethodKind::Password][..]);
+    c.methods = MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..]);
     c.auth_rejection_time = REJECT_WAIT;
     c.auth_rejection_time_initial = Some(Duration::ZERO);
-    c.max_auth_attempts = AUTH_TRIES;
+    c.max_auth_attempts = REJECTS_MAX;
     c.inactivity_timeout = Some(IDLE);
     c.max_channels = 1;
     c.channel_buffer_size = 16;
@@ -561,7 +770,7 @@ fn ssh_config(key: PrivateKey) -> russh::server::Config {
 }
 
 /// Uttagets katalog: 0700, ägd av `uid` (reläets användare) och inte en länk.
-fn socket_dir(uid: u32) -> Result<(), String> {
+pub(super) fn socket_dir(uid: u32) -> Result<(), String> {
     let dir = super::socket_dir(uid);
     let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
     // SAFETY: geteuid har inga förutsättningar.
@@ -698,6 +907,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, stat
         // Uppgiften som avbröts har kvar sin port tills den har körts.
         tokio::task::yield_now().await;
         let mut errors = Vec::new();
+        *lock(&shared.broker.devices) = (config.uid, config.devices.clone());
         for cfg in &config.devices {
             if let Some(d) = served.get(&cfg.node) {
                 d.cfg.send_if_modified(|c| {
@@ -756,6 +966,8 @@ where
         session: None,
         privilege: 1,
         user: String::new(),
+        password_fails: 0,
+        key_rejected: None,
         channel: None,
         rows: 0,
         authed: authed.clone(),
@@ -821,6 +1033,10 @@ struct Connection {
     session: Option<u64>,
     privilege: u8,
     user: String,
+    password_fails: usize,
+    /// Namnet med en nyckel som inte godtogs. Räknas som ett fel först om
+    /// förbindelsen aldrig loggar in: en klient provar ofta flera nycklar.
+    key_rejected: Option<String>,
     channel: Option<Channel<Msg>>,
     rows: u32,
     authed: Arc<Mutex<Option<Login>>>,
@@ -832,14 +1048,35 @@ impl Drop for Connection {
         if let Some(id) = self.session.take() {
             let broker = &self.door.shared.broker;
             broker.close(id);
-            broker.log(self.door.node, &self.user, self.from, What::Logout);
+            broker.session_event(self.door.node, &self.user, self.from, What::Logout);
+        } else if let Some(user) = self.key_rejected.take()
+            && self.password_fails == 0
+        {
+            let broker = &self.door.shared.broker;
+            lock(&broker.lockout).fail(self.door.node, self.from, Instant::now());
+            broker.session_event(self.door.node, &user, self.from, What::Denied);
         }
     }
 }
 
+/// Vad en kanal används till.
+enum Job {
+    Shell,
+    Exec(String),
+    /// `scp -f` eller `-t` (klienten skickar).
+    Scp(bool, scp::Name),
+    Sftp,
+    /// Ett fel att skriva ut och avsluta med.
+    Refuse(String),
+}
+
+/// Det tråden bakom en kanal gör: läser klientens byte, skriver svaren och ger
+/// utgångsstatus.
+type Work = Box<dyn FnOnce(&mut dyn FnMut() -> Option<Vec<u8>>, &mut dyn FnMut(Vec<u8>)) -> u32 + Send>;
+
 impl Connection {
-    /// Startar skalet eller kommandot på kanalen.
-    fn run(&mut self, command: Option<String>) -> bool {
+    /// Startar skalet, kommandot eller filöverföringen på kanalen.
+    fn run(&mut self, job: Job) -> bool {
         let (Some(channel), Some(session)) = (self.channel.take(), self.session) else {
             return false;
         };
@@ -852,55 +1089,89 @@ impl Connection {
             line: String::new(),
         };
         let broker = self.door.shared.broker.clone();
-        let mut cli = Cli::new(broker.clone(), by, self.privilege, self.enable_secret.clone());
+        let (privilege, enable_secret) = (self.privilege, self.enable_secret.clone());
+        let mut cli = Cli::new(broker.clone(), by.clone(), privilege, enable_secret.clone());
         cli.set_rows(self.rows);
-        tokio::spawn(shell(channel, cli, command, broker, session));
+        let alive = broker.clone();
+        let forward = matches!(job, Job::Shell | Job::Scp(..) | Job::Sftp);
+        let files = CliFiles {
+            broker: broker.clone(),
+            by,
+            privilege,
+            enable_secret,
+        };
+        let work: Work = match job {
+            Job::Shell => Box::new(move |input, out| {
+                cli.start(out);
+                while let Some(data) = input() {
+                    if !cli.feed(&data, out) {
+                        break;
+                    }
+                }
+                u32::from(cli.failed())
+            }),
+            Job::Exec(command) => Box::new(move |_, out| {
+                for line in command.lines().take(100) {
+                    // Resten av raderna körs inte när sessionen har brutits.
+                    if !alive.alive(session) {
+                        break;
+                    }
+                    let (text, close) = cli.exec(line);
+                    out(text.into_bytes());
+                    if close {
+                        break;
+                    }
+                }
+                u32::from(cli.failed())
+            }),
+            Job::Scp(sink, name) => Box::new(move |input, out| {
+                let mut files = files;
+                let mut stream = scp::Stream {
+                    input,
+                    output: out,
+                    buffer: Vec::new(),
+                };
+                if sink {
+                    scp::sink(&mut stream, &mut files, name)
+                } else {
+                    scp::source(&mut stream, &mut files, name)
+                }
+            }),
+            Job::Sftp => Box::new(move |input, out| {
+                let mut files = files;
+                let mut sftp = scp::Sftp::default();
+                while let Some(data) = input() {
+                    if !alive.alive(session) || !sftp.feed(&data, &mut files, out) {
+                        return 1;
+                    }
+                }
+                0
+            }),
+            Job::Refuse(message) => Box::new(move |_, out| {
+                out(format!("\u{1}{message}\n").into_bytes());
+                1
+            }),
+        };
+        tokio::spawn(pipe(channel, work, forward, broker, session));
         true
     }
 }
 
-/// Kör kommandoraden på kanalen. Tolkningen sker i en egen tråd, eftersom
+/// Kopplar kanalen till [`Work`]. Arbetet görs i en egen tråd, eftersom
 /// avläsningar och ändringar får ta tid.
-async fn shell(
-    channel: Channel<Msg>,
-    mut cli: Cli,
-    command: Option<String>,
-    broker: Arc<Broker>,
-    session: u64,
-) {
+async fn pipe(channel: Channel<Msg>, work: Work, forward: bool, broker: Arc<Broker>, session: u64) {
     let (mut read, write) = channel.split();
     let (input, mut lines) = mpsc::channel::<Vec<u8>>(8);
     let (output, mut printed) = mpsc::channel::<Vec<u8>>(8);
-    let interactive = command.is_none();
     // Skrivs innan utskriften stängs, så att utgångsstatusen alltid är känd då.
     let status = Arc::new(AtomicU64::new(0));
     let result = status.clone();
-    let alive = broker.clone();
     std::thread::spawn(move || {
         let mut out = |b: Vec<u8>| {
             let _ = output.blocking_send(b);
         };
-        if let Some(command) = command {
-            for line in command.lines().take(100) {
-                // Resten av raderna körs inte när sessionen har brutits.
-                if !alive.alive(session) {
-                    break;
-                }
-                let (text, close) = cli.exec(line);
-                out(text.into_bytes());
-                if close {
-                    break;
-                }
-            }
-        } else {
-            cli.start(&mut out);
-            while let Some(data) = lines.blocking_recv() {
-                if !cli.feed(&data, &mut out) {
-                    break;
-                }
-            }
-        }
-        result.store(u64::from(cli.failed()), Ordering::SeqCst);
+        let code = work(&mut || lines.blocking_recv(), &mut out);
+        result.store(u64::from(code), Ordering::SeqCst);
     });
     let mut writer = write.make_writer();
     let send = async {
@@ -916,19 +1187,22 @@ async fn shell(
         }
     };
     let receive = async {
+        let input = input;
         while let Some(msg) = read.wait().await {
             match msg {
-                ChannelMsg::Data { data } if interactive => {
+                ChannelMsg::Data { data } if forward => {
                     broker.touch(session);
                     if input.send(data.to_vec()).await.is_err() {
                         break;
                     }
                 }
                 ChannelMsg::Close => break,
-                ChannelMsg::Eof if interactive => break,
+                ChannelMsg::Eof if forward => break,
                 _ => {}
             }
         }
+        // Tråden får veta att det är slut.
+        drop(input);
         // Låt utskriften gå klart innan allt stängs.
         std::future::pending::<()>().await;
     };
@@ -940,10 +1214,178 @@ async fn shell(
         }
     };
     closed.await;
-    drop(input);
     let _ = write.exit_status(status.load(Ordering::SeqCst) as u32).await;
     let _ = write.eof().await;
     let _ = write.close().await;
+}
+
+/// De virtuella filerna, genom kommandoraden.
+struct CliFiles {
+    broker: Arc<Broker>,
+    by: By,
+    privilege: u8,
+    enable_secret: String,
+}
+
+impl CliFiles {
+    fn cli(&self) -> Cli {
+        Cli::new(
+            self.broker.clone(),
+            self.by.clone(),
+            self.privilege,
+            self.enable_secret.clone(),
+        )
+    }
+
+    fn note(&self, command: &str, outcome: Outcome, detail: &str) {
+        self.broker.audit_command(&self.by, command, outcome, detail);
+    }
+}
+
+/// Flest rader i en fil som slås ihop, och fel som räknas upp.
+const MERGE_LINES: usize = 5000;
+
+impl scp::Files for CliFiles {
+    fn read(&mut self, name: scp::Name) -> Result<Vec<u8>, String> {
+        match name {
+            scp::Name::Running => {
+                // Samma text, behörighet och logg som kommandot.
+                let (text, failed) = self.cli().line("show running-config");
+                if failed {
+                    return Err(text);
+                }
+                Ok(text.replace("\r\n", "\n").into_bytes())
+            }
+            scp::Name::Startup => {
+                let command = "show startup-config";
+                if let Err(e) = self.broker.authorize(&self.by, command) {
+                    self.note(command, Outcome::Denied, &e);
+                    return Err(e);
+                }
+                let text = self.broker.startup(&self.by);
+                self.note(
+                    command,
+                    if text.is_ok() {
+                        Outcome::Ok
+                    } else {
+                        Outcome::Failed
+                    },
+                    "",
+                );
+                text.map(|t| (t + "\n").into_bytes())
+            }
+        }
+    }
+
+    fn write(&mut self, _: scp::Name, data: &[u8]) -> Result<(), String> {
+        let text = std::str::from_utf8(data).map_err(|_| tr("% Filen är inte text.").to_string())?;
+        if text.lines().count() > MERGE_LINES {
+            return Err(tr("% Filen har för många rader.").into());
+        }
+        let mut cli = self.cli();
+        let (said, failed) = cli.line("configure terminal");
+        if failed {
+            return Err(said);
+        }
+        let (mut hidden, mut errors) = (0, Vec::new());
+        for (number, line) in text.lines().enumerate() {
+            let line = line.trim_end();
+            if line.trim() == "end" && !cli.in_key_string() {
+                break;
+            }
+            // Det som maskerades när filen hämtades lämnas som det är.
+            if line.contains(crate::assistant::mask::HIDDEN) {
+                hidden += 1;
+                continue;
+            }
+            if !self.broker.alive(self.by.session) {
+                return Err(tr(ENDED).into());
+            }
+            let (said, failed) = cli.line(line);
+            if failed && errors.len() < 5 {
+                errors.push(format!("{}: {}", number + 1, said.replace("\r\n", " ").trim()));
+            }
+        }
+        cli.line("end");
+        let detail = trf(format!("{hidden} rader med dolda hemligheter hoppades över"));
+        if errors.is_empty() {
+            self.note("copy scp running-config", Outcome::Ok, &detail);
+            Ok(())
+        } else {
+            let message = trf(format!("% Några rader gick inte: {}", errors.join("; ")));
+            self.note("copy scp running-config", Outcome::Failed, "");
+            Err(message)
+        }
+    }
+}
+
+/// RSA med SHA-1 godtas inte.
+fn weak_signature(a: &Algorithm) -> bool {
+    matches!(a, Algorithm::Rsa { hash: None } | Algorithm::Dsa)
+}
+
+/// Den lokala användaren med det namnet och den nyckeln.
+fn key_user<'a>(users: &'a [SshUser], name: &str, key: &PublicKey) -> Option<&'a SshUser> {
+    users
+        .iter()
+        .filter(|u| u.name == name)
+        .find(|u| u.keys.iter().any(|k| super::pubkey::same(k, key)))
+}
+
+impl Connection {
+    /// `ip scp server enable` och nivå 15.
+    fn scp_allowed(&self) -> bool {
+        self.privilege >= 15 && self.door.cfg.borrow().as_deref().is_some_and(|c| c.scp)
+    }
+
+    /// Prövar inloggningen. Frågor till en server får ta tid utan att hålla
+    /// upp de andra sessionerna.
+    async fn ask_aaa(
+        &self,
+        cfg: Arc<DeviceCfg>,
+        f: impl FnOnce(&AaaAsk<'_>) -> Option<Granted> + Send + 'static,
+    ) -> Option<Granted> {
+        let (_, relay) = self.door.shared.broker.device(self.door.node)?;
+        let remote = self.from.to_string();
+        let ask = move || {
+            f(&AaaAsk {
+                aaa: &cfg.aaa,
+                users: &cfg.users,
+                relay: &relay,
+                device: &cfg.name,
+                remote: &remote,
+            })
+        };
+        tokio::task::spawn_blocking(ask).await.ok().flatten()
+    }
+
+    fn logged_in(&mut self, asked_with: &DeviceCfg, granted: Granted) -> Auth {
+        let broker = self.door.shared.broker.clone();
+        let node = self.door.node;
+        let login = Login {
+            granted,
+            enable_secret: asked_with.enable_secret.clone(),
+        };
+        // Inställningarna kan ha ändrats medan servern svarade.
+        if !self.door.cfg.borrow().as_deref().is_some_and(|c| login.holds(c)) {
+            return Auth::reject();
+        }
+        let Some(id) = broker.open(node, login.clone(), &self.from.to_string()) else {
+            return Auth::reject();
+        };
+        self.session = Some(id);
+        self.privilege = login.granted.privilege;
+        self.user = login.name().to_string();
+        self.enable_secret = login.enable_secret.clone();
+        *lock(&self.authed) = Some(login);
+        let mut open = lock(&self.door.shared.open);
+        if let Some(i) = open.1.iter().position(|a| *a == self.from) {
+            open.1.swap_remove(i);
+        }
+        drop(open);
+        broker.session_event(node, &self.user, self.from, What::Login);
+        Auth::Accept
+    }
 }
 
 impl Handler for Connection {
@@ -951,10 +1393,49 @@ impl Handler for Connection {
 
     async fn auth_publickey_offered(
         &mut self,
-        _: &str,
-        _: russh::server::PublicKeyOffer<'_>,
+        user: &str,
+        offer: russh::server::PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        let Some(cfg) = self.door.cfg.borrow().clone() else {
+            return Ok(Auth::reject());
+        };
+        let broker = &self.door.shared.broker;
+        if lock(&broker.lockout).locked(self.door.node, self.from, Instant::now()) {
+            return Ok(Auth::reject());
+        }
+        if !weak_signature(offer.algorithm) && key_user(&cfg.users, user, offer.public_key).is_some() {
+            return Ok(Auth::Accept);
+        }
+        self.key_rejected = Some(user.to_string());
         Ok(Auth::reject())
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: russh::server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let broker = self.door.shared.broker.clone();
+        let (node, now) = (self.door.node, Instant::now());
+        let Some(cfg) = self.door.cfg.borrow().clone() else {
+            return Ok(Auth::reject());
+        };
+        if lock(&broker.lockout).locked(node, self.from, now) {
+            broker.log(node, user, self.from, What::Locked);
+            return Ok(Auth::reject());
+        }
+        // Allt prövas igen: det första svaret var bara en förfrågan.
+        let found = key_user(&cfg.users, user, key.public_key).filter(|_| !weak_signature(key.algorithm));
+        let Some(found) = found.cloned() else {
+            self.key_rejected = Some(user.to_string());
+            return Ok(Auth::reject());
+        };
+        let granted = self.ask_aaa(cfg.clone(), move |ask| ask.key(&found)).await;
+        let Some(granted) = granted else {
+            self.key_rejected = Some(user.to_string());
+            return Ok(Auth::reject());
+        };
+        Ok(self.logged_in(&cfg, granted))
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
@@ -967,30 +1448,20 @@ impl Handler for Connection {
             broker.log(node, user, self.from, What::Locked);
             return Ok(Auth::reject());
         }
-        let Some(found) = check_login(&cfg.users, user, password) else {
-            lock(&broker.lockout).fail(node, self.from, now);
-            broker.log(node, user, self.from, What::Denied);
+        if self.password_fails >= AUTH_TRIES {
             return Ok(Auth::reject());
-        };
-        let login = Login {
-            user: found.clone(),
-            enable_secret: cfg.enable_secret.clone(),
-        };
-        let Some(id) = broker.open(node, login.clone(), &self.from.to_string()) else {
-            return Ok(Auth::reject());
-        };
-        self.session = Some(id);
-        self.privilege = found.privilege;
-        self.user = found.name.clone();
-        self.enable_secret = cfg.enable_secret.clone();
-        *lock(&self.authed) = Some(login);
-        let mut open = lock(&self.door.shared.open);
-        if let Some(i) = open.1.iter().position(|a| *a == self.from) {
-            open.1.swap_remove(i);
         }
-        drop(open);
-        broker.log(node, &self.user, self.from, What::Login);
-        Ok(Auth::Accept)
+        let (name, secret) = (user.to_string(), password.to_string());
+        let granted = self
+            .ask_aaa(cfg.clone(), move |ask| ask.password(&name, &secret))
+            .await;
+        let Some(granted) = granted else {
+            self.password_fails += 1;
+            lock(&broker.lockout).fail(node, self.from, Instant::now());
+            broker.session_event(node, user, self.from, What::Denied);
+            return Ok(Auth::reject());
+        };
+        Ok(self.logged_in(&cfg, granted))
     }
 
     async fn channel_open_session(
@@ -1027,7 +1498,7 @@ impl Handler for Connection {
         channel: ChannelId,
         session: &mut SshSession,
     ) -> Result<(), Self::Error> {
-        if self.run(None) {
+        if self.run(Job::Shell) {
             session.channel_success(channel)
         } else {
             session.channel_failure(channel)
@@ -1041,7 +1512,15 @@ impl Handler for Connection {
         session: &mut SshSession,
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(&data[..data.len().min(4096)]).into_owned();
-        if self.run(Some(command)) {
+        let job = match scp::command(&command) {
+            None => Job::Exec(command),
+            Some(_) if !self.scp_allowed() => {
+                Job::Refuse("scp: nekad (ip scp server enable och nivå 15)".into())
+            }
+            Some(Ok((sink, name))) => Job::Scp(sink, name),
+            Some(Err(e)) => Job::Refuse(e),
+        };
+        if self.run(job) {
             session.channel_success(channel)
         } else {
             session.channel_failure(channel)
@@ -1061,10 +1540,14 @@ impl Handler for Connection {
     async fn subsystem_request(
         &mut self,
         channel: ChannelId,
-        _: &str,
+        name: &str,
         session: &mut SshSession,
     ) -> Result<(), Self::Error> {
-        session.channel_failure(channel)
+        if name == "sftp" && self.scp_allowed() && self.run(Job::Sftp) {
+            session.channel_success(channel)
+        } else {
+            session.channel_failure(channel)
+        }
     }
 
     async fn x11_request(

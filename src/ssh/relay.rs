@@ -93,7 +93,7 @@ fn confine(uid: u32) -> anyhow::Result<()> {
 }
 
 /// Den andra ändens uid.
-pub(super) fn peer_uid(s: &impl AsRawFd) -> Option<u32> {
+pub(crate) fn peer_uid(s: &impl AsRawFd) -> Option<u32> {
     // SAFETY: strukturen och längden lever under anropet.
     unsafe {
         let mut cred: libc::ucred = std::mem::zeroed();
@@ -109,8 +109,8 @@ pub(super) fn peer_uid(s: &impl AsRawFd) -> Option<u32> {
     }
 }
 
-/// Kopierar åt båda hållen tills någon sida stänger eller allt är tyst.
-fn copy(tcp: TcpStream, unix: UnixStream) -> std::io::Result<()> {
+/// Kopierar åt båda hållen tills någon sida stänger eller allt är tyst i `idle`.
+fn copy(tcp: TcpStream, unix: UnixStream, idle: Duration) -> std::io::Result<()> {
     tcp.set_write_timeout(Some(WRITE_WAIT))?;
     unix.set_write_timeout(Some(WRITE_WAIT))?;
     let mut fds = [tcp.as_raw_fd(), unix.as_raw_fd()].map(|fd| libc::pollfd {
@@ -127,7 +127,7 @@ fn copy(tcp: TcpStream, unix: UnixStream) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         if n <= 0 {
-            if last.elapsed() > IDLE {
+            if last.elapsed() > idle {
                 return Ok(());
             }
             continue;
@@ -177,7 +177,7 @@ fn serve(listener: TcpListener, socket: String, uid: u32) -> ! {
                 && peer_uid(&unix).is_some_and(|p| p == uid || p == 0)
                 && writeln!(unix, "{from}").is_ok()
             {
-                let _ = copy(tcp, unix);
+                let _ = copy(tcp, unix, IDLE);
             }
             let mut list = open.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = list.iter().position(|a| *a == from) {
@@ -223,4 +223,165 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
     }
     confine(uid)?;
     serve(listener, socket, uid)
+}
+
+// ------------------------------------------------- frågor till AAA-servrar
+
+/// Så länge får en fråga till en AAA-server vara tyst.
+const OUT_IDLE: Duration = Duration::from_secs(15);
+const CONNECT_WAIT: Duration = Duration::from_secs(3);
+const DATAGRAM_MAX: usize = 4096;
+
+/// Ett mål reläet får ansluta till: `tcp:ADRESS:PORT` eller `udp:ADRESS:PORT`.
+pub fn destination(s: &str) -> Option<(bool, std::net::SocketAddrV4)> {
+    let (proto, rest) = s.split_once(':')?;
+    let udp = match proto {
+        "tcp" => false,
+        "udp" => true,
+        _ => return None,
+    };
+    let a: std::net::SocketAddrV4 = rest.parse().ok()?;
+    (crate::aaa::address_ok(*a.ip()) && a.port() != 0).then_some((udp, a))
+}
+
+/// En rad utan buffring, så att inget av det som kommer efter tappas.
+fn request_line(s: &mut UnixStream) -> Option<String> {
+    let mut line = Vec::new();
+    let mut byte = [0u8];
+    while line.len() < 64 {
+        s.read_exact(&mut byte).ok()?;
+        if byte[0] == b'\n' {
+            return String::from_utf8(line).ok();
+        }
+        line.push(byte[0]);
+    }
+    None
+}
+
+/// Datagram åt båda hållen, var och en med längden (två byte) före.
+fn datagrams(udp: std::net::UdpSocket, mut unix: UnixStream) -> std::io::Result<()> {
+    unix.set_read_timeout(Some(OUT_IDLE))?;
+    let mut back = unix.try_clone()?;
+    udp.set_read_timeout(Some(OUT_IDLE))?;
+    let receive = udp.try_clone()?;
+    let answers = std::thread::spawn(move || {
+        let mut buf = [0u8; DATAGRAM_MAX];
+        while let Ok(n) = receive.recv(&mut buf) {
+            let sent = back
+                .write_all(&(n as u16).to_be_bytes())
+                .and_then(|()| back.write_all(&buf[..n]));
+            if sent.is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        let mut len = [0u8; 2];
+        if unix.read_exact(&mut len).is_err() {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes(len));
+        if len > DATAGRAM_MAX {
+            break;
+        }
+        let mut data = vec![0; len];
+        if unix.read_exact(&mut data).is_err() || udp.send(&data).is_err() {
+            break;
+        }
+    }
+    drop(answers);
+    Ok(())
+}
+
+/// En förbindelse från servern: målet måste stå i `allowed`.
+fn forward(mut unix: UnixStream, allowed: &[(bool, std::net::SocketAddrV4)]) -> Option<()> {
+    unix.set_read_timeout(Some(CONNECT_WAIT)).ok()?;
+    unix.set_write_timeout(Some(CONNECT_WAIT)).ok()?;
+    let line = request_line(&mut unix)?;
+    let (proto, addr) = line.split_once(' ')?;
+    let wanted = destination(&format!("{proto}:{addr}"))?;
+    if !allowed.contains(&wanted) {
+        return None;
+    }
+    let (udp, addr) = wanted;
+    if udp {
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+        socket.connect(addr).ok()?;
+        unix.write_all(b"ok\n").ok()?;
+        datagrams(socket, unix).ok()
+    } else {
+        let tcp = TcpStream::connect_timeout(&addr.into(), CONNECT_WAIT).ok()?;
+        unix.write_all(b"ok\n").ok()?;
+        copy(tcp, unix, OUT_IDLE).ok()
+    }
+}
+
+/// Tar emot förbindelser på unix-uttaget för alltid. Bara `uid` och root.
+pub fn serve_out(
+    listener: std::os::unix::net::UnixListener,
+    uid: u32,
+    allowed: Vec<(bool, std::net::SocketAddrV4)>,
+) -> ! {
+    // SAFETY: geteuid har inga förutsättningar.
+    let me = unsafe { libc::geteuid() };
+    let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let allowed = Arc::new(allowed);
+    loop {
+        let Ok((unix, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if !peer_uid(&unix).is_some_and(|p| p == uid || p == me || p == 0)
+            || open.load(std::sync::atomic::Ordering::SeqCst) >= MAX_CONNECTIONS
+        {
+            continue;
+        }
+        open.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (open, allowed) = (open.clone(), allowed.clone());
+        std::thread::spawn(move || {
+            forward(unix, &allowed);
+            open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+}
+
+/// `natlabb ssh-aaa KATALOG ENHET UID MÅL...`, redan inne i namnrymden. Allt
+/// öppnas efter att root har lämnats.
+pub fn aaa_main(args: &[String]) -> anyhow::Result<()> {
+    let Some((dir, device, uid, allowed)) = super::aaa_relay_args(args) else {
+        bail!("användning: ssh-aaa KATALOG ENHET UID MÅL...");
+    };
+    crate::flode::daemon::create_dir(dir)?;
+    let log = crate::flode::daemon::open(dir, "error.log")?;
+    let pid_file = crate::flode::daemon::open(dir, "service.pid")?;
+    let null = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    confine(uid)?;
+    super::server::socket_dir(uid).map_err(anyhow::Error::msg)?;
+    let path = super::aaa_socket_path(uid, device);
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).with_context(|| path.clone())?;
+    // SAFETY: processen har bara en tråd här, så barnet får fortsätta.
+    match unsafe { libc::fork() } {
+        -1 => bail!(
+            "kunde inte starta i bakgrunden: {}",
+            std::io::Error::last_os_error()
+        ),
+        0 => {}
+        child => {
+            crate::flode::daemon::rewrite(&pid_file, &format!("{child}\n"));
+            return Ok(());
+        }
+    }
+    drop(pid_file);
+    // SAFETY: bara filbeskrivare och processens egna egenskaper ändras.
+    unsafe {
+        libc::setsid();
+        libc::dup2(null.as_raw_fd(), 0);
+        libc::dup2(null.as_raw_fd(), 1);
+        libc::dup2(log.as_raw_fd(), 2);
+    }
+    serve_out(listener, uid, allowed)
 }

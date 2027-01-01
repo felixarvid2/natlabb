@@ -6,6 +6,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use super::audit::{self, Outcome};
+
 use crate::control::Edit;
 use crate::i18n::{tr, trl};
 use crate::ios::{self, Context, Fail, Mode, Reply, Session};
@@ -47,6 +49,34 @@ pub trait Host: Send + Sync {
     fn vty(&self, by: &By) -> ios::Vty;
     /// Fel enable-lösenord. Ger `true` när sessionen ska stängas.
     fn enable_failed(&self, by: &By) -> bool;
+    /// `aaa authorization commands`: får kommandot (med orden utskrivna) köras?
+    fn authorize(&self, _by: &By, _command: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Till loggen över vem som körde vad; `command` är redan maskerat.
+    fn audit_command(&self, _by: &By, _command: &str, _outcome: Outcome, _detail: &str) {}
+    /// `show accounting`.
+    fn accounting(&self, _by: &By) -> Vec<String> {
+        Vec::new()
+    }
+    /// Inställningarna i den sparade labbfilen.
+    fn startup(&self, _by: &By) -> Result<String, String> {
+        Err(tr("% Det finns ingen sparad labbfil.").into())
+    }
+}
+
+/// Kommandon som alltid får köras: att lämna ett läge och terminalens mått.
+fn free(command: &str) -> bool {
+    [
+        "exit",
+        "end",
+        "logout",
+        "disable",
+        "terminal length",
+        "terminal width",
+    ]
+    .iter()
+    .any(|f| command == *f || command.starts_with(&format!("{f} ")))
 }
 
 /// Raden som automationen känner igen på engelska, och förklaringen efter.
@@ -437,7 +467,30 @@ impl Cli {
             topo: &topo,
             built: built.as_deref(),
         };
-        self.by.line = ios::masked(line);
+        // Nyckelrader, kommentarer och `?` är inga kommandon.
+        let text = line.trim();
+        let command =
+            !(text.is_empty() || text.starts_with('!') || line.ends_with('?') || self.in_key_string());
+        let canonical = command.then(|| self.session.canonical(ctx, line)).flatten();
+        let shown = if command {
+            audit::mask(canonical.as_deref(), text)
+        } else {
+            String::new()
+        };
+        self.by.line = shown.clone();
+        let record = |host: &dyn Host, by: &By, outcome, detail: &str| {
+            if command {
+                host.audit_command(by, &shown, outcome, detail);
+            }
+        };
+        if let Some(c) = &canonical
+            && !free(c)
+            && let Err(e) = self.host.authorize(&self.by, c)
+        {
+            record(&*self.host, &self.by, Outcome::Denied, "AAA");
+            self.failed = true;
+            return (clean(&error_text(&e)), false);
+        }
         let reply = self.session.execute(ctx, line);
         if let Some(n) = self.session.length.take() {
             self.rows = n;
@@ -450,15 +503,19 @@ impl Cli {
             // Som på en riktig enhet, utan "% Error".
             Ok(Reply::Enable) if self.enable_secret.is_empty() && self.privilege < 15 => {
                 self.failed = true;
+                record(&*self.host, &self.by, Outcome::Denied, "");
                 return ("% No password set".to_string(), false);
             }
             Ok(r) => r,
             Err(f) => {
                 self.failed = true;
+                // Felet kan citera det som skrevs: loggen får det inte.
+                record(&*self.host, &self.by, Outcome::Failed, "");
                 return (clean(&fail_text(&f, prompt_len)), false);
             }
         };
-        let denied = matches!(reply, Reply::Edits { .. } | Reply::Save) && !self.elevated;
+        let denied = matches!(reply, Reply::Edits { .. } | Reply::Save | Reply::Accounting) && !self.elevated;
+        let applied = matches!(reply, Reply::Edits { .. } | Reply::Save);
         let result = match reply {
             _ if denied => Err(tr("% Du saknar behörighet.").to_string()),
             Reply::Text(s) => {
@@ -475,6 +532,7 @@ impl Cli {
             }
             Reply::Edits { edits, note } => self.host.apply(&self.by, edits, note),
             Reply::Save => self.host.save(&self.by),
+            Reply::Accounting => Ok(self.host.accounting(&self.by).join("\n")),
             Reply::Enable => {
                 if !self.enable_secret.is_empty() {
                     self.ask = Ask::Password(0);
@@ -485,8 +543,21 @@ impl Cli {
                     Ok(String::new())
                 }
             }
-            Reply::Close => return (String::new(), true),
+            Reply::Close => {
+                record(&*self.host, &self.by, Outcome::Ok, "");
+                return (String::new(), true);
+            }
         };
+        match &result {
+            _ if denied => record(&*self.host, &self.by, Outcome::Denied, ""),
+            Err(e) => record(
+                &*self.host,
+                &self.by,
+                Outcome::Failed,
+                if applied { e } else { "" },
+            ),
+            Ok(_) => record(&*self.host, &self.by, Outcome::Ok, ""),
+        }
         if self.session.mode == Mode::User {
             self.elevated = self.privilege >= 15;
         }
@@ -496,6 +567,19 @@ impl Cli {
         };
         self.failed |= failed;
         (clean(&text), false)
+    }
+
+    /// Kör en rad i ett skript (`scp`): utskriften och om den gav fel.
+    pub fn line(&mut self, line: &str) -> (String, bool) {
+        let before = std::mem::take(&mut self.failed);
+        let (text, _) = self.exec(line);
+        let failed = std::mem::replace(&mut self.failed, before);
+        (text.trim_end().to_string(), failed)
+    }
+
+    /// Klistras en nyckel in just nu?
+    pub fn in_key_string(&self) -> bool {
+        matches!(self.session.mode, Mode::KeyString(_))
     }
 
     /// Första raden till en ny interaktiv session.

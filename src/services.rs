@@ -403,8 +403,8 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::siem::is_siem(s) {
         return crate::siem::config_text(s);
     }
-    // Insamlaren har ingen konfigurationsfil.
-    if crate::flode::is_collector(s) {
+    // TACACS+-serverns fil skrivs av `crate::aaa::service`; insamlaren har ingen.
+    if crate::flode::is_collector(s) || crate::aaa::service::is_tacacs(s) {
         return String::new();
     }
     // Gatewayens konfiguration behöver ritningen; planen anropar den.
@@ -527,6 +527,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::syslog::is_syslog(s) {
         return crate::syslog::setup_argv(n, index);
     }
+    if crate::aaa::service::is_tacacs(s) {
+        return crate::aaa::service::setup_argv(n, index);
+    }
     // Insamlarna skapar själva sina kataloger.
     if crate::flode::is_collector(s) || crate::siem::is_siem(s) {
         return Vec::new();
@@ -599,7 +602,10 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::fileserver::installed(e)
     } else if e == ServiceEngine::Freeradius {
         crate::radius::installed()
-    } else if matches!(e, ServiceEngine::Flowcollector | ServiceEngine::Siem) {
+    } else if matches!(
+        e,
+        ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs
+    ) {
         true
     } else if e == ServiceEngine::Asterisk {
         crate::voip::pbx::installed()
@@ -634,6 +640,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::flode::is_collector(s) {
         return crate::flode::collector_start_argv(&n.name, index);
+    }
+    if crate::aaa::service::is_tacacs(s) {
+        return crate::aaa::service::start_argv(n, index);
     }
     if crate::zerotrust::is_gateway(s) {
         return crate::zerotrust::start_argv(n, index);
@@ -816,6 +825,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) || crate::rpki::is_server(s) {
         return vec![("error.log", p.error)];
     }
+    if crate::aaa::service::is_tacacs(s) {
+        return crate::aaa::service::log_paths(&p.dir);
+    }
     if crate::flode::is_collector(s) || crate::matvarden::is_prometheus(s) {
         return vec![("error.log", p.error)];
     }
@@ -984,7 +996,7 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     }
     // Flödesinsamlaren skriver pid-filen i katalogen.
     if let [_, c, dir] = argv
-        && *c == crate::flode::COLLECTOR_COMMAND
+        && (*c == crate::flode::COLLECTOR_COMMAND || *c == crate::aaa::service::COMMAND)
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -1070,6 +1082,8 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     if prog == crate::rstpd::exe() {
         return match a.get(5).copied() {
             Some(crate::flode::COLLECTOR_COMMAND) => Some(format!("startar flödesinsamlaren på {ns}")),
+            Some(crate::aaa::service::COMMAND) => Some(format!("startar TACACS+-servern på {ns}")),
+            Some(crate::ssh::AAA_COMMAND) => Some(format!("startar reläet mot AAA-servrarna på {ns}")),
             Some(crate::flode::EXPORT_COMMAND) => Some(format!("startar flödesexporten på {ns}")),
             Some(crate::siem::COLLECTOR_COMMAND) => Some(format!("startar SIEM:et på {ns}")),
             Some(crate::siem::SOURCE_COMMAND) => Some(format!("startar loggkällan till SIEM på {ns}")),
