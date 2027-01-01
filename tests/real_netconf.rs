@@ -1,4 +1,5 @@
-//! Riktigt test av NETCONF och RESTCONF: `ncclient` (Python) och `curl` från en
+//! Riktigt test av NETCONF, RESTCONF och gNMI: `ncclient` och `grpcio` (Python)
+//! samt `curl` från en
 //! dator i labbet mot routrar som byggts av mallen `automation`, och RESTCONF
 //! från den egna datorn mot en switch med certifikatet kontrollerat. Körs bara
 //! med `NATLABB_REAL=1` som root (se `common::real`). Namnen har prefixet `nc`.
@@ -206,10 +207,89 @@ elif step == "reader":
     print("ok")
 "#;
 
-fn netconf(script: &Path, step: &str) {
+fn netconf(python: &str, script: &Path, step: &str) {
     let script = script.to_str().unwrap();
-    let out = ns("ncpc", &["timeout", "300", "python3", "-I", script, step]);
+    let out = ns("ncpc", &["timeout", "300", python, "-I", script, step]);
     assert!(out.ok && out.stdout.contains("ok"), "{step}: {}", out.text());
+}
+
+/// En gNMI-klient med `grpcio` och protobuf skrivet för hand, så att bara
+/// paketet python3-grpcio behövs.
+const GNMI: &str = r#"
+import sys, grpc
+
+def varint(v):
+    out = b""
+    while v >= 128:
+        out, v = out + bytes([v & 127 | 128]), v >> 7
+    return out + bytes([v])
+
+def data(field, value):
+    return varint(field << 3 | 2) + varint(len(value)) + value
+
+def number(field, value):
+    return varint(field << 3) + varint(value)
+
+def path(*elements):
+    out = b""
+    for e in elements:
+        name, key, value = (e.split(",") + ["", ""])[:3]
+        elem = data(1, name.encode())
+        if key:
+            elem += data(2, data(1, key.encode()) + data(2, value.encode()))
+        out += data(3, elem)
+    return out
+
+with open(sys.argv[1], "rb") as f:
+    channel = grpc.secure_channel("10.80.0.1:9339", grpc.ssl_channel_credentials(f.read()))
+login = [("username", "admin"), ("password", "natlabb-automation")]
+same = lambda b: b
+
+def call(method, request, metadata=login):
+    return channel.unary_unary("/gnmi.gNMI/" + method, same, same)(request, metadata=metadata, timeout=120)
+
+assert b"ietf-interfaces" in call("Capabilities", b"")
+iface = ("ietf-interfaces:interfaces", "interface,name,eth1")
+update = data(1, path(*iface, "description")) + data(3, data(11, b'"Satt med gNMI"'))
+call("Set", data(4, update))
+got = call("Get", data(2, path(*iface)) + number(5, 4))
+assert b"Satt med gNMI" in got, got
+try:
+    call("Set", data(4, update), [("username", "titta"), ("password", "natlabb-titta")])
+    raise SystemExit("nivå 1 fick ändra")
+except grpc.RpcError as e:
+    assert e.code() == grpc.StatusCode.PERMISSION_DENIED, e
+
+sample = data(1, path("ietf-system:system", "hostname")) + number(2, 2) + number(3, 10**9)
+request = data(1, data(2, sample) + number(8, 4))
+stream = channel.stream_stream("/gnmi.gNMI/Subscribe", same, same)
+import threading
+done = threading.Event()
+def requests():
+    yield request
+    done.wait(100)
+answers = stream(requests(), metadata=login, timeout=120)
+seen = 0
+for answer in answers:
+    seen += b"ncr1" in answer
+    if seen == 3:
+        break
+assert seen == 3, seen
+done.set()
+answers.cancel()
+print("klart")
+"#;
+
+/// En Python med både `ncclient` och `grpc` (paketen hör till systemets).
+fn python() -> Option<&'static str> {
+    ["python3", "/usr/bin/python3", "/usr/bin/python3.12"]
+        .into_iter()
+        .find(|p| {
+            Command::new(p)
+                .args(["-I", "-c", "import ncclient, grpc"])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
 }
 
 #[test]
@@ -217,16 +297,16 @@ fn netconf_och_restconf() {
     if !real("netconf_och_restconf") {
         return;
     }
-    for (program, argv) in [
-        ("curl", "command -v curl"),
-        ("openssl", "command -v openssl"),
-        ("python3-ncclient", "python3 -c 'import ncclient'"),
-    ] {
+    for (program, argv) in [("curl", "command -v curl"), ("openssl", "command -v openssl")] {
         if !run(&["sh", "-c", argv]).ok {
             eprintln!("SKIPPAR netconf: {program} är inte installerat");
             return;
         }
     }
+    let Some(python) = python() else {
+        eprintln!("SKIPPAR netconf: python3-ncclient och python3-grpcio är inte installerade");
+        return;
+    };
     rstpd::set_exe(Path::new(BIN));
     let dir = StateDir::new("netconf");
     let t = lab();
@@ -244,13 +324,13 @@ fn netconf_och_restconf() {
     let server = Served::start(&file, &dir.0);
 
     // NETCONF: läsa, låsa, ändra, och det som ändrats finns i det byggda nätet.
-    netconf(&script, "edit");
+    netconf(python, &script, "edit");
     let addresses = || ns("ncr1", &["ip", "-4", "addr", "show", "eth1"]).stdout;
     assert!(addresses().contains("10.80.13.1/24"), "{}", addresses());
-    netconf(&script, "delete");
+    netconf(python, &script, "delete");
     assert!(!addresses().contains("10.80.13.1"), "{}", addresses());
     assert!(addresses().contains("10.80.12.1/24"), "{}", addresses());
-    netconf(&script, "reader");
+    netconf(python, &script, "reader");
 
     // RESTCONF: upptäckten, läsning, skrivning och nekad skrivning.
     let (code, body) = curl("admin", PASSWORD, "GET", "/.well-known/host-meta", None);
@@ -278,15 +358,35 @@ fn netconf_och_restconf() {
     let link = || ns("ncr1", &["ip", "-br", "link", "show", "eth1"]).stdout;
     assert!(link().contains("DOWN"), "{}", link());
 
+    // gNMI från datorn i labbet, med routerns certifikat prövat.
+    let certificate = |name: &str| -> PathBuf {
+        let node = t.nodes.iter().find(|n| n.name == name).unwrap().id;
+        let certs = dir.0.join("natlabb/ssh/tls");
+        std::fs::read_dir(&certs)
+            .unwrap()
+            .map(|d| d.unwrap().path().join(format!("{node}.pem")))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("inget certifikat i {}", certs.display()))
+    };
+    let gnmi = dir.0.join("gnmi.py");
+    std::fs::write(&gnmi, GNMI).unwrap();
+    let cert = certificate("ncr1");
+    let out = ns(
+        "ncpc",
+        &[
+            "timeout",
+            "300",
+            python,
+            "-I",
+            gnmi.to_str().unwrap(),
+            cert.to_str().unwrap(),
+        ],
+    );
+    assert!(out.ok && out.stdout.contains("klart"), "{}", out.text());
+
     // Switchen, från den egna datorn, med certifikatet kontrollerat.
     let port = server.port("RESTCONF", "ncsw1");
-    let node = t.nodes.iter().find(|n| n.name == "ncsw1").unwrap().id;
-    let certs = dir.0.join("natlabb/ssh/tls");
-    let cert = std::fs::read_dir(&certs)
-        .unwrap()
-        .map(|d| d.unwrap().path().join(format!("{node}.pem")))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| panic!("inget certifikat i {}", certs.display()));
+    let cert = certificate("ncsw1");
     let vlans = r#"{"natlabb-vlans:vlans":{"vlan":[{"id":40,"name":"Lager"}]}}"#;
     let url = format!("https://127.0.0.1:{port}/restconf/data/natlabb-vlans:vlans");
     let out = run(&[
@@ -327,6 +427,7 @@ fn netconf_och_restconf() {
     for needle in [
         "restconf",
         "netconf",
+        "gnmi",
         "ip route 192.168.77.0",
         "Denied",
         "description Mot r2",

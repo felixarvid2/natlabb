@@ -83,6 +83,8 @@ pub struct InspectorInfo<'a> {
     pub guest: bool,
     /// Portarna på 127.0.0.1 där SSH-servern lyssnar.
     pub ssh_ports: &'a std::collections::BTreeMap<NodeId, u16>,
+    pub rest_ports: &'a std::collections::BTreeMap<NodeId, u16>,
+    pub gnmi_ports: &'a std::collections::BTreeMap<NodeId, u16>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -3026,6 +3028,8 @@ mod tests {
             for selection in nodes.into_iter().chain(links) {
                 let info = InspectorInfo {
                     ssh_ports: &Default::default(),
+                    rest_ports: &Default::default(),
+                    gnmi_ports: &Default::default(),
                     guest: false,
                     applied: false,
                     status: &Default::default(),

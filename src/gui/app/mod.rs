@@ -202,6 +202,8 @@ impl eframe::App for App {
                     let data_lab = self.journal_key();
                     let info = InspectorInfo {
                         ssh_ports: &self.ssh.served.ports,
+                        rest_ports: &self.ssh.served.rest_ports,
+                        gnmi_ports: &self.ssh.served.gnmi_ports,
                         guest: self.samtid_guest(),
                         data_lab: &data_lab,
                         k8s: &self.k8s.status,

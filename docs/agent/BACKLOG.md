@@ -1502,7 +1502,12 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: publika nycklar per användare, `ip scp server enable` (bara running-config och startup-config),
   egen TACACS+-server (RFC 8907) och RADIUS för administratörer, `aaa`-kommandon, kommandologg och mallen `aaa`.
   Riktigt test i `tests/real_aaa.rs`.
-- [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
+- [x] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
+  Klart: `netconf-yang`, `restconf` och `gnxi` per enhet, en gemensam datamodell (`src/prognat/`) för värdnamn,
+  gränssnitt, VLAN och statiska rutter, mallen `automation` och export av `main.tf` (`magodo/restful`).
+  Gränser: bara datalagret running, inga SVI:er eller delgränssnitt, gNMI utan ON_CHANGE, POLL och PROTO,
+  egensignerade certifikat. Riktigt test i `tests/real_netconf.rs` (ncclient, curl, grpcio) på 6.8 och 7.0;
+  pygnmi och Terraform 1.17.3 är provade för hand, inte i CI.
 - [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
 - [ ] (claimed: claude) EIGRP med FRR.
 - [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.

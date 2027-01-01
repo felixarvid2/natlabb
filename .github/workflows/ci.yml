@@ -103,7 +103,7 @@ jobs:
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl netcat-openbsd nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
             postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius asterisk asterisk-core-sounds-en-gsm baresip mosquitto openssl hostapd wpasupplicant iperf3 chrony rsyslog snmpd snmp prometheus qemu-system-x86 qemu-utils ipxe-qemu unzip \
-            frr keepalived ppp pppoe iw tayga lldpd openssh-client openssh-server traceroute nftables
+            frr keepalived ppp pppoe iw tayga lldpd openssh-client openssh-server traceroute nftables python3-ncclient python3-grpcio
           # RPKI. Utan rekommenderade paket: stayrtr rekommenderar rpki-client, som hämtar från internet.
           sudo -E apt-get install -y --no-install-recommends stayrtr frr-rpki-rtrlib
       - name: Spara paketen

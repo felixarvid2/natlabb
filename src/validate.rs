@@ -114,6 +114,19 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     for (node, severity, message) in crate::ssh::problems(t) {
         push(&mut out, severity, Some(node), None, message);
     }
+    for n in t.nodes.iter().filter(|n| n.ssh.restconf || n.ssh.gnmi) {
+        if crate::ssh::active(n) && crate::deps::find_in_path("openssl").is_none() {
+            warning(
+                &mut out,
+                Some(n.id),
+                None,
+                format!(
+                    "Programmet openssl är inte installerat, så RESTCONF och gNMI på {} får inget certifikat.",
+                    n.name
+                ),
+            );
+        }
+    }
     for (node, is_error, message) in crate::iot::problems(t) {
         let severity = if is_error {
             Severity::Error

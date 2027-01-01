@@ -352,7 +352,7 @@ static TOOLS: [Tool; 71] = [
     tool(
         "openssl",
         "openssl",
-        "gör RADIUS-serverns och IPsec-gatewayernas certifikat",
+        "gör certifikat för RADIUS, IPsec, RESTCONF och gNMI",
         false,
     ),
     tool(

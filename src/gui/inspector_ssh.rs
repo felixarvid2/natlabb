@@ -259,7 +259,13 @@ pub(super) fn section(
     ui.add_space(4.0);
     ui.checkbox(&mut ssh.enabled, "SSH")
         .on_hover_text(tr("Kommandoraden går att nå med ssh, Netmiko och Ansible."));
-    if ssh.enabled {
+    ui.checkbox(&mut ssh.netconf, "NETCONF")
+        .on_hover_text(tr("Port 830, och SSH med subsystemet netconf."));
+    ui.checkbox(&mut ssh.restconf, "RESTCONF")
+        .on_hover_text(tr("HTTPS på port 443, med JSON."));
+    ui.checkbox(&mut ssh.gnmi, "gNMI")
+        .on_hover_text(tr("gRPC med TLS på port 9339."));
+    if ssh.enabled || ssh.netconf || ssh.restconf || ssh.gnmi {
         let mut remove = None;
         egui::Grid::new(("ssh_users", id))
             .num_columns(3)
@@ -343,16 +349,28 @@ pub(super) fn section(
         }
         let port = info.ssh_ports.get(&id).copied();
         if ssh.users.is_empty() && !ssh.aaa.remote_login() {
-            ui.weak(tr("Lägg till en användare så startar SSH."));
+            ui.weak(tr("Lägg till en användare så startar servern."));
         } else {
+            let others = [
+                ("RESTCONF", ssh.restconf, info.rest_ports.get(&id)),
+                ("gNMI", ssh.gnmi, info.gnmi_ports.get(&id)),
+            ];
             match port {
                 Some(p) => ui.weak(trf(format!("Från den här datorn: port {p} på 127.0.0.1."))),
+                None if !ssh.enabled && !ssh.netconf => ui.weak(""),
                 None => ui.weak(tr("Startar när nätet är byggt (tryck F5 för en öppnad fil).")),
             };
+            for (what, on, port) in others {
+                match port {
+                    Some(p) if on => ui.weak(trf(format!("{what}: port {p} på 127.0.0.1."))),
+                    None if on => ui.weak(trf(format!("{what} startar när nätet är byggt."))),
+                    _ => continue,
+                };
+            }
             if switch && address.is_none() {
                 ui.weak(tr("Utan SVI nås switchen bara från den här datorn."));
             }
-            if ui.button(tr("Kopiera exempel")).clicked() {
+            if ssh.enabled && ui.button(tr("Kopiera exempel")).clicked() {
                 let user = ssh
                     .users
                     .first()
