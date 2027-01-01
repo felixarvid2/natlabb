@@ -86,6 +86,7 @@ pub mod overview;
 pub mod packetflow;
 pub mod packetflow_mpls;
 pub mod pathtrace;
+pub mod pd;
 pub mod pim;
 pub mod plan;
 pub mod portsecurity;

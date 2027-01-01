@@ -656,6 +656,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// DHCPv6-PD: delegerade prefix och uppdelningen i det byggda nätet (kräver root).
+    Pd {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// SRv6: locatorer, SID och vägar ur ritningen.
     Srv6 {
         file: PathBuf,
@@ -2150,6 +2157,7 @@ mod natlabb_cli {
                 minutes,
                 json,
             } => siem(&file, alarms, search, minutes, json),
+            Command::Pd { file, json } => pd(&file, json),
             Command::Srv6 { file, json } => srv6(&file, json),
             Command::Sdwan { file, json } => sdwan(&file, json),
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
@@ -2370,6 +2378,53 @@ mod natlabb_cli {
         } else {
             for line in r.lines() {
                 println!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn pd(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
+        use natlabb::pd;
+        let t = load_checked(file)?;
+        only_here(&t, "Prefixdelegeringen")?;
+        let nodes: Vec<_> = t
+            .nodes
+            .iter()
+            .filter(|n| pd::server_of(n).is_some() || pd::client_of(n).is_some())
+            .collect();
+        if nodes.is_empty() {
+            bail!("Ritningen har ingen prefixdelegering.");
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb pd FIL");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let mut all = std::collections::BTreeMap::new();
+        for n in nodes {
+            let out = natlabb::speedtest::run_local(
+                &pd::show_argv(&n.name),
+                std::time::Duration::from_secs(20),
+                &never,
+            );
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            all.insert(n.name.clone(), pd::parse_show(&out.stdout, now));
+        }
+        if json {
+            say!("{}", serde_json::to_string_pretty(&all)?);
+            return Ok(());
+        }
+        for (node, l) in &all {
+            say!("{node}");
+            for x in &l.leases {
+                say!("  {}  {}  {} s", x.prefix, x.mac, x.left);
+            }
+            if let Some(p) = &l.prefix {
+                say!("  {p}");
+            }
+            for (port, addr) in &l.lans {
+                say!("  {port}  {addr}");
             }
         }
         Ok(())

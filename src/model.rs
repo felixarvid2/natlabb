@@ -2095,6 +2095,12 @@ pub struct NsConfig {
     /// Router advertisements och DHCPv6 per gränssnitt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ra: Vec<RaServer>,
+    /// DHCPv6 med prefixdelegering, leverantörens sida. Se `crate::pd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pd_server: Option<crate::pd::PdServer>,
+    /// Kundens sida: begär ett prefix och delar upp det på LAN-portarna.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pd_client: Option<crate::pd::PdClient>,
     /// Gästportal per gränssnitt, se `crate::gastportal`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub portals: Vec<crate::gastportal::Portal>,
@@ -2280,6 +2286,8 @@ impl Default for NsConfig {
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
             ra: Vec::new(),
+            pd_server: None,
+            pd_client: None,
             portals: Vec::new(),
             nameservers: Vec::new(),
             ntp_servers: Vec::new(),

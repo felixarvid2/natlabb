@@ -844,6 +844,16 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 
 Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
 
+## IPv6-prefix från leverantören (DHCPv6-PD)
+
+Hemma får routern oftast inte en adress utan ett helt nät av leverantören, ett **delegerat prefix**. Det begärs med DHCPv6 i en så kallad **IA_PD**. Ett **/56** rymmer 256 nät av storleken **/64**, och varje LAN behöver ett /64 för att datorerna ska kunna välja sina adresser själva.
+
+I routerns inspektor kryssar du i **Delar ut prefix (leverantör)**: gränssnittet mot kunden (med en IPv6-adress /64 och en router advertisement, som ger kunden standardrutten), en pool (t.ex. `fd00:100::/48`), delegerad längd (56) och lånetid. Hos kunden kryssar du i **Begär prefix (kund)**: gränssnittet mot leverantören och LAN-portarna. Varje LAN-port får sitt /64 i ordning, annonseras med SLAAC, och en `unreachable`-rutt tar hand om resten av prefixet. Leverantören får rutten till det delegerade prefixet. Byter leverantören pool begär kunden om prefixet, LAN:en får det nya och det gamla fasas ut. Ändras leverantörens inställningar börjar den med en tom leasedatabas, så att inga gamla lån förnyas.
+
+Leverantören kör `kea-dhcp6` (paketet `kea-dhcp6-server`) i en egen mountnamnrymd med katalogen `/run/natlabb/pd/<nod>/`, så att datorns `/etc/kea` och tjänster inte rörs. Kunden kör `dhclient -6 -P` och `dnsmasq`. Inspektorn och `sudo natlabb pd labb.json` visar leasarna (prefix, kundens MAC, giltighetstid) och hur kunden delat upp prefixet. Med `natlabb mcp`: `pd_server` och `pd_client`. Mallen **IPv6-prefix från leverantören** visar det, och uppdraget **Prefix från leverantören** i Academy har en för liten delegerad längd att rätta.
+
+Riktigt test i `tests/real_dhcpv6pd.rs`. Begränsningar: går inte över PPPoE; ritningens vägspårning känner inte till delegerade prefix (de bestäms först i det byggda nätet); ett delegerat prefix per kund; Ansible- och containerlab-exporten utelämnar det.
+
 ## VPN-gateway (WireGuard och OpenVPN)
 
 Palettposten **VPN-gateway** skapar en router med vidarebefordran och en VPN-tjänst

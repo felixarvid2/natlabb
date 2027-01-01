@@ -217,6 +217,10 @@ pub enum Goal {
         ip: String,
         owner: String,
     },
+    /// Routern `node` får ett delegerat prefix med ett /64 till varje LAN-port.
+    PrefixForAll {
+        node: String,
+    },
     AllOf(Vec<Goal>),
     AnyOf(Vec<Goal>),
 }
@@ -589,6 +593,7 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             untrusted,
         } => snooping_on(t, switch, trusted, untrusted),
         Goal::PortLocked { switch, port, mac } => port_locked(t, switch, port, mac),
+        Goal::PrefixForAll { node } => prefix_for_all(t, node),
         Goal::LiveGateway { client, gateway } => match env.pings.get(&live_key(goal)) {
             None => GoalStatus::NeedsLive,
             Some(true) => GoalStatus::Done,
@@ -1696,6 +1701,21 @@ pub fn courses() -> Vec<Course> {
                         Some(|t| set_srv6_vrfs(t, "pe2", &["kund"])),
                     )],
                 ),
+                lesson(
+                    "route-pd",
+                    "Prefix från leverantören",
+                    "Med prefixdelegering (DHCPv6-PD, IA_PD) får kundens router ett helt nät av leverantören och delar upp \
+                     det på sina LAN-portar. Varje LAN behöver ett /64. Ett /56 räcker till 256 LAN, ett /64 till ett enda.",
+                    Start::Build(pd_too_small),
+                    vec![task(
+                        "route-pd.t1",
+                        "Båda LAN-portarna i cpe ska få ett eget /64.",
+                        "Vilken längd delegerar leverantören?",
+                        Goal::PrefixForAll { node: "cpe".into() },
+                        "Sätt delegerad längd till 56 i isp.",
+                        Some(|t| set_pd_len(t, 56)),
+                    )],
+                ),
             ],
         },
         Course {
@@ -1995,6 +2015,51 @@ pub fn courses() -> Vec<Course> {
         },
         crate::academy_sakerhet::course(),
     ]
+}
+
+/// Räcker leverantörens delegerade prefix till alla LAN-portar i `node`?
+fn prefix_for_all(t: &Topology, node: &str) -> GoalStatus {
+    let not = |s: String| GoalStatus::NotYet(s);
+    let Some(c) = t
+        .nodes
+        .iter()
+        .find(|n| n.name == node)
+        .and_then(crate::pd::client_of)
+    else {
+        return not(format!("{node} begär inget prefix."));
+    };
+    let Some(s) = t.nodes.iter().find_map(crate::pd::server_of) else {
+        return not("Ingen leverantör delar ut prefix.".into());
+    };
+    if c.lans.len() < 2 {
+        return not(format!("{node} ska dela prefixet på båda sina LAN-portar."));
+    }
+    if crate::pd::nets_in(s.delegated()) < c.lans.len() as u64 {
+        return not(format!(
+            "Ett /{} räcker inte till ett /64 för varje LAN-port.",
+            s.delegated()
+        ));
+    }
+    GoalStatus::Done
+}
+
+/// Mallen `prefixdelegering` där leverantören delar ut för små prefix.
+fn pd_too_small() -> Topology {
+    let mut t = crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "prefixdelegering")
+        .map(|x| (x.build)())
+        .unwrap_or_default();
+    set_pd_len(&mut t, 64);
+    t.name = "Prefixdelegering: bara ett LAN får adress".into();
+    t.notes.clear();
+    t
+}
+
+fn set_pd_len(t: &mut Topology, len: u8) {
+    for s in t.nodes.iter_mut().filter_map(|n| n.ns.pd_server.as_mut()) {
+        s.len = len;
+    }
 }
 
 fn set_srv6_vrfs(t: &mut Topology, node: &str, vrfs: &[&str]) {

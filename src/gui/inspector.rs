@@ -32,6 +32,8 @@ mod mcast_ui;
 mod mpls_ui;
 #[path = "inspector_nat64.rs"]
 mod nat64_ui;
+#[path = "inspector_pd.rs"]
+mod pd_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -1340,6 +1342,7 @@ fn node_view(
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
     srv6_ui::live_section(ui, topo, id, info, actions);
+    pd_ui::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);

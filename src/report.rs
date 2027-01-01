@@ -1226,6 +1226,31 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per router med prefixdelegering.
+fn pd_rows(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        if let Some(s) = crate::pd::server_of(n) {
+            rows.push(vec![
+                n.name.clone(),
+                tr("leverantör").into(),
+                name(&s.iface).unwrap_or_default(),
+                format!("{} (/{})", name(&s.pool).unwrap_or_default(), s.delegated()),
+            ]);
+        }
+        if let Some(c) = crate::pd::client_of(n) {
+            let lans: Vec<String> = c.lans.iter().filter_map(|x| name(x)).collect();
+            rows.push(vec![
+                n.name.clone(),
+                tr("kund").into(),
+                name(&c.iface).unwrap_or_default(),
+                lans.join(", "),
+            ]);
+        }
+    }
+    rows
+}
+
 /// En rad per SID i SRv6-routrarna.
 fn srv6_sids(t: &Topology) -> Vec<Vec<String>> {
     crate::srv6::table(t)
@@ -1758,6 +1783,11 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Styrd väg"),
         ],
         &srv6_routes(t),
+    );
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Roll"), tr("Gränssnitt"), tr("Pool eller LAN")],
+        &pd_rows(t),
     );
     table(
         &mut b,

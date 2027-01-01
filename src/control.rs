@@ -436,6 +436,12 @@ pub enum Edit {
         /// MPLS med L3VPN. Tom loopback stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mpls: Option<crate::mpls::Mpls>,
+        /// DHCPv6-PD: delar ut prefix. Tomt `iface` stänger av.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pd_server: Option<crate::pd::PdServer>,
+        /// DHCPv6-PD: begär ett prefix. Tomt `iface` stänger av.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pd_client: Option<crate::pd::PdClient>,
         /// SRv6 i routern. Ersätter den gamla inställningen.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         srv6: Option<crate::srv6::Srv6>,
@@ -2569,6 +2575,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             mpls,
             srv6,
             srv6_off,
+            pd_server,
+            pd_client,
             lldp,
             pim,
             multicast,
@@ -3404,6 +3412,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            let pd_ifaces: Vec<&String> = pd_server
+                .iter()
+                .map(|s| &s.iface)
+                .chain(pd_client.iter().flat_map(|c| c.lans.iter().chain([&c.iface])))
+                .filter(|i| !i.is_empty())
+                .collect();
+            if !pd_ifaces.is_empty() {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "pd_server och pd_client gäller en router med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if pd_ifaces.iter().any(|i| !crate::frr::iface_name_ok(i)) {
+                    bail!("Ogiltigt gränssnittsnamn i pd_server eller pd_client.");
+                }
             }
             if let Some(s) = srv6 {
                 if !t.node(id).unwrap().creates_netns() {
@@ -4525,6 +4550,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.routing.mpls = Some(m.clone());
                     parts.push("MPLS".into());
                 }
+            }
+            if let Some(s) = pd_server {
+                n.ns.pd_server = (!s.iface.is_empty()).then(|| s.clone());
+                n.ns.forwarding |= n.ns.pd_server.is_some();
+                n.ns.disable_ipv6 &= n.ns.pd_server.is_none();
+                parts.push("prefixdelegering (leverantör)".into());
+            }
+            if let Some(c) = pd_client {
+                n.ns.pd_client = (!c.iface.is_empty()).then(|| c.clone());
+                n.ns.forwarding |= n.ns.pd_client.is_some();
+                n.ns.disable_ipv6 &= n.ns.pd_client.is_none();
+                parts.push("prefixdelegering (kund)".into());
             }
             if let Some(s) = srv6 {
                 n.ns.forwarding = true;

@@ -430,6 +430,23 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        ["sh", "-c", script, name, dir, ..]
+            if (*script == crate::pd::server_script() && *name == crate::pd::SERVER_NAME)
+                || (*name == crate::pd::CLIENT_NAME && *script == crate::pd::client_script()) =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, dir, ns));
+            i.effect = Effect::Create;
+            let files: &[&str] = if *name == crate::pd::SERVER_NAME {
+                &["routes.pid", "kea.pid"]
+            } else {
+                &["helper.pid"]
+            };
+            let mut undo: Vec<String> = ["sh", "-c", crate::pd::stop_script(), crate::pd::STOP_NAME, dir]
+                .map(String::from)
+                .to_vec();
+            undo.extend(files.iter().map(|f| format!("{dir}/{f}")));
+            i.undo = Some(undo);
+        }
         ["sh", "-c", _, crate::dhclient::APPLY_NAME, fam, iface, _, pid] => {
             // Hjälpslingan stoppas, tillsammans med klienten, utanför namnrymden.
             i.res = Some(Resource::new(ResKind::Process, &base(pid), ns));

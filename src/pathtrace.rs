@@ -625,6 +625,8 @@ fn set_device(
         mpls: None,
         srv6: None,
         srv6_off: None,
+        pd_server: None,
+        pd_client: None,
         flow_export: None,
         ssh: Default::default(),
         service_zero_trust: None,

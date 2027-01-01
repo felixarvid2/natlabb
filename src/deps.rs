@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 71] = [
+static TOOLS: [Tool; 72] = [
     tool(
         "ip",
         "iproute2",
@@ -161,6 +161,12 @@ static TOOLS: [Tool; 71] = [
         "dhclient",
         "isc-dhcp-client",
         "DHCP-klient i datorerna (krävs för DHCPv6 och där /run är noexec)",
+        false,
+    ),
+    tool(
+        "kea-dhcp6",
+        "kea-dhcp6-server",
+        "delar ut IPv6-prefix (DHCPv6-PD) på leverantörsroutern",
         false,
     ),
     tool("wireshark", "wireshark", "Wireshark för paketfångst", false),

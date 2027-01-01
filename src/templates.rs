@@ -256,6 +256,12 @@ pub fn all() -> Vec<Template> {
             build: segment_routing,
         },
         Template {
+            id: "prefixdelegering",
+            title: "IPv6-prefix från leverantören (DHCPv6-PD)",
+            description: "Leverantören ger kundens router ett /56. Routern ger varje LAN ett eget /64, och datorerna får sina adresser själva.",
+            build: prefix_delegation,
+        },
+        Template {
             id: "srv6",
             title: "SRv6: styrd väg och L3VPN",
             description: "Operatörsnät med IPv6 där vägen skrivs som adresser i paketet. Två kontor i samma VPN, och trafiken mellan dem styrs den längre vägen. Kräver inget FRR.",
@@ -2092,6 +2098,59 @@ fn segment_routing() -> Topology {
                i pe1 och pe2 gäller bla:s VPN-rutter. Starta nätet, vänta en halv minut och kör traceroute \
                10.1.2.10 från roda1 och bla1, eller titta i Paketflöde på etikettstacken. Se policyn och \
                nod-SID:en i pe1:s inspektor. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Leverantör med prefixdelegering, en kundrouter med två LAN och en server
+/// bortom leverantören.
+fn prefix_delegation() -> Topology {
+    let mut t = Topology::default();
+    let server = node(&mut t, NodeKind::Pc, "server", [700.0, 100.0]);
+    let isp = node(&mut t, NodeKind::Router, "isp", [500.0, 100.0]);
+    let cpe = node(&mut t, NodeKind::Router, "cpe", [300.0, 220.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [140.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [460.0, 380.0]);
+    let l = t.add_link(isp, server);
+    set(&mut t, l, isp, "eth1", Some("2001:db8:9::1/64"));
+    set(&mut t, l, server, "eth0", Some("2001:db8:9::10/64"));
+    let l = t.add_link(isp, cpe);
+    set(&mut t, l, isp, "eth0", Some("2001:db8:1::1/64"));
+    set(&mut t, l, cpe, "wan", None);
+    end(&mut t, l, cpe).auto6 = Auto6::Slaac;
+    for (pc, port) in [(pc1, "lan1"), (pc2, "lan2")] {
+        let l = t.add_link(cpe, pc);
+        set(&mut t, l, cpe, port, None);
+        set(&mut t, l, pc, "eth0", None);
+        end(&mut t, l, pc).auto6 = Auto6::Slaac;
+    }
+    for id in [server, isp, cpe, pc1, pc2] {
+        t.node_mut(id).unwrap().ns.disable_ipv6 = false;
+    }
+    t.node_mut(server).unwrap().ns.gateway6 = "2001:db8:9::1".into();
+    let n = t.node_mut(isp).unwrap();
+    n.ns.forwarding = true;
+    n.ns.ra = vec![RaServer {
+        iface: "eth0".into(),
+        ..Default::default()
+    }];
+    n.ns.pd_server = Some(crate::pd::PdServer {
+        iface: "eth0".into(),
+        pool: "fd00:100::/48".into(),
+        len: 56,
+        lease_secs: 600,
+    });
+    let n = t.node_mut(cpe).unwrap();
+    n.ns.forwarding = true;
+    n.ns.pd_client = Some(crate::pd::PdClient {
+        iface: "wan".into(),
+        lans: vec!["lan1".into(), "lan2".into()],
+    });
+    t.name = "IPv6-prefix från leverantören (DHCPv6-PD)".into();
+    t.notes = "isp är leverantören och delar ut /56 ur fd00:100::/48 med DHCPv6-PD (IA_PD). cpe är kundens router: \
+               den får ett /56 på wan och ger lan1 och lan2 varsitt /64. Starta nätet, vänta några sekunder och pinga \
+               2001:db8:9::10 från pc1. Leasen och uppdelningen syns i inspektorn för isp och cpe. Byt poolen i isp \
+               så byter LAN:en adresser."
         .into();
     t
 }
@@ -4391,6 +4450,7 @@ mod tests {
                 "spineleaf",
                 "l3vpn",
                 "segmentrouting",
+                "prefixdelegering",
                 "srv6",
                 "spineleaf-gateway",
                 "nat64",

@@ -37,6 +37,7 @@ use crate::model::{
 use crate::nat64;
 use crate::netem;
 use crate::ntp;
+use crate::pd;
 use crate::portsecurity;
 use crate::pppoe;
 use crate::pxe;
@@ -2017,6 +2018,39 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("DHCP", c));
 
+    // Prefixdelegering: leverantörerna först, sedan kunderna som frågar dem.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| sel.node(n.id) || sel.pd.contains(&n.id))
+    {
+        if let Some(s) = pd::server_of(n)
+            && can_run(pd::server_installed())
+            && let Some(subnet) = pd::address6(t, n, &s.iface)
+            && let Some(a) = pd::server_argv(&n.name, s, subnet)
+        {
+            c.push(in_ns_v(Some(&n.name), a));
+        }
+    }
+    for n in t.nodes.iter() {
+        let Some(p) = pd::client_of(n) else { continue };
+        let full = sel.node(n.id) || sel.pd.contains(&n.id);
+        if !full && !sel.pdkick.contains(&n.id) {
+            continue;
+        }
+        let ns = Some(n.name.as_str());
+        if full {
+            c.push(in_ns_v(ns, dhcp::accept_ra_argv(&p.iface, true, n.ns.forwarding)));
+            c.push(in_ns_v(ns, pd::client_argv(&n.name, p)));
+        }
+        c.push(in_ns_v(ns, pd::dhclient_argv(&n.name, p)));
+        if full {
+            c.push(in_ns_v(ns, pd::ra_argv(&n.name, p)));
+        }
+    }
+    steps.extend(step(PD_STEP, c));
+
     // Tjänster: först skrivs konfigurationen och startsidan, sedan startas
     // programmen i nodens namnrymd. Det sker efter adresserna och rutterna, så
     // att startsidan kan visa nodens IP.
@@ -2799,6 +2833,7 @@ fn ovs_add_bond(
 }
 
 /// Steget för DHCP snooping och ARP-inspektion.
+const PD_STEP: &str = "Prefixdelegering";
 const SNOOP_STEP: &str = "DHCP snooping och ARP-inspektion";
 const NETEM_STEP: &str = "Kabelegenskaper";
 const QOS_STEP: &str = "QoS";
@@ -3030,6 +3065,10 @@ struct Sel {
     pppoe: HashSet<NodeId>,
     /// Orörda noder vars SRv6-rutter ska läggas om.
     srv6: HashSet<NodeId>,
+    /// Orörda noder vars prefixdelegering ska startas om.
+    pd: HashSet<NodeId>,
+    /// Orörda kunder vars `dhclient` ska begära om prefixet.
+    pdkick: HashSet<NodeId>,
     /// Orörda noder vars access-listor eller NAT-lista ska läsas in igen.
     acl: HashSet<NodeId>,
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
@@ -3071,6 +3110,8 @@ impl Sel {
             vrrp: HashSet::new(),
             pppoe: HashSet::new(),
             srv6: HashSet::new(),
+            pd: HashSet::new(),
+            pdkick: HashSet::new(),
             acl: HashSet::new(),
             wifi: true,
             sdwan: true,
@@ -3133,6 +3174,8 @@ impl Sel {
             apps_prune: self.apps_prune.clone(),
             pppoe: nodes(&self.pppoe),
             srv6: nodes(&self.srv6),
+            pd: nodes(&self.pd),
+            pdkick: nodes(&self.pdkick),
             acl: nodes(&self.acl),
             snoop: chosen(&self.snoop),
             span: chosen(&self.span),
@@ -3357,6 +3400,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.vrrp != n.ns.vrrp {
                     vrrp_changed.insert(o.id);
                 }
+                // Prefixdelegeringen startas om för sig.
+                o2.ns.pd_server = n.ns.pd_server.clone();
+                o2.ns.pd_client = n.ns.pd_client.clone();
                 // PPPoE startas också om för sig.
                 o2.ns.ap = n.ns.ap.clone();
                 o2.ns.pppoe = n.ns.pppoe.clone();
@@ -3596,6 +3642,46 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             any && (crate::srv6::plan_argv(old, o) != crate::srv6::plan_argv(new, n) || recabled())
         })
         .map(|(_, n)| n.id)
+        .collect();
+
+    // Prefixdelegeringen på en orörd nod startas om när den ändras. Ändras en
+    // leverantör begär kunderna om sitt prefix.
+    let pd_state = |t: &Topology, n: &Node| {
+        let server =
+            n.ns.pd_server
+                .as_ref()
+                .map(|s| (s.clone(), pd::address6(t, n, &s.iface)));
+        (server, n.ns.pd_client.clone())
+    };
+    let pd_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let any = o.ns.pd_server.is_some()
+                || o.ns.pd_client.is_some()
+                || n.ns.pd_server.is_some()
+                || n.ns.pd_client.is_some();
+            let recabled = || {
+                old.links_of(o.id)
+                    .chain(new.links_of(n.id))
+                    .any(|l| dl.contains(&l.id))
+            };
+            any && (pd_state(old, o) != pd_state(new, n) || recabled())
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    let server_changed = new
+        .nodes
+        .iter()
+        .any(|n| n.ns.pd_server.is_some() && (pd_changed.contains(&n.id) || dn.contains(&n.id)));
+    let pd_kick: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| server_changed && pd::client_of(n).is_some())
+        .filter(|n| !dn.contains(&n.id) && !pd_changed.contains(&n.id))
+        .map(|n| n.id)
         .collect();
 
     // lldpd på en orörd nod startas om när dess portar ändras.
@@ -4013,6 +4099,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             srv6: srv6_changed.clone(),
+            pd: pd_changed.clone(),
+            pdkick: pd_kick.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
@@ -4092,6 +4180,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             srv6: srv6_changed.clone(),
+            pd: pd_changed.clone(),
+            pdkick: pd_kick.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
@@ -4165,6 +4255,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vrrp: vrrp_changed,
             pppoe: pppoe_changed,
             srv6: srv6_changed,
+            pd: pd_changed,
+            pdkick: pd_kick,
             acl: acl_changed,
             wifi: wifi_changed,
             sdwan: sdwan_changed,
@@ -4377,6 +4469,27 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         .map(|n| ign(cmd_v(rstpd::stop_argv(n.id))))
         .collect();
     steps.extend(step("Rapid spanning tree", c));
+
+    // Prefixdelegeringens processer.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id)) {
+        let gone = dirty(n.id) || sel.pd.contains(&n.id);
+        if let Some(p) = pd::client_of(n) {
+            if gone {
+                c.push(ign(cmd_v(pd::client_stop_argv(&n.name, p))));
+            } else if sel.pdkick.contains(&n.id) {
+                c.push(ign(cmd_v(pd::kick_argv(&n.name, p))));
+            }
+        }
+        if pd::server_of(n).is_some() && gone {
+            c.push(ign(in_ns_v(Some(&n.name), pd::server_stop_argv(&n.name))));
+        }
+        // Mappen tas bara bort med enheten: Keas lån överlever en omstart.
+        if (pd::client_of(n).is_some() || pd::server_of(n).is_some()) && dirty(n.id) {
+            c.push(ign(cmd(&["rm", "-rf", &pd::dir(&n.name)])));
+        }
+    }
+    steps.extend(step(PD_STEP, c));
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);

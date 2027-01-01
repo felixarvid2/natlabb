@@ -1505,7 +1505,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
 - [x] SRv6: Segment Routing över IPv6.
   Klart: locator per router, End, End.X och End.DT46 statiskt i kärnan (inget FRR, för 8.4 kan inte SRv6 i IS-IS), styrda vägar, L3VPN per VRF, mall, uppdrag och `tests/real_srv6.rs`.
-- [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
+- [x] IPv6-prefix från leverantören (DHCPv6-PD).
+  Klart: kea-dhcp6 hos leverantören, dhclient -P hos kunden, /64 per LAN med SLAAC, rutt och leasar, byte av prefix, mall, uppdrag och `tests/real_dhcpv6pd.rs`. Inte över PPPoE.
 - [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
 - [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
 - [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
