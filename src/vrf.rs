@@ -420,6 +420,9 @@ fn node_problems(t: &Topology, n: &Node, out: &mut Vec<Issue>) {
     if n.ns.vrrp.iter().any(|v| in_vrf(&v.iface)) {
         push(false, unsupported(n, "VRRP"));
     }
+    if n.ns.hsrp.iter().any(|g| in_vrf(&g.iface)) {
+        push(false, unsupported(n, "HSRP"));
+    }
     if n.ns.dhcp_servers.iter().any(|s| in_vrf(&s.iface))
         || n.ns
             .dhcp_relay

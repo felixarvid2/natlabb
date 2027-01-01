@@ -51,6 +51,7 @@ pub mod frr;
 pub mod gastportal;
 pub mod gre;
 pub mod helper;
+pub mod hsrp;
 pub mod i18n;
 pub mod ids;
 pub mod inspect;

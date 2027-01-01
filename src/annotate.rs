@@ -560,6 +560,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, _] if *script == crate::hsrp::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        [
+            exe,
+            crate::hsrp::COMMAND,
+            action @ ("start" | "stop" | "crash"),
+            dir,
+        ] => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("hsrp {}", base(dir)),
+                None,
+            ));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                i.undo = Some(s(&[exe, crate::hsrp::COMMAND, "stop", dir]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         [_, crate::nac::COMMAND, "start", dir, ..] => {
             i.res = Some(Resource::new(ResKind::Process, dir, None));
             i.effect = Effect::Create;

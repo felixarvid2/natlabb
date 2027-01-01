@@ -1512,8 +1512,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   datagram som räknas i målet), och "når inte" kräver att tjänsten lyssnar. Gränser: andra UDP-tjänster än DNS och NTP svarar inte
   i mätningen, kommandon går inte att köra i VM, det finns inget testslag för "samma VLAN". Riktigt test i `tests/real_labbtest.rs`
   kört på 6.8 och 7.0.
-- [ ] (claimed: claude) EIGRP med FRR.
-- [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
+- [ ] (claimed: claude) EIGRP. FRR:s eigrpd klarar inte omkoppling (provat med 8.4 och 10.7), så Nätlabb får en egen tjänst (RFC 7868).
+- [x] HSRP: redundant gateway som på Cisco.
+  Klart: egen tjänst (`natlabb hsrp-vakt`, HSRP v1 och v2, IPv4, klartextlösenord) med macvlan för den virtuella MAC-adressen,
+  `standby` i kommandoraden och Cisco-importen, inspektor med status, feltest, vägspårning, mallen `hsrp`.
+  Riktigt test `tests/real_hsrp.rs` kört på 6.8 och 7.0. Gränser: ingen MD5, ingen IPv6, visas inte på ritningen.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
 - [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
 - [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.

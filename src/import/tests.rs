@@ -148,25 +148,27 @@ fn l3_switchar_med_hsrp() {
         assert!(node(t, sw).switch.stp && node(t, sw).switch.rstp);
         let router = node(t, r);
         assert_eq!(router.kind, NodeKind::Router);
-        let v: Vec<(&str, u8, u8, &str, bool)> = router
+        assert!(router.ns.vrrp.is_empty());
+        let v: Vec<(&str, u16, u8, &str, bool, bool)> = router
             .ns
-            .vrrp
+            .hsrp
             .iter()
-            .map(|v| {
+            .map(|g| {
                 (
-                    v.iface.as_str(),
-                    v.vrid,
-                    v.priority,
-                    v.address.as_str(),
-                    v.nopreempt,
+                    g.iface.as_str(),
+                    g.group,
+                    g.priority,
+                    g.address.as_str(),
+                    g.preempt,
+                    g.v2,
                 )
             })
             .collect();
         assert_eq!(
             v,
             [
-                ("eth0.10", 10, prio, "10.0.10.1/24", false),
-                ("eth0.20", 20, prio, "10.0.20.1/24", false)
+                ("eth0.10", 10, prio, "10.0.10.1/24", true, true),
+                ("eth0.20", 20, prio, "10.0.20.1/24", true, true)
             ],
             "{:?}",
             i.report
@@ -358,8 +360,10 @@ fn picture(t: &Topology) -> Vec<String> {
         }
         let mut vrrp = ns.vrrp.clone();
         vrrp.sort_by_key(|v| (v.iface.clone(), v.vrid));
+        let mut hsrp = ns.hsrp.clone();
+        hsrp.sort_by_key(|g| (g.iface.clone(), g.group));
         out.push(format!(
-            "{} {:?} forward={} gw={} routes={:?} nat={} fwd={:?} dhcp={:?} relay={:?} ntp={:?} routing={} vrrp={vrrp:?}",
+            "{} {:?} forward={} gw={} routes={:?} nat={} fwd={:?} dhcp={:?} relay={:?} ntp={:?} routing={} vrrp={vrrp:?} hsrp={hsrp:?}",
             n.name,
             n.kind,
             ns.forwarding && !n.kind.is_switch(),

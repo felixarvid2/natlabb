@@ -253,6 +253,8 @@ fn svi_route_map_och_standby_pa_en_switch() {
     if !real("svi_route_map_och_standby_pa_en_switch") {
         return;
     }
+    // `standby` är HSRP, vars tjänst är programmet självt.
+    natlabb::rstpd::set_exe(std::path::Path::new(env!("CARGO_BIN_EXE_natlabb")));
     if !have_8021q() {
         eprintln!("SKIPPAR ios: kärnan saknar VLAN-undergränssnitt (modulen 8021q)");
         return;
@@ -318,6 +320,14 @@ fn svi_route_map_och_standby_pa_en_switch() {
         ping_ok("iosvpc1", "10.78.10.254").ok
     });
     wait("servern svarar", || ping_ok("iosvpc2", "10.99.0.1").ok);
+    // Ensam router: HSRP blir Active efter holdtiden två gånger.
+    wait("HSRP blir Active", || {
+        let argv = natlabb::hsrp::show_argv("iossv-l3");
+        let o = run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+        natlabb::hsrp::parse_status(&o.stdout)
+            .first()
+            .is_some_and(|g| g.state == natlabb::hsrp::State::Active)
+    });
 
     // Listan träffar pc1 (nät 10.78.10.0/24) men inte pc2.
     assert_eq!(via("iosvpc1"), "b");
@@ -335,7 +345,7 @@ fn svi_route_map_och_standby_pa_en_switch() {
     let counted = row(&out, "VALJ 10: ");
     assert!(!counted.contains("VALJ 10: 0,"), "{out}");
     assert!(out.contains("Vlan20"), "{out}");
-    assert!(out.to_lowercase().contains("master"), "{out}");
+    assert!(row(&out, "10.78.10.254").contains("Vlan10"), "{out}");
 
     // `no ip policy` på VLAN 10: pc1 går som alla andra igen.
     let mut after = t.clone();

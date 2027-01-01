@@ -116,6 +116,9 @@ pub struct NodeState {
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
+    /// HSRP: `"gränssnitt grupp N adress: Active"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hsrp: BTreeSet<String>,
     /// MPLS: LDP-grannar, etikettabellen och VPN-rutterna.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub mpls: BTreeSet<String>,
@@ -689,6 +692,20 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
                 s.isis.insert(format!(
                     "{} på {}, nivå {}: {}",
                     x.system, x.iface, x.level, x.state
+                ));
+            }
+        }
+        if !s.missing
+            && crate::hsrp::enabled(n)
+            && let Ok(out) = run(&crate::hsrp::show_argv(&n.name))
+        {
+            for g in crate::hsrp::parse_status(&out) {
+                s.hsrp.insert(format!(
+                    "{} grupp {} {}: {}",
+                    g.iface,
+                    g.group,
+                    g.vip,
+                    g.state.label()
                 ));
             }
         }
@@ -1437,6 +1454,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.isis.difference(&x.isis) {
             d.add(name, format!("IS-IS-granne ny: {new}"));
+        }
+        for gone in x.hsrp.difference(&y.hsrp) {
+            d.add(name, format!("HSRP borta: {gone}"));
+        }
+        for new in y.hsrp.difference(&x.hsrp) {
+            d.add(name, format!("HSRP nu: {new}"));
         }
         for gone in x.mpls.difference(&y.mpls) {
             d.add(name, format!("MPLS borta: {gone}"));

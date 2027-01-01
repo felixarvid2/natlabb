@@ -9,6 +9,7 @@
 - **Adressplanerare:** dela upp ett nät efter antal enheter, se allt som ändras och lägg in det med ett ångra-steg. Med kalkylator och `natlabb adressplan`.
 - **Vad händer om?:** se utan att bygga vad som slutar fungera om kablar eller enheter försvinner, och hitta enda felpunkter. Även `natlabb vad-hander-om`.
 - **Administratörsinloggning:** SSH med publika nycklar, `scp` av konfigurationen, inloggning mot TACACS+ eller RADIUS med kommandoregler, logg över vem som körde vad och mallen Administratörsinloggning med TACACS+.
+- **HSRP:** redundant gateway som på Cisco (version 1 och 2), med `standby` i kommandoraden och Cisco-importen, status i inspektorn, feltest och mallen `hsrp`. `standby` ger nu HSRP i stället för VRRP; `vrrp` fungerar som förut.
 - **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 

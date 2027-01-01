@@ -858,6 +858,9 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if !std::mem::take(&mut n.ns.hsrp).is_empty() {
+            skipped.push(format!("{}: HSRP (Nätlabbs egen tjänst följde inte med)", n.name));
+        }
         if n.ns.routing.pim.take().is_some() {
             skipped.push(format!("{}: PIM (pimd följde inte med)", n.name));
         }

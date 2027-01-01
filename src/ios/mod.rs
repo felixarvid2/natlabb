@@ -257,7 +257,10 @@ pub struct Session {
     /// Portspeglingar som saknar källa eller mål.
     pub(crate) mirrors: BTreeMap<u32, crate::model::Mirror>,
     /// VRRP-grupper (nod, gränssnitt, nummer) som saknar adress än.
-    pub(crate) standby: BTreeMap<(String, String, u8), crate::vrrp::VrrpInstance>,
+    pub(crate) vrrp: BTreeMap<(String, String, u8), crate::vrrp::VrrpInstance>,
+    /// Samma för HSRP, och gränssnitten med `standby version 2`.
+    pub(crate) hsrp: BTreeMap<(String, String, u16), crate::hsrp::HsrpGroup>,
+    pub(crate) hsrp_v2: BTreeSet<(String, String)>,
 }
 
 /// Det en kommandofunktion arbetar med.
@@ -571,7 +574,9 @@ impl Session {
             drafts: BTreeMap::new(),
             excluded: BTreeSet::new(),
             mirrors: BTreeMap::new(),
-            standby: BTreeMap::new(),
+            vrrp: BTreeMap::new(),
+            hsrp: BTreeMap::new(),
+            hsrp_v2: BTreeSet::new(),
         }
     }
 

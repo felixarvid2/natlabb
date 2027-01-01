@@ -1640,7 +1640,7 @@ impl<'a> Sim<'a> {
             let last_link = *hop.links.last().unwrap_or(&hop.links[0]);
             let next_hint = hops.get(i + 1).map(|h| h.in_iface.clone()).unwrap_or_default();
             let me = self.make_end(cur, hop.links[0], &hop.out_iface);
-            let nx = self.make_end(end_node, last_link, &next_hint);
+            let mut nx = self.make_end(end_node, last_link, &next_hint);
             // Adresser: ett par i samma nät; helst målet i nästa ände, sedan
             // gatewayen (som kan vara en virtuell adress med VRRP).
             let gw = self.t.node(cur).and_then(|n| {
@@ -1655,6 +1655,7 @@ impl<'a> Sim<'a> {
                 n.ns.vrrp
                     .iter()
                     .filter_map(|v| crate::vrrp::parse_address(&v.address))
+                    .chain(crate::hsrp::virtual_addrs_all(n))
                     .collect()
             });
             let v6 = pkt.dst.is_ipv6();
@@ -1685,6 +1686,10 @@ impl<'a> Sim<'a> {
                 );
                 return PathEnd::Dropped;
             };
+            // Den virtuella adressen i HSRP har gruppens virtuella MAC.
+            if let Some(mac) = self.t.node(end_node).and_then(|n| crate::hsrp::mac_of(n, nh)) {
+                nx.mac = mac;
+            }
             if i == 0 {
                 pkt.src = if pkt.req { my_ip } else { pkt.src };
             }

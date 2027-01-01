@@ -717,6 +717,9 @@ pub enum Edit {
         /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
         /// tom lista = av. När den sätts slås vidarebefordran på.
         vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// Virtuella gatewayadresser med HSRP. Ersätter listan; tom lista = av.
+        /// När den sätts slås vidarebefordran på.
+        hsrp: Option<Vec<crate::hsrp::HsrpGroup>>,
         /// PPPoE-uppringning (kundrouter). Tomt `iface` = av.
         pppoe: Option<crate::pppoe::PppoeClient>,
         /// PPPoE-leverantör. Tomt `iface` = av.
@@ -2713,6 +2716,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_default_originate,
             ospf_hello,
             vrrp,
+            hsrp,
             pppoe,
             pppoe_server,
             gre,
@@ -3287,6 +3291,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Arean \"{}\" går inte att tolka (t.ex. 0 eller 0.0.0.1).",
                         i.area.trim()
                     );
+                }
+            }
+            if let Some(list) = &hsrp {
+                if !list.is_empty() && !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "HSRP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if list.len() > crate::hsrp::MAX_GROUPS {
+                    bail!("För många HSRP-grupper.");
+                }
+                for g in list {
+                    if let Err(e) = crate::hsrp::check(g) {
+                        bail!("{e}");
+                    }
                 }
             }
             if let Some(list) = &vrrp {
@@ -4371,6 +4391,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(h) = ospf_hello {
                     o.hello = *h;
                     parts.push(format!("OSPF:s hello-tid {h} s"));
+                }
+            }
+            if let Some(list) = hsrp {
+                n.ns.hsrp = list.clone();
+                for g in &mut n.ns.hsrp {
+                    g.iface = g.iface.trim().to_string();
+                    g.address = g.address.trim().to_string();
+                    for t in &mut g.track {
+                        t.iface = t.iface.trim().to_string();
+                    }
+                }
+                if n.ns.hsrp.is_empty() {
+                    parts.push("HSRP av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    parts.push("HSRP".into());
                 }
             }
             if let Some(list) = vrrp {
