@@ -1512,7 +1512,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
 - [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
 - [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
-- [ ] (claimed: claude) Paket för arm64, till exempel för Raspberry Pi.
+- [x] Paket för arm64, till exempel för Raspberry Pi.
+  Klart: releasen bygger `.deb` för amd64 och arm64 och publicerar båda samtidigt, uppdateringskontrollen väljer rätt, och CI-jobbet
+  `arm64` kör enhetstester, installerar paketet och kör ett urval av nättesterna. Gränser: virtuella maskiner är x86 och emuleras;
+  inte provat på en riktig Raspberry Pi.
 - [ ] (claimed: claude) Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
 - [ ] (claimed: claude) "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
 - [ ] (claimed: claude) Import från GNS3 och EVE-NG.
