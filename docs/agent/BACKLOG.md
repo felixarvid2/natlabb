@@ -1493,3 +1493,26 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Riktigt test `tests/real_natatkomst.rs` (Linuxbrygga och Open vSwitch) och de gamla 802.1X-testerna körda på 6.8 och 7.0.
 - [x] Gästportal: besökare får en webbsida att godkänna eller logga in på innan de släpps ut på nätet.
   Klart: portal per routergränssnitt (villkor, besökskod, konto), egen nftables-tabell med adress+MAC och livstid, webbserver utan rättigheter, inspektor, fönster, CLI, `show ip admission`, mallen `gastnat` och `tests/real_gastportal.rs` (kört på 6.8 och 7.0). Inte gjort: RADIUS/LDAP, DHCP 114/RFC 8908 (kräver https), namn i undantagen, delade labb, export till Ansible/containerlab.
+
+## Hemligheter, automation, industrinät och adressplan (från användaren, januari 2027)
+
+- [ ] (claimed: claude) Skyddade lösenord i labbfiler: kryptera filen med ett lösenord, och "Spara utan hemligheter".
+- [ ] (claimed: claude) SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
+  över vem som körde vad.
+- [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
+- [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
+- [ ] (claimed: claude) EIGRP med FRR.
+- [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
+- [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
+- [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
+- [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
+- [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+- [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
+- [ ] (claimed: claude) Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
+- [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
+- [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
+- [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
+- [ ] (claimed: claude) Paket för arm64, till exempel för Raspberry Pi.
+- [ ] (claimed: claude) Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
+- [ ] (claimed: claude) "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
+- [ ] (claimed: claude) Import från GNS3 och EVE-NG.
