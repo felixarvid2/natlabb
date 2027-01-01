@@ -177,6 +177,8 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
     Approvals::load(Some(state.join("godkanda.json"))).all(&run.lab, &run.topo);
     run.built = run.netns_up().then(|| run.topo.clone());
     let (broker, asks) = Broker::new(Box::new(|| {}));
+    let audit = super::audit::Log::open(Some(super::audit::file(&state, &run.lab)));
+    broker.set_audit(std::sync::Arc::new(std::sync::Mutex::new(audit)));
     broker.set_view(&run.topo, run.built.as_ref(), Some(&run.exec));
     let server = Server::start(broker.clone(), state)?;
     let served = server.set(run.config(uid));
@@ -213,6 +215,13 @@ pub fn run(file: &Path) -> anyhow::Result<()> {
                 let result = match run.topo.save(run.file) {
                     Ok(()) => Ok(trf(format!("Sparade {}.", run.file.display()))),
                     Err(e) => Err(trl(&format!("% kunde inte spara: {e:#}")).into_owned()),
+                };
+                let _ = reply.send(result);
+            }
+            Ask::Startup { by, reply } => {
+                let result = match Topology::load(run.file) {
+                    Ok(t) => Ok(crate::ios::running_config(&t, by.device)),
+                    Err(e) => Err(trl(&format!("% kunde inte läsa labbfilen: {e:#}")).into_owned()),
                 };
                 let _ = reply.send(result);
             }

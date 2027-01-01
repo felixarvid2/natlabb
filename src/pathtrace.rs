@@ -626,6 +626,7 @@ fn set_device(
         flow_export: None,
         ssh: Default::default(),
         service_zero_trust: None,
+        service_tacacs: None,
         metrics: None,
         metrics_probes: None,
         prometheus: None,

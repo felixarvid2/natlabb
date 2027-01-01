@@ -206,6 +206,8 @@ pub enum Appliance {
     Filserver,
     /// En dator med en RADIUS-server (FreeRADIUS).
     Radiusserver,
+    /// En dator med Nätlabbs TACACS+-server.
+    Tacacsserver,
     /// En dator med en telefonväxel (Asterisk).
     Telefonvaxel,
     /// En IP-telefon (en namnrymd med SIP-klienten baresip).
@@ -244,7 +246,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 26] = [
+    pub const ALL: [Appliance; 27] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -254,6 +256,7 @@ impl Appliance {
         Appliance::Katalogserver,
         Appliance::Filserver,
         Appliance::Radiusserver,
+        Appliance::Tacacsserver,
         Appliance::Telefonvaxel,
         Appliance::Iptelefon,
         Appliance::Mqttmaklare,
@@ -286,6 +289,7 @@ impl Appliance {
             Appliance::Katalogserver => "Katalogserver",
             Appliance::Filserver => "Filserver",
             Appliance::Radiusserver => "RADIUS-server",
+            Appliance::Tacacsserver => "TACACS+-server",
             Appliance::Telefonvaxel => "Telefonväxel",
             Appliance::Iptelefon => "IP-telefon",
             Appliance::Mqttmaklare => "MQTT-mäklare",
@@ -354,6 +358,11 @@ impl Appliance {
                 "dator med RADIUS",
                 "En dator med en RADIUS-server (FreeRADIUS) för 802.1X på switchportar. Ange användare \
                  och delad hemlighet i panelen, och slå på 802.1X på switchen",
+            ),
+            Appliance::Tacacsserver => (
+                "dator med TACACS+",
+                "En dator med Nätlabbs TACACS+-server för inloggning på routrar och switchar, med \
+                 grupper och regler för vilka kommandon de får köra",
             ),
             Appliance::Telefonvaxel => (
                 "dator med telefonväxel",
@@ -461,6 +470,7 @@ impl Appliance {
             | Appliance::Katalogserver
             | Appliance::Filserver
             | Appliance::Radiusserver
+            | Appliance::Tacacsserver
             | Appliance::Telefonvaxel
             | Appliance::Iptelefon
             | Appliance::Mqttmaklare
@@ -578,6 +588,7 @@ impl Appliance {
                     full_name: "Anna Andersson".into(),
                     password: "natlabb".into(),
                     vlan: None,
+                    level: None,
                 }],
                 groups: vec![LdapGroup {
                     name: "personal".into(),
@@ -594,12 +605,31 @@ impl Appliance {
                     full_name: String::new(),
                     password: "natlabb".into(),
                     vlan: None,
+                    level: None,
                 }],
                 shares: vec![Share {
                     name: "delad".into(),
                     read_only: false,
                     users: vec!["anna".into()],
                 }],
+                ..Service::default()
+            }),
+            Appliance::Tacacsserver => n.ns.services.push(Service {
+                kind: ServiceKind::Tacacs,
+                engine: ServiceEngine::Tacacs,
+                tacacs: crate::aaa::TacacsConfig {
+                    key: "natlabb".into(),
+                    users: vec![crate::aaa::TacacsUser {
+                        name: "admin".into(),
+                        password: "natlabb".into(),
+                        group: "admin".into(),
+                    }],
+                    groups: vec![crate::aaa::TacacsGroup {
+                        name: "admin".into(),
+                        privilege: 15,
+                        commands: Vec::new(),
+                    }],
+                },
                 ..Service::default()
             }),
             Appliance::Radiusserver => n.ns.services.push(Service {
@@ -610,6 +640,7 @@ impl Appliance {
                     full_name: String::new(),
                     password: "natlabb".into(),
                     vlan: None,
+                    level: None,
                 }],
                 ..Service::default()
             }),
@@ -723,10 +754,12 @@ pub enum ServiceKind {
     Prometheus,
     /// En MQTT-mäklare (mosquitto) för IoT-enheterna.
     Mqtt,
+    /// Nätlabbs TACACS+-server (se `crate::aaa`).
+    Tacacs,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 22] = [
+    pub const ALL: [ServiceKind; 23] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -749,6 +782,7 @@ impl ServiceKind {
         ServiceKind::Siem,
         ServiceKind::Prometheus,
         ServiceKind::Mqtt,
+        ServiceKind::Tacacs,
     ];
 
     pub fn label(self) -> &'static str {
@@ -775,6 +809,7 @@ impl ServiceKind {
             ServiceKind::Siem => "SIEM",
             ServiceKind::Prometheus => "Prometheus-servern",
             ServiceKind::Mqtt => "MQTT-mäklaren",
+            ServiceKind::Tacacs => "TACACS+-servern",
         }
     }
 
@@ -805,6 +840,7 @@ impl ServiceKind {
             ServiceKind::Siem => crate::syslog::PORT,
             ServiceKind::Prometheus => crate::matvarden::PROMETHEUS_PORT,
             ServiceKind::Mqtt => crate::iot::PORT,
+            ServiceKind::Tacacs => 49,
         }
     }
 }
@@ -949,10 +985,12 @@ pub enum ServiceEngine {
     Prometheus,
     /// MQTT-mäklaren mosquitto.
     Mosquitto,
+    /// Nätlabbs egen TACACS+-server.
+    Tacacs,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 28] = [
+    pub const ALL: [ServiceEngine; 29] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -981,6 +1019,7 @@ impl ServiceEngine {
         ServiceEngine::Siem,
         ServiceEngine::Prometheus,
         ServiceEngine::Mosquitto,
+        ServiceEngine::Tacacs,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -1011,7 +1050,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Asterisk => "asterisk",
             ServiceEngine::Stayrtr => "stayrtr",
-            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "prometheus",
             ServiceEngine::Mosquitto => "mosquitto",
         }
@@ -1044,7 +1083,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "freeradius",
             ServiceEngine::Asterisk => "asterisk",
             ServiceEngine::Stayrtr => "stayrtr",
-            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "prometheus",
             ServiceEngine::Mosquitto => "mosquitto",
         }
@@ -1076,7 +1115,7 @@ impl ServiceEngine {
             ServiceEngine::Freeradius => "FreeRADIUS",
             ServiceEngine::Asterisk => "Asterisk",
             ServiceEngine::Stayrtr => "StayRTR",
-            ServiceEngine::Flowcollector | ServiceEngine::Siem => "natlabb",
+            ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "Prometheus",
             ServiceEngine::Mosquitto => "Mosquitto",
         }
@@ -1118,6 +1157,7 @@ impl ServiceEngine {
             ServiceEngine::Siem => ServiceKind::Siem,
             ServiceEngine::Prometheus => ServiceKind::Prometheus,
             ServiceEngine::Mosquitto => ServiceKind::Mqtt,
+            ServiceEngine::Tacacs => ServiceKind::Tacacs,
         }
     }
 
@@ -1152,6 +1192,7 @@ impl ServiceEngine {
             ServiceEngine::Siem => kind == ServiceKind::Siem,
             ServiceEngine::Prometheus => kind == ServiceKind::Prometheus,
             ServiceEngine::Mosquitto => kind == ServiceKind::Mqtt,
+            ServiceEngine::Tacacs => kind == ServiceKind::Tacacs,
         }
     }
 
@@ -1648,6 +1689,9 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// TACACS+-serverns användare, grupper och nyckel.
+    #[serde(default, skip_serializing_if = "crate::aaa::TacacsConfig::is_empty")]
+    pub tacacs: crate::aaa::TacacsConfig,
     /// RADIUS-serverns MAC-adresser som får logga in utan 802.1X.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mac_accounts: Vec<MacAccount>,
@@ -1733,6 +1777,7 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            tacacs: Default::default(),
             mac_accounts: Vec::new(),
             ring_group: String::new(),
             roas: Vec::new(),
@@ -1767,6 +1812,10 @@ pub struct Account {
     /// VLAN som RADIUS-servern ger användaren. Bara för RADIUS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vlan: Option<u16>,
+    /// Nivå för administratörsinloggning på routrar och switchar, 0-15. Bara
+    /// för RADIUS; utan nivå går det inte att logga in på en enhet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
 }
 
 /// En utdelning på filservern.
@@ -1848,6 +1897,12 @@ pub struct Ssh {
     /// som inte redan har nivå 15.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub enable_secret: String,
+    /// `ip scp server enable`: running-config går att hämta och slå ihop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scp: bool,
+    /// Inloggning mot TACACS+ och RADIUS (se `crate::aaa`).
+    #[serde(default, skip_serializing_if = "crate::aaa::Aaa::is_empty")]
+    pub aaa: crate::aaa::Aaa,
 }
 
 impl Ssh {
@@ -1864,6 +1919,9 @@ pub struct SshUser {
     /// 15 ger `#` direkt, lägre ger `>` (som `username ... privilege N`).
     #[serde(default = "ssh_privilege", skip_serializing_if = "ssh_default_privilege")]
     pub privilege: u8,
+    /// Publika nycklar, OpenSSH-rader (se `crate::ssh::pubkey`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
 }
 
 fn ssh_privilege() -> u8 {

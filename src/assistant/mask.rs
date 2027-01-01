@@ -62,7 +62,14 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             f(&mut u.password);
         }
         f(&mut n.ssh.enable_secret);
+        for s in n.ssh.aaa.tacacs.iter_mut().chain(&mut n.ssh.aaa.radius) {
+            f(&mut s.key);
+        }
         for s in &mut n.ns.services {
+            f(&mut s.tacacs.key);
+            for u in &mut s.tacacs.users {
+                f(&mut u.password);
+            }
             for v in [
                 &mut s.db_password,
                 &mut s.ipsec_psk,
@@ -479,6 +486,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             isis,
             mpls,
             ssh,
+            service_tacacs,
             ..
         } = e
         else {
@@ -487,14 +495,41 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
-        if let Some(s) = ssh {
-            let keep = |v: &mut String, old: &str| {
-                if v.is_empty() || v == HIDDEN {
-                    *v = old.to_string();
+        let keep = |v: &mut String, old: &str| {
+            if v.is_empty() || v == HIDDEN {
+                *v = old.to_string();
+            }
+        };
+        if let Some(new) = service_tacacs {
+            let old = n.ns.services.iter().find(|s| crate::aaa::service::is_tacacs(s));
+            if let Some(old) = old.map(|s| &s.tacacs) {
+                keep(&mut new.key, &old.key);
+                for u in &mut new.users {
+                    if let Some(o) = old.users.iter().find(|o| o.name == u.name) {
+                        keep(&mut u.password, &o.password);
+                    }
                 }
-            };
+            }
+        }
+        if let Some(s) = ssh {
+            if let Some(aaa) = &mut s.aaa {
+                for (new, old) in [
+                    (&mut aaa.tacacs, &n.ssh.aaa.tacacs),
+                    (&mut aaa.radius, &n.ssh.aaa.radius),
+                ] {
+                    for server in new {
+                        if let Some(o) = old.iter().find(|o| o.name == server.name) {
+                            keep(&mut server.key, &o.key);
+                        }
+                    }
+                }
+            }
             for u in s.users.iter_mut().flatten() {
                 if let Some(o) = n.ssh.users.iter().find(|o| o.name == u.name) {
+                    // Den som bara har en nyckel har inget lösenord att behålla.
+                    if u.keys.is_empty() {
+                        u.keys = o.keys.clone();
+                    }
                     keep(&mut u.password, &o.password);
                 }
             }
@@ -612,6 +647,19 @@ pub(crate) mod tests {
         }];
         plant(&mut ssh.users[0].password);
         plant(&mut ssh.enable_secret);
+        ssh.aaa.new_model = true;
+        for list in [&mut ssh.aaa.tacacs, &mut ssh.aaa.radius] {
+            list.push(crate::aaa::Server {
+                name: "s".into(),
+                address: "10.0.0.5".into(),
+                ..Default::default()
+            });
+            plant(&mut list[0].key);
+        }
+        let tacacs = t.add_appliance(Appliance::Tacacsserver, [400.0, 500.0]);
+        let config = &mut t.node_mut(tacacs).unwrap().ns.services[0].tacacs;
+        plant(&mut config.key);
+        plant(&mut config.users[0].password);
         plant(&mut crate::k8s::cluster_mut(&mut t, "kluster").token);
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
@@ -738,9 +786,12 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 24] = [
+        const MASKED: [(&str, &str); 27] = [
             ("Ssh", "enable_secret"),
             ("SshUser", "password"),
+            ("Server", "key"),
+            ("TacacsConfig", "key"),
+            ("TacacsUser", "password"),
             ("IotConfig", "password"),
             ("PhoneConfig", "password"),
             ("Ssid", "password"),
@@ -767,9 +818,11 @@ pub(crate) mod tests {
         // Publika nycklar och BGP:s communities är inga hemligheter.
         // IoT-agentens inställningar byggs ur ritningen och sparas inte i den.
         // `Spec` är VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
-        const OPEN: [(&str, &str); 7] = [
+        const OPEN: [(&str, &str); 8] = [
             // En klients ändring, som `Edit`: maskeras där ändringar maskeras.
             ("SshSettings", "enable_secret"),
+            // Publika nycklar.
+            ("SshUser", "keys"),
             ("Spec", "password"),
             ("DeviceConfig", "password"),
             ("EngineConfig", "password"),
@@ -786,7 +839,8 @@ pub(crate) mod tests {
         let mut found = BTreeSet::new();
         let voip = std::fs::read_dir(src.join("voip")).unwrap();
         let iot = std::fs::read_dir(src.join("iot")).unwrap();
-        for file in std::fs::read_dir(&src).unwrap().chain(voip).chain(iot) {
+        let aaa = std::fs::read_dir(src.join("aaa")).unwrap();
+        for file in std::fs::read_dir(&src).unwrap().chain(voip).chain(iot).chain(aaa) {
             let file = file.unwrap().path();
             if file.extension().is_none_or(|e| e != "rs") {
                 continue;
@@ -957,6 +1011,27 @@ pub(crate) mod tests {
                 );
             }
         }
+        let hide_keys = |aaa: &crate::aaa::Aaa| {
+            let mut aaa = aaa.clone();
+            for s in aaa.tacacs.iter_mut().chain(&mut aaa.radius) {
+                s.key = HIDDEN.into();
+            }
+            serde_json::to_value(aaa).unwrap()
+        };
+        for n in &t.nodes {
+            for s in n.ns.services.iter().filter(|s| crate::aaa::service::is_tacacs(s)) {
+                let mut c = s.tacacs.clone();
+                c.key = HIDDEN.into();
+                for u in &mut c.users {
+                    u.password = HIDDEN.into();
+                }
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_device", "name": n.name,
+                        "service_tacacs": c}))
+                    .unwrap(),
+                );
+            }
+        }
         for n in t.nodes.iter().filter(|n| !n.ssh.is_empty()) {
             let users: Vec<_> = n
                 .ssh
@@ -966,7 +1041,7 @@ pub(crate) mod tests {
                 .collect();
             edits.push(
                 serde_json::from_value(serde_json::json!({"op": "set_device", "name": n.name,
-                    "ssh": {"users": users, "enable_secret": HIDDEN}}))
+                    "ssh": {"users": users, "enable_secret": HIDDEN, "aaa": hide_keys(&n.ssh.aaa)}}))
                 .unwrap(),
             );
         }

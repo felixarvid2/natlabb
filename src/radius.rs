@@ -82,8 +82,36 @@ pub fn clients(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
     out
 }
 
-/// `radiusd.conf`: bara inloggning med PEAP och MSCHAPv2.
-fn radiusd_conf(d: &str, nac: bool) -> String {
+/// Routrarna och switcharna som frågar servern på `n` vid inloggning över SSH
+/// (`aaa`), med alla sina adresser.
+pub fn admin_clients(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
+    if !n.ns.services.iter().any(is_radius) {
+        return Vec::new();
+    }
+    let mine = addresses(t, n);
+    let mut out = Vec::new();
+    for device in t.nodes.iter().filter(|d| crate::ssh::active(d)) {
+        let asks = device
+            .ssh
+            .aaa
+            .destinations()
+            .iter()
+            .any(|(a, _, udp)| *udp && mine.contains(a));
+        if asks {
+            out.extend(
+                crate::ssh::addresses(t, device.id)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, a)| (format!("aaa{}n{i}", device.id), a)),
+            );
+        }
+    }
+    out
+}
+
+/// `radiusd.conf`: inloggning med PEAP och MSCHAPv2, och med `admin` (någon
+/// användare har en nivå) PAP för administratörer på enheterna.
+fn radiusd_conf(d: &str, nac: bool, admin: bool) -> String {
     // Bara när en användare har ett VLAN eller det finns MAC-adresser: det
     // inre svaret ska med ut, och MAC-inloggningen (Call-Check) slås upp.
     let (pap, tunneled, mac, pap_auth) = if nac {
@@ -95,6 +123,23 @@ fn radiusd_conf(d: &str, nac: bool) -> String {
         )
     } else {
         ("", "", "", "")
+    };
+    // `always reject` finns inte utan distributionens moduler.
+    let pap = if admin {
+        "  pap {\n  }\n  always reject {\n    rcode = reject\n  }\n"
+    } else {
+        pap
+    };
+    let pap_auth = if admin {
+        "    Auth-Type PAP {\n      pap\n    }\n"
+    } else {
+        pap_auth
+    };
+    // Bara den som har en nivå släpps in på en enhet.
+    let device_login = if admin {
+        "    if (&User-Password && &Service-Type != Call-Check) {\n      update reply {\n        &Message-Authenticator := 0x00\n      }\n      files\n      if (!&reply:Service-Type) {\n        reject\n      }\n      pap\n    }\n"
+    } else {
+        ""
     };
     format!(
         "# Nätlabb: RADIUS-server (FreeRADIUS).\n\
@@ -155,6 +200,7 @@ fn radiusd_conf(d: &str, nac: bool) -> String {
          \x20     ok = return\n\
          \x20   }}\n\
          {mac}\
+         {device_login}\
          \x20 }}\n\
          \x20 authenticate {{\n\
          {pap_auth}\
@@ -220,6 +266,12 @@ pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
     // Utan någon klient vägrar FreeRADIUS starta, så noden själv finns alltid.
     let mut all = vec![("local".to_string(), Ipv4Addr::LOCALHOST)];
     all.extend(clients(t, n));
+    // En adress får bara stå en gång.
+    for (name, ip) in admin_clients(t, n) {
+        if !all.iter().any(|c| c.1 == ip) {
+            all.push((name, ip));
+        }
+    }
     for (name, ip) in all {
         clients_conf.push_str(&client_block(&name, ip, secret));
     }
@@ -229,12 +281,24 @@ pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
             "{name} NT-Password := 0x{}\n",
             crate::fileserver::nt_hash(password)
         ));
-        let vlan = s
-            .accounts
-            .iter()
-            .find(|a| a.name.trim() == name)
-            .and_then(|a| a.vlan);
-        users.push_str(&vlan_reply(vlan));
+        let account = s.accounts.iter().find(|a| a.name.trim() == name);
+        let mut reply = vlan_reply(account.and_then(|a| a.vlan));
+        if let Some(level) = account.and_then(|a| a.level) {
+            let level = level.min(15);
+            let service = if level == 15 {
+                "Administrative-User"
+            } else {
+                "NAS-Prompt-User"
+            };
+            if !reply.is_empty() {
+                reply.truncate(reply.trim_end().len());
+                reply.push_str(",\n");
+            }
+            reply.push_str(&format!(
+                "\tService-Type := {service},\n\tCisco-AVPair := \"shell:priv-lvl={level}\"\n"
+            ));
+        }
+        users.push_str(&reply);
     }
     // MAC-adresserna: bara tolv hexsiffror och ett kontrollerat tal skrivs.
     for m in s.mac_accounts.iter().take(crate::nac::MAX_MAC_ACCOUNTS) {
@@ -246,7 +310,14 @@ pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
         }
     }
     [
-        ("radiusd.conf", radiusd_conf(&d, crate::nac::server_uses(s))),
+        (
+            "radiusd.conf",
+            radiusd_conf(
+                &d,
+                crate::nac::server_uses(s),
+                s.accounts.iter().any(|a| a.level.is_some()),
+            ),
+        ),
         ("clients.conf", clients_conf),
         ("users", users),
         // FreeRADIUS kräver en egen ordlista i raddb, även en tom.
@@ -275,7 +346,9 @@ pub fn content_ok(dir: &str, name: &str, content: &str) -> bool {
         return false;
     };
     match name {
-        "radiusd.conf" => [false, true].iter().any(|nac| radiusd_conf(dir, *nac) == text),
+        "radiusd.conf" => [(false, false), (true, false), (false, true), (true, true)]
+            .iter()
+            .any(|(nac, admin)| radiusd_conf(dir, *nac, *admin) == text),
         "clients.conf" => clients_file_ok(&text),
         _ => true,
     }

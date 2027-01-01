@@ -1915,6 +1915,21 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             painter.line_segment([tip, tip + vec2(0.0, s * 0.06)], st);
             painter.line_segment([tip - vec2(s * 0.05, 0.0), tip + vec2(-s * 0.05, s * 0.045)], st);
         }
+        Appliance::Tacacsserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En sköld på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let half = s * 0.09;
+            let pts = vec![
+                pos2(c.x - half, c.y - s * 0.09),
+                pos2(c.x + half, c.y - s * 0.09),
+                pos2(c.x + half, c.y + s * 0.01),
+                pos2(c.x, c.y + s * 0.1),
+                pos2(c.x - half, c.y + s * 0.01),
+            ];
+            painter.add(Shape::closed_line(pts, Stroke::new((s * 0.035).max(1.0), color)));
+        }
         Appliance::Linuxrouter => {
             // En router med en sköld: routing, NAT och brandvägg i en enhet.
             paint_icon(painter, rect, NodeKind::Router, color);

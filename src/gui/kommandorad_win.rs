@@ -115,7 +115,7 @@ impl Tab {
                 Ok(Reply::Save) => return Some(Effect::Save),
                 Ok(Reply::Close) => return Some(Effect::Close),
                 // Bara SSH-sessioner får frågan om lösenord.
-                Ok(Reply::Enable) => {}
+                Ok(Reply::Enable | Reply::Accounting) => {}
             }
         }
         None

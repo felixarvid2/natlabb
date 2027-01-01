@@ -16,6 +16,7 @@ fn user(name: &str, password: &str, privilege: u8) -> SshUser {
         name: name.into(),
         password: password.into(),
         privilege,
+        ..SshUser::default()
     }
 }
 
@@ -24,6 +25,7 @@ fn on(users: Vec<SshUser>) -> Ssh {
         enabled: true,
         users,
         enable_secret: String::new(),
+        ..Ssh::default()
     }
 }
 
@@ -512,6 +514,8 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         name,
         users: vec![user("admin", "hemligt123", 15)],
         enable_secret: String::new(),
+        scp: true,
+        aaa: Default::default(),
     };
     let config = Config {
         lab: "test".into(),
@@ -767,4 +771,580 @@ fn vardnyckeln_overlever_ett_nytt_namn_pa_labbet() {
     keys::renamed(&dir, "osparat", "eget");
     assert_eq!(own, print("eget", 1));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn keypair(seed: u8) -> russh::keys::ssh_key::PrivateKey {
+    russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]).into()
+}
+
+fn public(seed: u8, comment: &str) -> String {
+    let line = keypair(seed).public_key().to_openssh().unwrap();
+    super::pubkey::parse(&format!("{line} {comment}")).unwrap()
+}
+
+#[test]
+fn publika_nycklar_tolkas_strikt() {
+    let line = public(1, "anna@dator");
+    assert!(line.starts_with("ssh-ed25519 "));
+    assert!(line.ends_with(" anna@dator"));
+    assert!(super::pubkey::ok(&line));
+    assert!(super::pubkey::fingerprint(&line).starts_with("SHA256:"));
+    // Kommentaren kan inte bära styrtecken eller citattecken.
+    let dirty = super::pubkey::parse(&format!("{line} \x1b[2J\"`$x")).unwrap();
+    assert!(!dirty.contains(['\x1b', '"', '`', '$']), "{dirty}");
+    for bad in [
+        "",
+        "ssh-ed25519",
+        "ssh-ed25519 inte-base64",
+        "ssh-dss AAAAB3NzaC1kc3M=",
+        "command=\"/bin/sh\" ssh-ed25519 AAAA",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+    ] {
+        assert!(super::pubkey::parse(bad).is_err(), "{bad}");
+    }
+    // Typen i raden måste vara nyckelns.
+    let data = line.split_whitespace().nth(1).unwrap();
+    assert!(super::pubkey::parse(&format!("ssh-rsa {data}")).is_err());
+}
+
+#[test]
+fn loggen_maskerar_hemligheter() {
+    let mask = |l: &str| super::audit::mask(Some(l), l);
+    for (line, secret) in [
+        ("username x secret abc123", "abc123"),
+        ("username x privilege 15 password abc123", "abc123"),
+        ("enable secret abc123", "abc123"),
+        ("snmp-server community abc123 ro", "abc123"),
+        ("neighbor 10.0.0.1 password abc123", "abc123"),
+        ("ip ospf message-digest-key 1 md5 abc123", "abc123"),
+        ("key abc123", "abc123"),
+        ("crypto isakmp key abc123 address 10.0.0.2", "abc123"),
+        ("wpa-psk ascii abc123", "abc123"),
+    ] {
+        assert!(!mask(line).contains(secret), "{}", mask(line));
+        // Även felstavat, då bara ett känt första ord behålls.
+        assert!(!super::audit::mask(None, line).contains(secret));
+    }
+    assert_eq!(
+        mask("aaa authentication login default group tacacs+ local"),
+        "aaa authentication login default group tacacs+ local"
+    );
+    assert_eq!(mask("show running-config"), "show running-config");
+    assert_eq!(super::audit::mask(None, "hemligt123"), "***");
+    assert_eq!(super::audit::time_text(1_798_761_599), "2026-12-31 23:59:59");
+}
+
+#[test]
+fn loggfilen_lases_tillbaka() {
+    use super::audit::{Log, Outcome, Record};
+    let dir = std::env::temp_dir().join(format!("natlabb-audit-{}", std::process::id()));
+    let file = super::audit::file(&dir, "lab-1");
+    let record = Record {
+        time: 1,
+        device: "r1".into(),
+        user: "anna".into(),
+        peer: "10.0.0.2".into(),
+        command: "show clock".into(),
+        outcome: Outcome::Denied,
+        detail: String::new(),
+    };
+    Log::open(Some(file.clone())).add(record.clone());
+    let again = Log::open(Some(file.clone()));
+    assert_eq!(again.entries().back(), Some(&record));
+    assert!(record.matches("ANNA") && !record.matches("bob"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+struct Virtual {
+    written: Vec<u8>,
+}
+
+impl super::scp::Files for Virtual {
+    fn read(&mut self, name: super::scp::Name) -> Result<Vec<u8>, String> {
+        Ok(format!("! {}\n", name.text()).into_bytes())
+    }
+    fn write(&mut self, _: super::scp::Name, data: &[u8]) -> Result<(), String> {
+        self.written = data.to_vec();
+        Ok(())
+    }
+}
+
+#[test]
+fn bara_de_tva_filnamnen() {
+    use super::scp::{Name, command, name};
+    assert_eq!(name("running-config"), Some(Name::Running));
+    assert_eq!(name("/startup-config"), Some(Name::Startup));
+    for bad in [
+        "/etc/passwd",
+        "../running-config",
+        "//running-config",
+        "running-config/",
+        "./../startup-config",
+        "",
+    ] {
+        assert_eq!(name(bad), None, "{bad}");
+    }
+    assert_eq!(command("scp -f running-config"), Some(Ok((false, Name::Running))));
+    assert_eq!(
+        command("scp -t -- /running-config"),
+        Some(Ok((true, Name::Running)))
+    );
+    for bad in [
+        "scp -r -f running-config",
+        "scp -f /etc/shadow",
+        "scp -f running-config x",
+        "scp running-config",
+    ] {
+        assert!(command(bad).unwrap().is_err(), "{bad}");
+    }
+    assert_eq!(command("show clock"), None);
+}
+
+#[test]
+fn sftp_ger_bara_virtuella_filer_och_haller_taken() {
+    use super::scp::{FILE_MAX, Sftp};
+    let packet = |kind: u8, body: &[u8]| {
+        let mut p = ((body.len() + 1) as u32).to_be_bytes().to_vec();
+        p.push(kind);
+        p.extend(body);
+        p
+    };
+    let string = |s: &[u8]| {
+        let mut v = (s.len() as u32).to_be_bytes().to_vec();
+        v.extend(s);
+        v
+    };
+    let mut files = Virtual { written: Vec::new() };
+    let mut sftp = Sftp::default();
+    let mut replies: Vec<Vec<u8>> = Vec::new();
+    let mut send = |sftp: &mut Sftp, files: &mut Virtual, p: Vec<u8>| {
+        replies.clear();
+        let open = sftp.feed(&p, files, &mut |r| replies.push(r));
+        (
+            open,
+            replies.first().map_or(0, |r| r[4]),
+            replies.first().cloned(),
+        )
+    };
+    assert_eq!(send(&mut sftp, &mut files, packet(1, &[0, 0, 0, 3])).1, 2);
+    let open = |path: &str, flags: u32| {
+        let mut b = 9u32.to_be_bytes().to_vec();
+        b.extend(string(path.as_bytes()));
+        b.extend(flags.to_be_bytes());
+        b.extend(0u32.to_be_bytes());
+        packet(3, &b)
+    };
+    // Okänt namn och skrivning av startup-config nekas.
+    assert_eq!(send(&mut sftp, &mut files, open("/etc/passwd", 1)).1, 101);
+    assert_eq!(send(&mut sftp, &mut files, open("startup-config", 2)).1, 101);
+    let handle = send(&mut sftp, &mut files, open("running-config", 2)).2.unwrap();
+    assert_eq!(handle[4], 102);
+    let handle = handle[9..].to_vec();
+    let write = |offset: u64, data: &[u8]| {
+        let mut b = 9u32.to_be_bytes().to_vec();
+        b.extend(&handle);
+        b.extend(offset.to_be_bytes());
+        b.extend(string(data));
+        packet(6, &b)
+    };
+    assert_eq!(send(&mut sftp, &mut files, write(0, b"hostname a\n")).1, 101);
+    let mut close = 9u32.to_be_bytes().to_vec();
+    close.extend(&handle);
+    send(&mut sftp, &mut files, packet(4, &close));
+    assert_eq!(files.written, b"hostname a\n");
+    // Förbi taket: inget slås ihop.
+    files.written.clear();
+    let second = send(&mut sftp, &mut files, open("running-config", 2)).2.unwrap();
+    let mut b = 9u32.to_be_bytes().to_vec();
+    b.extend(&second[9..]);
+    b.extend((FILE_MAX as u64).to_be_bytes());
+    b.extend(string(b"x"));
+    send(&mut sftp, &mut files, packet(6, &b));
+    let mut close = 9u32.to_be_bytes().to_vec();
+    close.extend(&second[9..]);
+    send(&mut sftp, &mut files, packet(4, &close));
+    assert!(files.written.is_empty());
+    // Ett för långt paket stänger.
+    assert!(!send(&mut sftp, &mut files, u32::MAX.to_be_bytes().to_vec()).0);
+    // Skräp ger ingen panik.
+    let mut seed = 99u64;
+    for _ in 0..3000 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let len = (seed % 60) as usize;
+        let body: Vec<u8> = (0..len).map(|i| (seed >> (i % 56)) as u8).collect();
+        let mut s = Sftp::default();
+        let _ = s.feed(&packet((seed % 22) as u8, &body), &mut files, &mut |_| {});
+    }
+}
+
+/// Kör `command` och ger utskriften och utgångsstatusen. `input` skickas först.
+async fn exec(c: russh::client::Handle<Client>, command: &str, input: &[u8]) -> (Vec<u8>, Option<u32>) {
+    let mut channel = c.channel_open_session().await.unwrap();
+    channel.exec(true, command).await.unwrap();
+    if !input.is_empty() {
+        channel.data(input).await.unwrap();
+    }
+    let (mut out, mut status) = (Vec::new(), None);
+    let all = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                russh::ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    });
+    all.await.expect("kanalen stängdes inte");
+    // Lämna platsen till nästa session.
+    let _ = c.disconnect(russh::Disconnect::ByApplication, "", "").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (out, status)
+}
+
+async fn key_login(port: u16, user: &str, seed: u8) -> Option<russh::client::Handle<Client>> {
+    let mut c = connect(port).await;
+    let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(keypair(seed)), None);
+    let ok = c
+        .authenticate_publickey(user, key)
+        .await
+        .is_ok_and(|r| r.success());
+    ok.then_some(c)
+}
+
+#[test]
+fn nyckel_scp_och_logg_mot_servern() {
+    let state = std::env::temp_dir().join(format!("natlabb-sshkey-{}", std::process::id()));
+    let name = format!("nyckel{}", std::process::id());
+    let (mut t, r1, _) = lab();
+    t.node_mut(r1).unwrap().name = name.clone();
+    let mut admin = user("admin", "", 15);
+    admin.keys = vec![public(1, "a")];
+    let mut low = user("lag", "", 1);
+    low.keys = vec![public(3, "")];
+    t.node_mut(r1).unwrap().ssh = on(vec![admin.clone(), low.clone()]);
+    let (broker, asks) = Broker::new(Box::new(|| {}));
+    broker.set_view(&t, None, None);
+    let edits = Arc::new(Mutex::new(Vec::<Edit>::new()));
+    let seen = edits.clone();
+    std::thread::spawn(move || {
+        for ask in asks {
+            if let server::Ask::Apply { edits, reply, .. } = ask {
+                seen.lock().unwrap().extend(edits);
+                let _ = reply.send(Ok(String::new()));
+            }
+        }
+    });
+    let server = Server::start(broker.clone(), state.clone()).unwrap();
+    // SAFETY: getuid har inga förutsättningar.
+    let uid = unsafe { libc::getuid() };
+    let device = DeviceCfg {
+        node: r1,
+        name,
+        users: vec![admin, low],
+        enable_secret: String::new(),
+        scp: true,
+        aaa: Default::default(),
+    };
+    let config = Config {
+        lab: "test".into(),
+        uid,
+        devices: vec![device],
+    };
+    let served = server.set(config.clone());
+    let port = served.ports[&r1];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        assert!(key_login(port, "admin", 2).await.is_none(), "fel nyckel");
+        assert!(key_login(port, "annan", 1).await.is_none(), "fel namn");
+        // Ett tomt lösenord öppnar aldrig en användare med bara nyckel.
+        let mut empty = connect(port).await;
+        assert!(!empty.authenticate_password("admin", "").await.unwrap().success());
+
+        // scp -f: hämta running-config.
+        let c = key_login(port, "admin", 1).await.expect("rätt nyckel");
+        let (out, status) = exec(c, "scp -f running-config", &[0, 0, 0]).await;
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.starts_with("C0600 "), "{out}");
+        assert!(
+            out.contains("hostname ") && out.contains("ip ssh pubkey-chain"),
+            "{out}"
+        );
+        assert_eq!(status, Some(0));
+        // Andra filer finns inte.
+        let c = key_login(port, "admin", 1).await.unwrap();
+        let (out, status) = exec(c, "scp -f /etc/passwd", &[]).await;
+        assert!(!String::from_utf8_lossy(&out).contains("root:"));
+        assert_eq!(status, Some(1));
+        // scp -t: slå ihop, samma väg som kommandoraden.
+        let file = b"hostname kant\n";
+        let mut input = format!("C0600 {} running-config\n", file.len()).into_bytes();
+        input.extend(file);
+        input.push(0);
+        let c = key_login(port, "admin", 1).await.unwrap();
+        let (out, status) = exec(c, "scp -t running-config", &input).await;
+        assert_eq!(status, Some(0), "{}", String::from_utf8_lossy(&out));
+        assert_eq!(edits.lock().unwrap().len(), 1);
+        // Utan nivå 15 finns ingen scp.
+        let c = key_login(port, "lag", 3).await.unwrap();
+        assert_eq!(exec(c, "scp -f running-config", &[0, 0, 0]).await.1, Some(1));
+
+        // SFTP-delsystemet svarar.
+        let c = key_login(port, "admin", 1).await.unwrap();
+        let mut channel = c.channel_open_session().await.unwrap();
+        channel.request_subsystem(true, "sftp").await.unwrap();
+        channel.data(&[0, 0, 0, 5, 1, 0, 0, 0, 3][..]).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match channel.wait().await {
+                    Some(russh::ChannelMsg::Data { data }) => break data.to_vec(),
+                    Some(_) => {}
+                    None => break Vec::new(),
+                }
+            }
+        });
+        assert_eq!(reply.await.unwrap(), [0, 0, 0, 5, 2, 0, 0, 0, 3]);
+
+        // En hemlighet som skrivs står inte i loggen.
+        let c = key_login(port, "admin", 1).await.unwrap();
+        exec(c, "conf t\nusername eva secret jattehemligt", &[]).await;
+    });
+    let log = broker.audit();
+    let log = log.lock().unwrap();
+    let text: Vec<String> = log.entries().iter().map(|r| r.line()).collect();
+    let text = text.join("\n");
+    assert!(!text.contains("jattehemligt"), "{text}");
+    assert!(text.contains("username eva secret ***"), "{text}");
+    assert!(text.contains("admin@127.0.0.1"), "{text}");
+    assert!(text.contains("copy scp running-config"), "{text}");
+    // Loggen får inte vara låst när servern stängs: sessionerna skriver i den.
+    drop(log);
+    drop(server);
+    let _ = std::fs::remove_dir_all(state);
+}
+
+#[test]
+fn aaa_relaet_och_tacacs_planeras_och_far_koras() {
+    let t = (crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "aaa")
+        .unwrap()
+        .build)();
+    let up = plan::diff_plan(&Topology::default(), &t, &opts());
+    for c in up.cmds() {
+        crate::allow::check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+    }
+    let v = lines(&up);
+    for r in ["r1", "r2"] {
+        assert!(
+            v.iter()
+                .any(|l| l.contains(AAA_COMMAND) && l.ends_with(&format!("{r} 1000 tcp:10.70.0.10:49"))),
+            "{v:?}"
+        );
+    }
+    assert!(v.iter().any(|l| l.contains("tacacs-server")), "{v:?}");
+    // Nyckeln och lösenorden syns inte i förhandsgranskningen.
+    assert!(
+        v.iter()
+            .all(|l| !l.contains("natlabb-nyckel") && !l.contains("anna-natlabb"))
+    );
+    let mut marked = up.clone();
+    crate::annotate::annotate(&mut marked, &[&t], None);
+    for c in marked
+        .cmds()
+        .filter(|c| c.argv.iter().any(|a| a == AAA_COMMAND || a == "tacacs-server"))
+    {
+        assert!(c.undo.is_some(), "{:?}", c.argv);
+    }
+
+    // En annan server byter bara AAA-reläet: port 22 lever kvar.
+    let mut moved = t.clone();
+    let r1 = moved.nodes.iter().find(|n| n.name == "r1").unwrap().id;
+    moved.node_mut(r1).unwrap().ssh.aaa.tacacs[0].address = "10.70.0.11".into();
+    let diff = lines(&plan::diff_plan(&t, &moved, &opts()));
+    assert!(diff.iter().any(|l| l.contains("tcp:10.70.0.11:49")), "{diff:?}");
+    assert!(
+        !diff
+            .iter()
+            .any(|l| l.contains("ssh-rela") || l.contains("netns add")),
+        "{diff:?}"
+    );
+    // Utan server stoppas reläet.
+    moved.node_mut(r1).unwrap().ssh.aaa = Default::default();
+    let diff = lines(&plan::diff_plan(&t, &moved, &opts()));
+    assert!(diff.iter().any(|l| l.contains("/r1/aaa/service.pid")), "{diff:?}");
+    assert!(!diff.iter().any(|l| l.contains(AAA_COMMAND)), "{diff:?}");
+
+    let exe = crate::rstpd::exe();
+    let ok = |v: &[&str]| {
+        let argv: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+        crate::allow::check(&argv).is_ok()
+    };
+    let dir = aaa_relay_dir("r1");
+    let relay = |dir: &str, device: &str, uid: &str, to: &str| {
+        ok(&[
+            "ip",
+            "netns",
+            "exec",
+            "r1",
+            &exe,
+            AAA_COMMAND,
+            dir,
+            device,
+            uid,
+            to,
+        ])
+    };
+    assert!(relay(&dir, "r1", "1000", "tcp:10.0.0.9:49"));
+    assert!(relay(&dir, "r1", "1000", "udp:10.0.0.9:1812"));
+    assert!(!relay(&dir, "r1", "0", "tcp:10.0.0.9:49"));
+    assert!(!relay("/etc", "r1", "1000", "tcp:10.0.0.9:49"));
+    assert!(!relay(&dir, "../r1", "1000", "tcp:10.0.0.9:49"));
+    assert!(!relay(&dir, "r1", "1000", "tcp:127.0.0.1:49"));
+    assert!(!relay(&dir, "r1", "1000", "unix:/etc/x"));
+    // Utan namnrymd aldrig.
+    assert!(!ok(&[&exe, AAA_COMMAND, &dir, "r1", "1000", "tcp:10.0.0.9:49"]));
+    let svc = crate::services::paths("tacacs1", 0).dir;
+    assert!(ok(&[
+        "ip",
+        "netns",
+        "exec",
+        "tacacs1",
+        &exe,
+        "tacacs-server",
+        &svc
+    ]));
+    assert!(!ok(&[
+        "ip",
+        "netns",
+        "exec",
+        "tacacs1",
+        &exe,
+        "tacacs-server",
+        "/etc"
+    ]));
+    assert!(!ok(&[&exe, "tacacs-server", &svc]));
+    let script = crate::aaa::service::setup_script();
+    let setup =
+        |dir: &str, content: &str| ok(&["sh", "-c", script, crate::aaa::service::SETUP_NAME, dir, content]);
+    assert!(setup(&svc, &crate::services::base64("{\"key\":\"k\"}")));
+    assert!(!setup(&svc, &crate::services::base64("inte json")));
+    assert!(!setup("/etc", &crate::services::base64("{}")));
+}
+
+#[test]
+fn aaa_och_nycklar_pa_kommandoraden_och_runt_running_config() {
+    let (mut t, r1, _) = lab();
+    let key = public(5, "eva@dator");
+    let lines = [
+        "enable",
+        "configure terminal",
+        "aaa new-model",
+        "tacacs server t1",
+        "address ipv4 10.0.0.9",
+        "port 4949",
+        "key delad-nyckel",
+        "radius server r1",
+        "address ipv4 10.0.0.8 auth-port 1645 acct-port 1646",
+        "key annan-nyckel",
+        "aaa group server tacacs+ g1",
+        "server name t1",
+        "aaa authentication login default group g1 group radius local",
+        "aaa authorization exec default group tacacs+ local",
+        "aaa authorization commands 15 default group g1 local",
+        "aaa accounting exec default start-stop group tacacs+",
+        "aaa accounting commands 15 default start-stop group g1",
+        "ip scp server enable",
+        "ip ssh pubkey-chain",
+        "username eva",
+        "key-string",
+        &key,
+        "exit",
+        "end",
+    ];
+    let run = |t: &mut Topology, lines: &[&str]| {
+        let mut s = ios::Session::new(r1);
+        for line in lines {
+            let ctx = ios::Context { topo: t, built: None };
+            match s.execute(ctx, line) {
+                Ok(ios::Reply::Edits { edits, note }) => *t = ios::apply(t, &edits, &note).unwrap().0,
+                Ok(_) => {}
+                Err(e) => panic!("{line}: {}", e.render(0)),
+            }
+        }
+    };
+    run(&mut t, &lines);
+    let ssh = t.node(r1).unwrap().ssh.clone();
+    assert!(ssh.scp && ssh.aaa.new_model);
+    assert_eq!(ssh.aaa.tacacs[0].port, 4949);
+    assert_eq!(ssh.aaa.radius[0].port, 1645);
+    assert_eq!(
+        ssh.users.iter().find(|u| u.name == "eva").unwrap().keys,
+        vec![key]
+    );
+    assert!(
+        ssh.aaa.problems().is_empty() && ssh.aaa.login == ["g1", "radius", "local"],
+        "{:?}",
+        ssh.aaa
+    );
+
+    // Running-config visar inga nycklar, och går att klistra tillbaka.
+    let config = ios::running_config(&t, r1);
+    assert!(
+        !config.contains("delad-nyckel") && !config.contains("annan-nyckel"),
+        "{config}"
+    );
+    let mut again = t.clone();
+    let mut back = vec!["enable", "configure terminal"];
+    back.extend(
+        config
+            .lines()
+            .filter(|l| !l.contains(crate::assistant::mask::HIDDEN) && l.trim() != "end"),
+    );
+    run(&mut again, &back);
+    assert_eq!(again.node(r1).unwrap().ssh, ssh);
+
+    // Byts lösenordet finns nyckeln kvar; en privat nyckel nekas.
+    run(&mut t, &["enable", "conf t", "username eva secret nytt-losen"]);
+    assert_eq!(
+        t.node(r1)
+            .unwrap()
+            .ssh
+            .users
+            .iter()
+            .find(|u| u.name == "eva")
+            .unwrap()
+            .keys
+            .len(),
+        1
+    );
+    let mut s = ios::Session::new(r1);
+    for line in [
+        "enable",
+        "conf t",
+        "ip ssh pubkey-chain",
+        "username eva",
+        "key-string",
+    ] {
+        let ctx = ios::Context {
+            topo: &t,
+            built: None,
+        };
+        assert!(s.execute(ctx, line).is_ok(), "{line}");
+    }
+    let ctx = ios::Context {
+        topo: &t,
+        built: None,
+    };
+    assert!(s.execute(ctx, "-----BEGIN OPENSSH PRIVATE KEY-----").is_err());
 }

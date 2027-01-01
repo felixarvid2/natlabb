@@ -114,6 +114,7 @@ pub(super) fn close(_: &mut Env, _: &[String]) -> R {
 pub(super) fn exit(e: &mut Env, _: &[String]) -> R {
     e.s.mode = match e.s.mode {
         Mode::Config => Mode::Priv,
+        Mode::PubkeyUser(_) => Mode::PubkeyChain,
         _ => Mode::Config,
     };
     leave_notes(e)

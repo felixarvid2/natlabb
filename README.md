@@ -2071,6 +2071,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | span | Portspegling till en IDS: en switch kopierar en dators trafik till en IDS utan adress, nät 10.70.0.0/24 |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | natatkomst | Nätåtkomst efter användare: två datorer med 802.1X i var sitt VLAN, en skrivare med MAC-inloggning och en okänd dator i gäst-VLAN, se [Nätåtkomst efter användare](#nätåtkomst-efter-användare) |
+| aaa | Administratörsinloggning med TACACS+: två routrar, en administratörsdator och en TACACS+-server med grupperna admin och drift (drift får bara `show`), se [Inloggning mot TACACS+ och RADIUS](#inloggning-mot-tacacs-och-radius) |
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
@@ -2425,6 +2426,40 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `crypto key generate rsa` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
 | `crypto key generate rsa modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
 | `crypto key generate rsa general-keys modulus <num>` | config | båda | Ingen verkan: Nätlabb skapar värdnycklarna |
+| `username <name> privilege <num>` | config | båda | Nivån för en användare med nyckel |
+| `ip ssh pubkey-chain` | config | båda | Publika nycklar för SSH |
+| `username <name>` | ssh-pubkey-chain | båda | Användaren vars nycklar ställs in |
+| `no username <name>` | ssh-pubkey-chain | båda | Ta bort användarens nycklar |
+| `key-string` | ssh-pubkey-user | båda | Klistra in en publik nyckel, sedan exit |
+| `no key-string` | ssh-pubkey-user | båda | Ta bort användarens nycklar |
+| `ip scp server enable` | config | båda | scp av running-config |
+| `no ip scp server enable` | config | båda | Ingen scp |
+| `aaa new-model` | config | båda | Slå på AAA |
+| `no aaa new-model` | config | båda | Stäng av AAA och ta bort dess inställningar |
+| `tacacs server <name>` | config | båda | En TACACS+-server |
+| `no tacacs server <name>` | config | båda | Ta bort servern |
+| `radius server <name>` | config | båda | En RADIUS-server |
+| `no radius server <name>` | config | båda | Ta bort servern |
+| `address ipv4 <ip>` | config-server | båda | Serverns adress |
+| `address ipv4 <ip> auth-port <num> acct-port <num>` | config-server | båda | Adress och portar (RADIUS) |
+| `port <num>` | config-server | båda | Serverns port |
+| `key <line>` | config-server | båda | Den delade nyckeln |
+| `aaa group server {tacacs+\|radius} <name>` | config | båda | En grupp av servrar |
+| `no aaa group server {tacacs+\|radius} <name>` | config | båda | Ta bort gruppen |
+| `server name <name>` | config-sg | båda | Servern i gruppen |
+| `aaa authentication login default <line>` | config | båda | Var inloggningen prövas |
+| `no aaa authentication login default` | config | båda | Bara lokala användare |
+| `aaa authorization exec default <line>` | config | båda | Var nivån bestäms |
+| `no aaa authorization exec default` | config | båda | Ingen prövning av nivån |
+| `aaa authorization commands <num> default <line>` | config | båda | Var kommandon prövas |
+| `no aaa authorization commands <num> default` | config | båda | Ingen prövning av kommandon |
+| `aaa accounting exec default start-stop group <name>` | config | båda | Bokför inloggningar |
+| `no aaa accounting exec default` | config | båda | Bokför inte inloggningar |
+| `aaa accounting commands <num> default start-stop group <name>` | config | båda | Bokför kommandon |
+| `no aaa accounting commands <num> default` | config | båda | Bokför inte kommandon |
+| `show aaa servers` | >, # | båda | AAA-servrarna |
+| `show accounting` | >, # | båda | Loggen över vem som körde vad (SSH) |
+| `show ip ssh pubkey-chain` | >, # | båda | Publika nycklar |
 | `ip address <ip> <ip> [secondary]` | config-if | router | Adress och nätmask |
 | `no ip address` | config-if | router | Ta bort IPv4-adresserna |
 | `ipv6 address <prefix6>` | config-if | router | IPv6-adress med prefix |
@@ -2616,9 +2651,65 @@ Klienten frågar om värdnyckeln första gången; den sparas per labb och enhet 
 
 **Ändringar** går samma väg som i fönstret: in i ritningen (ett ångra-steg per konfigurationsblock) och byggs i nätet. Statiska rutter läggs om utan att sessionen märker det. En ändring som bygger om själva enheten (eller kabeln sessionen går genom) bryter anslutningen. Bygger den om mycket, som ett namnbyte på en router med många kablar, frågar fönstret som vanligt först; klienten får besked direkt. Sitter enheten i ett nät som når datorns riktiga nät, eller är ändringen riskfylld, måste den godkännas i fönstret (och nekas av `ssh-server`). `write memory` sparar labbfilen.
 
-**Skydd.** Avstängt tills du slår på det. Bara lösenord, med två sekunders väntan efter fel, utelåsning efter fem fel från en adress (trettio på enheten) i fem minuter, högst fem sessioner per enhet, 30 sekunder att logga in och tio minuters tystnad. Ingen portvidarebefordran, agent, X11, sftp eller miljö. En session ändrar bara sin egen enhet. Reläet i enhetens namnrymd kör inte som root och kopierar bara byte; protokollet tolkas i Nätlabbs vanliga process. Inloggningar loggas i fliken Logg och till enhetens loggserver. Lösenorden står i labbfilen (dolda i utskrifter, rapporter och för assistenten): dela inte filen om de är hemliga.
+**Skydd.** Avstängt tills du slår på det. Lösenord eller publik nyckel, med två sekunders väntan efter fel lösenord, utelåsning efter fem fel från en adress (trettio på enheten) i fem minuter, högst fem sessioner per enhet, 30 sekunder att logga in och tio minuters tystnad. Ingen portvidarebefordran, agent, X11 eller miljö, och inget skal eller filsystem: av sftp finns bara de två konfigurationsfilerna (se nedan). En session ändrar bara sin egen enhet. Reläet i enhetens namnrymd kör inte som root och kopierar bara byte; protokollet tolkas i Nätlabbs vanliga process. Inloggningar loggas i fliken Logg och till enhetens loggserver. Lösenorden står i labbfilen (dolda i utskrifter, rapporter och för assistenten): dela inte filen om de är hemliga.
 
-**Saknas.** Nycklar i stället för lösenord, `scp`, `loopback`-gränssnitt, enheter på andra datorer i ett delat labb, och SSH följer inte med till containerlab eller Ansible-exporten. `show version` säger ärligt att det är Nätlabb, så `ansible_net_model` är tom. `ios_facts` får inga IPv6-adresser.
+**Saknas.** `loopback`-gränssnitt, enheter på andra datorer i ett delat labb, och SSH följer inte med till containerlab eller Ansible-exporten. `show version` säger ärligt att det är Nätlabb, så `ansible_net_model` är tom. `ios_facts` får inga IPv6-adresser.
+
+### Nycklar i stället för lösenord
+
+En användare kan ha upp till fyra publika nycklar: ed25519, ecdsa eller RSA på minst 2048 bitar (med SHA-2; `ssh-rsa` med SHA-1 och DSA godtas inte). Lösenordet får då lämnas tomt, och ett tomt lösenord öppnar aldrig något. Klistra in raden eller välj `.pub`-filen i inspektorn, som visar fingeravtrycket (SHA256), eller skriv på kommandoraden:
+
+```
+ip ssh pubkey-chain
+ username anna
+  key-string
+   ssh-ed25519 AAAA... anna@dator
+  exit
+```
+
+`no key-string` under användaren tar bort nycklarna. Raderna tolkas strikt och skrivs om (kommentaren rensas); något som liknar en privat nyckel nekas. Nycklarna ingår i godkännandet: en fil som lägger till en nyckel måste godkännas som ett nytt lösenord.
+
+### Kopiera konfigurationen med scp
+
+`ip scp server enable` (av från början, även i inspektorn) slår på det för användare på nivå 15:
+
+```
+scp anna@10.70.0.1:running-config r1.cfg
+scp r1.cfg anna@10.70.0.1:running-config
+scp anna@10.70.0.1:startup-config .
+```
+
+Både dagens `scp` (SFTP) och `scp -O` fungerar. Det finns bara de två namnen: inga filer på datorn nås, och kataloger, listning och rekursiv kopiering stöds inte. `running-config` är samma text som `show running-config`, alltså utan lösenord och nycklar till servrar. En fil som skickas till `running-config` slås ihop rad för rad genom kommandoraden, med samma kontroller och godkännanden; rader med dolda hemligheter hoppas över och `end` avslutar. `startup-config` går bara att läsa. Taket är 256 KiB och 5000 rader. En rad som nekas stoppar inte de andra, precis som när man klistrar in.
+
+### Inloggning mot TACACS+ och RADIUS
+
+Lägg till tjänsten **TACACS+** på en dator (eller dra in enheten **TACACS+-server**), och ge den en delad nyckel, användare och grupper. En grupp har en nivå och kommandoregler, till exempel `permit show`: första träffen på hela ord gäller, och finns det regler nekas allt annat. Servern är Nätlabbs egen (RFC 8907: inloggning med PAP eller ASCII, behörighet och bokföring) eftersom Ubuntu saknar ett underhållet paket. Den kör i datorns namnrymd utan rättigheter när porten väl är öppen. Den vanliga RADIUS-tjänsten duger också för administratörer: ge kontot en nivå, som skickas som `Cisco-AVPair shell:priv-lvl`. Nyckeln på enhetens `radius server` ska vara tjänstens delade hemlighet.
+
+På routern eller switchen:
+
+```
+aaa new-model
+tacacs server tacacs1
+ address ipv4 10.70.0.10
+ key EN-LABBNYCKEL
+aaa authentication login default group tacacs+ local
+aaa authorization exec default group tacacs+ local
+aaa authorization commands 15 default group tacacs+ local
+aaa accounting exec default start-stop group tacacs+
+aaa accounting commands 15 default start-stop group tacacs+
+```
+
+RADIUS anges med `radius server NAMN` och `address ipv4 A.B.C.D auth-port 1812`, och grupper med `aaa group server tacacs+|radius NAMN`. Frågan går verkligen över labbets nät, från enhetens adress, genom ett eget relä (`natlabb ssh-aaa`) som bara får ansluta till de adresser och portar som står i ritningen. Enheten måste alltså nå servern.
+
+**Lokala användare som reserv** gäller bara när servern **inte svarar**, aldrig när den nekar. Fel delad nyckel räknas som att den inte svarar. Nycklar (publika) finns bara hos lokala användare: med `group tacacs+` först släpps nyckeln in bara om TACACS+ godkänner namnet eller inte svarar, och med `group radius` bara om RADIUS inte svarar. Att byta `aaa`-inställningar kopplar inte ner sessioner som redan är inloggade med ett lokalt konto.
+
+Mallen **Administratörsinloggning med TACACS+** (`aaa`) visar allt: två routrar, en administratörsdator och en server med grupperna admin och drift.
+
+**Säkerhet.** TACACS+ döljer bara innehållet med MD5 enligt standarden (RFC 8907 kallar det obfuskering) och skyddar inte mot att paket ändras på vägen. Det hör hemma på ett skyddat ledningsnät, inte på ett nät med obetrodda datorer. RADIUS-svar godtas bara med giltig signatur och Message-Authenticator. Efter tio fel på en minut för samma namn från samma enhet nekar TACACS+-servern det namnet en stund. Nycklar och lösenord står i labbfilen och i serverns fil (0600), aldrig i kommandorader eller förhandsgranskningar.
+
+### Logg över vem som körde vad
+
+Varje kommando i en SSH-session loggas med tid, enhet, användare, adress, kommando, om det tilläts och hur det gick. Lösenord och nycklar maskeras (`username anna secret ***`), också i rader som inte gick att tolka. Loggen visas i fönstret **Kommandologg** (knappen i SSH-delen av inspektorn, med sökning) och med `show accounting` i sessionen, sparas per labb i Nätlabbs tillståndskatalog (0600, högst 2000 poster och 1 MiB) och skickas till enhetens loggserver och, med `aaa accounting`, till TACACS+-servern (`accounting.log`). Loggen förs av Nätlabb: den gäller SSH, inte kommandoraden i fönstret, och skyddar inte mot den som själv sköter datorn.
 
 ## Kommandoraden
 

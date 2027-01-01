@@ -45,6 +45,12 @@ pub(in crate::gui) struct SshState {
     syslog: (Instant, u32),
     /// Katalogen för värdnycklarna.
     keys: Option<std::path::PathBuf>,
+    /// Loggen över vem som körde vad, och vilket labb den gäller.
+    pub(in crate::gui) audit: std::sync::Arc<std::sync::Mutex<crate::ssh::audit::Log>>,
+    audit_lab: Option<String>,
+    /// Fönstret Kommandologg, och det man söker efter i det.
+    pub(in crate::gui) audit_open: bool,
+    audit_search: String,
 }
 
 impl Default for SshState {
@@ -63,6 +69,10 @@ impl Default for SshState {
             confirm: Vec::new(),
             syslog: (Instant::now(), 0),
             keys,
+            audit: Default::default(),
+            audit_lab: None,
+            audit_open: false,
+            audit_search: String::new(),
         }
     }
 }
@@ -107,13 +117,9 @@ impl App {
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     for n in &self.ssh.confirm {
-                        let users: Vec<String> = n
-                            .ssh
-                            .users
-                            .iter()
-                            .map(|u| format!("{} ({})", crate::ssh::clean_name(&u.name), u.privilege))
-                            .collect();
-                        ui.monospace(format!("{}: {}", n.name, users.join(", ")));
+                        for line in ssh_summary(n) {
+                            ui.monospace(line);
+                        }
                     }
                 });
                 ui.add_space(8.0);
@@ -146,12 +152,74 @@ impl App {
         }
     }
 
+    /// Loggen för det labb som är öppet.
+    pub(super) fn ssh_audit(&mut self) -> std::sync::Arc<std::sync::Mutex<crate::ssh::audit::Log>> {
+        let lab = self.journal_key();
+        if self.ssh.audit_lab.as_ref() != Some(&lab) {
+            let file = self.ssh.keys.as_ref().map(|d| crate::ssh::audit::file(d, &lab));
+            self.ssh.audit = std::sync::Arc::new(std::sync::Mutex::new(crate::ssh::audit::Log::open(file)));
+            self.ssh.audit_lab = Some(lab);
+            if let Some((_, broker, _)) = &self.ssh.running {
+                broker.set_audit(self.ssh.audit.clone());
+            }
+        }
+        self.ssh.audit.clone()
+    }
+
     pub(super) fn ssh_tick(&mut self, ctx: &egui::Context) {
         self.ssh_serve(ctx);
         self.ssh_asks(ctx);
         self.ssh_waiting(ctx);
         self.ssh_confirm_dialog(ctx);
         self.ssh_dialog(ctx);
+        self.ssh_audit_window(ctx);
+    }
+
+    /// Vem som körde vad över SSH, senaste först.
+    fn ssh_audit_window(&mut self, ctx: &egui::Context) {
+        if !self.ssh.audit_open {
+            return;
+        }
+        let log = self.ssh_audit();
+        let mut open = true;
+        let mut search = std::mem::take(&mut self.ssh.audit_search);
+        egui::Window::new(tr("Kommandologg"))
+            .open(&mut open)
+            .default_size([760.0, 360.0])
+            .show(ctx, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut search)
+                        .hint_text(tr("Sök på användare, enhet, adress eller kommando"))
+                        .desired_width(420.0),
+                );
+                let log = log.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let found: Vec<&crate::ssh::audit::Record> = log
+                    .entries()
+                    .iter()
+                    .rev()
+                    .filter(|r| r.matches(&search))
+                    .collect();
+                if found.is_empty() {
+                    ui.weak(tr("Inga poster."));
+                    return;
+                }
+                let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                egui::ScrollArea::both().auto_shrink([false, false]).show_rows(
+                    ui,
+                    height,
+                    found.len(),
+                    |ui, rows| {
+                        for r in &found[rows] {
+                            ui.add(
+                                egui::Label::new(RichText::new(r.line()).monospace())
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        }
+                    },
+                );
+            });
+        self.ssh.audit_search = search;
+        self.ssh.audit_open = open;
     }
 
     /// Det som ska serveras: det byggda nätets enheter med godkänd SSH.
@@ -200,6 +268,10 @@ impl App {
                 }
             }
         }
+        let audit = self.ssh_audit();
+        if let Some((_, broker, _)) = &self.ssh.running {
+            broker.set_audit(audit);
+        }
         let exec = self.live_exec();
         let Some((server, broker, _)) = &self.ssh.running else {
             return;
@@ -242,6 +314,14 @@ impl App {
                     };
                     let _ = reply.send(result);
                 }
+                Ask::Startup { by, reply } => {
+                    let saved = self.path.as_ref().and_then(|p| Topology::load(p).ok());
+                    let result = match saved {
+                        Some(t) => Ok(crate::ios::running_config(&t, by.device)),
+                        None => Err(tr("% Spara labbet i Nätlabbs fönster först.").to_string()),
+                    };
+                    let _ = reply.send(result);
+                }
                 Ask::Log(event) => self.ssh_log(&event),
             }
         }
@@ -252,8 +332,11 @@ impl App {
             .topo
             .node(event.device)
             .map_or_else(|| "?".to_string(), |n| n.name.clone());
-        self.bottom
-            .push_log(trl(&event.text(&name)).into_owned(), LogStatus::Info);
+        // Kommandona står i kommandologgen.
+        if event.what != crate::ssh::server::What::Command {
+            self.bottom
+                .push_log(trl(&event.text(&name)).into_owned(), LogStatus::Info);
+        }
         if self.ssh.syslog.0.elapsed() > Duration::from_secs(10) {
             self.ssh.syslog = (Instant::now(), 0);
         }
@@ -492,6 +575,39 @@ impl App {
     }
 }
 
+/// Vem som kan logga in på enheten: det användaren godkänner.
+fn ssh_summary(n: &crate::model::Node) -> Vec<String> {
+    let users: Vec<String> = n
+        .ssh
+        .users
+        .iter()
+        .map(|u| format!("{} ({})", crate::ssh::clean_name(&u.name), u.privilege))
+        .collect();
+    let mut out = vec![format!("{}: {}", n.name, users.join(", "))];
+    for u in &n.ssh.users {
+        for k in &u.keys {
+            out.push(format!(
+                "  {} {}",
+                crate::ssh::clean_name(&u.name),
+                crate::ssh::pubkey::fingerprint(k)
+            ));
+        }
+    }
+    let aaa = &n.ssh.aaa;
+    for (list, kind) in [(&aaa.tacacs, "TACACS+"), (&aaa.radius, "RADIUS")] {
+        for s in list.iter().filter(|_| aaa.remote_login()) {
+            out.push(format!(
+                "  {kind} {}",
+                s.ip().map_or_else(|| "-".into(), |a| a.to_string())
+            ));
+        }
+    }
+    if n.ssh.scp {
+        out.push("  scp".into());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,8 +632,10 @@ mod tests {
                 name: "admin".into(),
                 password: "hemligt".into(),
                 privilege: 15,
+                ..SshUser::default()
             }],
             enable_secret: String::new(),
+            ..Ssh::default()
         };
         app.topo = t;
         app.undo.clear();
@@ -650,6 +768,7 @@ mod tests {
             name: "gast".into(),
             password: "gast".into(),
             privilege: 15,
+            ..SshUser::default()
         });
         let asked = std::mem::replace(&mut app.topo, more.clone());
         app.applied = Some(more);

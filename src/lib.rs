@@ -3,6 +3,7 @@
 // MCP-schemats `json!` är djupt nästlat (alla fält i `set_device`).
 #![recursion_limit = "1024"]
 
+pub mod aaa;
 pub mod academy;
 pub mod academy_sakerhet;
 pub mod acl;

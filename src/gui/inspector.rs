@@ -136,6 +136,8 @@ pub enum InspectorAction {
     OpenOverview,
     /// Öppna fönstret Zero trust.
     OpenZeroTrust,
+    /// Öppna kommandologgen (vem körde vad över SSH).
+    OpenAudit,
     /// Markera länken på ritytan.
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.
@@ -947,7 +949,7 @@ fn node_view(
     }
     k8s_section::section(ui, topo, id, info, actions);
     if !info.guest {
-        ssh_ui::section(ui, topo, id, info);
+        ssh_ui::section(ui, topo, id, info, actions);
     }
     flode_ui::section(ui, topo, id, info, actions);
     mat_ui::section(ui, topo, id, info, actions);

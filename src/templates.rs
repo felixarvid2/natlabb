@@ -178,6 +178,12 @@ pub fn all() -> Vec<Template> {
             build: natatkomst,
         },
         Template {
+            id: "aaa",
+            title: "Administratörsinloggning med TACACS+",
+            description: "Två routrar där inloggning över SSH prövas mot en TACACS+-server: gruppen admin får göra allt, gruppen drift bara titta.",
+            build: aaa_login,
+        },
+        Template {
             id: "bond",
             title: "Länkaggregering med LACP",
             description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
@@ -3581,6 +3587,88 @@ fn dot1x() -> Topology {
     t
 }
 
+/// Två routrar och en TACACS+-server: vem som får logga in, vad var och en
+/// får köra och en logg över det.
+fn aaa_login() -> Topology {
+    use crate::aaa::{ALL_TACACS, Aaa, LOCAL, Server, TacacsGroup, TacacsUser};
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 200.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [160.0, 60.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [640.0, 60.0]);
+    let admin = node(&mut t, NodeKind::Pc, "admin1", [160.0, 380.0]);
+    let tacacs = t.add_appliance(Appliance::Tacacsserver, [640.0, 380.0]);
+    t.node_mut(tacacs).unwrap().name = "tacacs1".into();
+    for (n, addr) in [
+        (r1, "10.70.0.1/24"),
+        (r2, "10.70.0.2/24"),
+        (admin, "10.70.0.20/24"),
+        (tacacs, "10.70.0.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let methods = || vec![ALL_TACACS.to_string(), LOCAL.to_string()];
+    for r in [r1, r2] {
+        let ssh = &mut t.node_mut(r).unwrap().ssh;
+        ssh.enabled = true;
+        ssh.scp = true;
+        ssh.users = vec![crate::model::SshUser {
+            name: "reserv".into(),
+            password: "reserv-natlabb".into(),
+            privilege: 15,
+            keys: Vec::new(),
+        }];
+        ssh.aaa = Aaa {
+            new_model: true,
+            tacacs: vec![Server {
+                name: "tacacs1".into(),
+                address: "10.70.0.10".into(),
+                key: "natlabb-nyckel".into(),
+                port: 0,
+            }],
+            login: methods(),
+            exec_authorization: methods(),
+            command_authorization: methods(),
+            exec_accounting: ALL_TACACS.into(),
+            command_accounting: ALL_TACACS.into(),
+            ..Aaa::default()
+        };
+    }
+    let config = &mut t.node_mut(tacacs).unwrap().ns.services[0].tacacs;
+    config.key = "natlabb-nyckel".into();
+    config.users = [("anna", "anna-natlabb", "admin"), ("dan", "dan-natlabb", "drift")]
+        .map(|(name, password, group)| TacacsUser {
+            name: name.into(),
+            password: password.into(),
+            group: group.into(),
+        })
+        .to_vec();
+    config.groups = vec![
+        TacacsGroup {
+            name: "admin".into(),
+            privilege: 15,
+            commands: Vec::new(),
+        },
+        TacacsGroup {
+            name: "drift".into(),
+            privilege: 15,
+            commands: vec!["permit show".into()],
+        },
+    ];
+    t.name = "Administratörsinloggning med TACACS+".into();
+    t.notes = "r1 och r2 frågar tacacs1 (10.70.0.10) vem som får logga in över SSH. Bygg nätet och \
+               logga in från admin1: ssh anna@10.70.0.1 (lösenord anna-natlabb) får göra allt; ssh \
+               dan@10.70.0.1 (dan-natlabb) får köra show men nekas configure terminal. Det lokala \
+               kontot reserv (reserv-natlabb) gäller bara när tacacs1 inte svarar: stäng av tjänsten \
+               och prova. Vem som körde vad syns med show accounting i sessionen, i fönstret \
+               Kommandologg (knappen i routerns SSH-del) och i accounting.log på tacacs1. \
+               TACACS+ döljer innehållet bara med MD5 och hör hemma på ett skyddat ledningsnät."
+        .into();
+    t
+}
+
 /// Nätåtkomst efter användare: samma inställningar på alla datorportar, och
 /// RADIUS-svaret bestämmer vilket VLAN var och en hamnar i.
 fn natatkomst() -> Topology {
@@ -3657,6 +3745,7 @@ fn natatkomst() -> Topology {
     let server = &mut t.node_mut(radius).unwrap().ns.services[0];
     server.accounts = [("anna", 10), ("elev", 20)]
         .map(|(name, vlan)| Account {
+            level: None,
             name: name.into(),
             full_name: String::new(),
             password: String::new(),
@@ -4291,6 +4380,7 @@ mod tests {
                 "span",
                 "dot1x",
                 "natatkomst",
+                "aaa",
                 "bond",
                 "mlag",
                 "stp",

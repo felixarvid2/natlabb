@@ -643,12 +643,43 @@ fn ssh_lines(n: &Node, out: &mut Vec<String>) {
         out.push(format!("enable secret {}", ssh.enable_secret));
     }
     for u in &ssh.users {
+        // Användare med bara nyckel skrivs efter nycklarna.
+        if u.password.is_empty() {
+            continue;
+        }
         let privilege = if u.privilege == 1 {
             String::new()
         } else {
             format!(" privilege {}", u.privilege)
         };
         out.push(format!("username {}{privilege} secret {}", u.name, u.password));
+    }
+    // `username NAMN privilege N` för en nyckelanvändare kräver att nyckeln
+    // finns, så nycklarna skrivs först.
+    let keys: Vec<&crate::model::SshUser> = ssh.users.iter().filter(|u| !u.keys.is_empty()).collect();
+    if !keys.is_empty() {
+        out.push("ip ssh pubkey-chain".into());
+        for u in keys {
+            out.push(format!(" username {}", u.name));
+            for k in &u.keys {
+                out.push("  key-string".into());
+                out.push(format!("   {k}"));
+                out.push("  exit".into());
+            }
+            out.push(" exit".into());
+        }
+        out.push("!".into());
+        for u in ssh
+            .users
+            .iter()
+            .filter(|u| u.password.is_empty() && u.privilege != 1)
+        {
+            out.push(format!("username {} privilege {}", u.name, u.privilege));
+        }
+    }
+    super::aaa::running(&ssh.aaa, out);
+    if ssh.scp {
+        out.push("ip scp server enable".into());
     }
     if ssh.enabled {
         out.push("ip ssh version 2".into());

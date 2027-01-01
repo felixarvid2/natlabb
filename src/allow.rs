@@ -586,6 +586,21 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("ssh-rela körs i en namnrymd med planens argument".into())
             };
         }
+        // Reläet som frågar AAA-servrarna åt SSH (se `crate::ssh::relay`).
+        if argv.get(1).is_some_and(|c| c == crate::ssh::AAA_COMMAND) {
+            return if ctx.in_ns && crate::ssh::aaa_relay_args(&argv[2..]).is_some() {
+                Ok(())
+            } else {
+                Err("ssh-aaa körs i en namnrymd med planens argument".into())
+            };
+        }
+        // TACACS+-servern (se `crate::aaa`).
+        if argv.get(1).is_some_and(|c| c == crate::aaa::service::COMMAND) {
+            return match &argv[2..] {
+                [dir] if ctx.in_ns && crate::services::dir_ok(dir) => Ok(()),
+                _ => Err("tacacs-server körs i en namnrymd med en tjänstekatalog".into()),
+            };
+        }
         // Flödesinsamlaren, exportören och sFlow-reläet (se `crate::flode`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -3026,6 +3041,7 @@ enum Script {
     LdapSetup,
     LdapStart,
     RadiusSetup,
+    TacacsSetup,
     RadiusStart,
     PbxSetup,
     PbxStart,
@@ -3398,6 +3414,7 @@ fn scripts() -> &'static [(String, Script)] {
         );
         for (script, kind) in [
             (crate::radius::setup_script(), Script::RadiusSetup),
+            (crate::aaa::service::setup_script(), Script::TacacsSetup),
             (crate::voip::pbx::setup_script(), Script::PbxSetup),
             (crate::voip::pbx::start_script(), Script::PbxStart),
             (crate::voip::phone::setup_script(), Script::PhoneSetup),
@@ -4392,6 +4409,19 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::TacacsSetup => match rest {
+            [n, dir, config] if n == crate::aaa::service::SETUP_NAME && crate::services::dir_ok(dir) => {
+                base64_ok(config)?;
+                let parsed = crate::services::unbase64(config)
+                    .and_then(|j| serde_json::from_str::<crate::aaa::TacacsConfig>(&j).ok());
+                if parsed.is_some() {
+                    Ok(())
+                } else {
+                    Err("TACACS+-filen är inte den som planen skriver".into())
+                }
+            }
+            _ => Err("TACACS+-skriptet tar en tjänstekatalog och en fil".into()),
+        },
         Script::RadiusStart => match rest {
             [n, dir] if n == crate::radius::START_NAME && crate::services::dir_ok(dir) => Ok(()),
             _ => Err("RADIUS-serverns startskript tar en tjänstekatalog".into()),

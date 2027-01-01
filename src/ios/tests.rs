@@ -84,6 +84,7 @@ impl Cli {
             }
             Ok(Reply::Save) => "<spara>".into(),
             Ok(Reply::Enable) => "<enable>".into(),
+            Ok(Reply::Accounting) => "<accounting>".into(),
             Ok(Reply::Close) => "<stäng>".into(),
             Err(f) => f.render(self.s.prompt(&self.t).len()),
         }
@@ -516,6 +517,10 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::RMAP, Mode::RouteMap("m".into(), 10)),
                 (table::mode::SVI, Mode::Svi(10)),
                 (table::mode::LINE, Mode::Line),
+                (table::mode::CHAIN, Mode::PubkeyChain),
+                (table::mode::CHAINUSER, Mode::PubkeyUser("admin".into())),
+                (table::mode::SERVER, Mode::RadiusServer("s".into())),
+                (table::mode::GROUP, Mode::AaaGroup("g".into())),
             ]
             .into_iter()
             .find(|(bit, _)| {

@@ -774,6 +774,11 @@ pub enum Edit {
         /// ersätter dess användare och program.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         service_zero_trust: Option<Box<crate::zerotrust::ZtSpec>>,
+        /// Bara för en TACACS+-server (läggs till om den saknas): nyckel,
+        /// grupper och användare. Ersätter allt; en tom eller dold nyckel eller
+        /// ett lösenord behåller det gamla.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_tacacs: Option<Box<crate::aaa::TacacsConfig>>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -915,6 +920,12 @@ pub struct SshSettings {
     pub users: Option<Vec<crate::model::SshUser>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_secret: Option<String>,
+    /// `ip scp server enable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scp: Option<bool>,
+    /// Ersätter AAA-inställningarna; en tom eller dold nyckel behåller den gamla.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aaa: Option<crate::aaa::Aaa>,
 }
 
 /// Inställningarna efter ändringen, kontrollerade.
@@ -936,17 +947,38 @@ fn ssh_settings(n: &crate::model::Node, s: &SshSettings) -> anyhow::Result<crate
             if !crate::ssh::user_name_ok(&u.name) || !seen.insert(u.name.clone()) {
                 bail!("Ogiltigt eller dubbelt SSH-användarnamn.");
             }
-            if !crate::ssh::password_ok(&u.password) || u.privilege > 15 {
-                bail!("SSH-användaren {} behöver ett lösenord och en nivå 0-15.", u.name);
+            let key_only = u.password.is_empty() && !u.keys.is_empty();
+            if (!key_only && !crate::ssh::password_ok(&u.password)) || u.privilege > 15 {
+                bail!(
+                    "SSH-användaren {} behöver ett lösenord eller en nyckel, och en nivå 0-15.",
+                    u.name
+                );
             }
         }
         ssh.users = users.clone();
+        for u in &mut ssh.users {
+            if u.keys.len() > crate::ssh::pubkey::KEYS_MAX {
+                bail!("Högst {} nycklar per användare.", crate::ssh::pubkey::KEYS_MAX);
+            }
+            for k in &mut u.keys {
+                *k = crate::ssh::pubkey::parse(k).map_err(anyhow::Error::msg)?;
+            }
+        }
     }
     if let Some(secret) = &s.enable_secret {
         if !secret.is_empty() && !crate::ssh::password_ok(secret) {
             bail!("Ogiltigt enable-lösenord.");
         }
         ssh.enable_secret = secret.clone();
+    }
+    if let Some(on) = s.scp {
+        ssh.scp = on;
+    }
+    if let Some(aaa) = &s.aaa {
+        if let Some(problem) = aaa.problems().first() {
+            bail!("AAA: {problem}");
+        }
+        ssh.aaa = aaa.clone();
     }
     Ok(ssh)
 }
@@ -2689,6 +2721,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             flow_export,
             ssh,
             service_zero_trust,
+            service_tacacs,
             service_community,
             service_targets,
             service_siem_rules,
@@ -4019,6 +4052,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(config) = service_tacacs {
+                if !n.creates_netns() {
+                    bail!("En TACACS+-server kräver en dator, server eller router.");
+                }
+                if let Some(problem) = config.problems().first() {
+                    bail!("TACACS+: {problem}");
+                }
+                if !n.ns.services.iter().any(crate::aaa::service::is_tacacs) {
+                    n.ns.services.push(crate::model::Service {
+                        kind: ServiceKind::Tacacs,
+                        engine: ServiceEngine::Tacacs,
+                        ..Default::default()
+                    });
+                }
+                if let Some(s) =
+                    n.ns.services
+                        .iter_mut()
+                        .find(|s| crate::aaa::service::is_tacacs(s))
+                {
+                    s.tacacs = (**config).clone();
+                }
+                parts.push("TACACS+-server".into());
             }
             if let Some(new) = ssh {
                 parts.push(if new.enabled {
