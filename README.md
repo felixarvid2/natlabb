@@ -10,10 +10,10 @@ Bilden visar labb 02A före bygget. Den streckade lila linjen visar VXLAN-tunnel
 
 ## Kom igång
 
-Ladda ner `natlabb_<version>_amd64.deb` från [Releases](https://github.com/felixarvid2/natlabb/releases/latest) och installera den:
+Ladda ner `natlabb_<version>_amd64.deb` (vanliga datorer) eller `natlabb_<version>_arm64.deb` (till exempel Raspberry Pi 5) från [Releases](https://github.com/felixarvid2/natlabb/releases/latest) och installera den:
 
 ```
-sudo apt install ./natlabb_*_amd64.deb
+sudo apt install ./natlabb_*.deb
 ```
 
 Paketet drar in det programmet behöver. Open vSwitch, tcpdump, nftables, QEMU, dnsmasq-base och isc-dhcp-client följer med som rekommenderade paket. Wireshark är valfritt och installeras från programmet om du vill ha det. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
@@ -2733,6 +2733,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
 - Kabelegenskaperna kräver kärnmodulen `sch_netem`.
 - Länkaggregeringen kräver kärnmodulen `bonding`.
+- På arm64 (till exempel Raspberry Pi 5 med 64-bitars Ubuntu 24.04 eller Debian 13) fungerar namnrymder, switchar, routrar och tjänster som vanligt. Virtuella maskiner är x86 och emuleras där, så de blir långsamma.
 - Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket. Nätverkssystemen behöver också `unzip` (MikroTik) och `bzip2` (OPNsense) för att packa upp avbilden.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.

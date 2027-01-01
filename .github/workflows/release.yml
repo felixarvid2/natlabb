@@ -21,14 +21,27 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  # Ett paket per processor. Inget publiceras förrän alla är byggda.
+  bygg:
+    name: Paket (${{ matrix.arch }})
     # 24.04 ger glibc 2.39, samma krav som paketet anger (Ubuntu 24.04, Debian 13).
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tagg.outputs.tag }}
+      version: ${{ steps.tagg.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Välj tagg
+        id: tagg
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             TAG="${{ github.event.inputs.tag }}"
@@ -42,8 +55,8 @@ jobs:
           if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then echo "Felaktig tagg: '$TAG'"; exit 1; fi
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ "v$VERSION" != "$TAG" ]; then echo "Taggen $TAG stämmer inte med Cargo.toml ($VERSION)"; exit 1; fi
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -51,7 +64,34 @@ jobs:
         run: cargo test --locked
       - name: Debianpaket
         run: sh packaging/build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paket-${{ matrix.arch }}
+          path: |
+            target/debian/natlabb_${{ steps.tagg.outputs.version }}_${{ matrix.arch }}.deb
+            target/debian/natlabb_${{ steps.tagg.outputs.version }}_${{ matrix.arch }}.deb.sha256
+          if-no-files-found: error
 
+  release:
+    needs: bygg
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.bygg.outputs.tag }}
+      VERSION: ${{ needs.bygg.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: paket
+          merge-multiple: true
+      - name: Kontrollera paketen
+        run: |
+          cd paket
+          for arch in amd64 arm64; do
+            sha256sum --check "natlabb_${VERSION}_${arch}.deb.sha256"
+            test "$(dpkg-deb -f "natlabb_${VERSION}_${arch}.deb" Architecture)" = "$arch"
+            test "$(dpkg-deb -f "natlabb_${VERSION}_${arch}.deb" Version)" = "$VERSION"
+          done
       - name: Releasetext
         run: |
           if [ -f "docs/releases/${TAG}.md" ]; then cp "docs/releases/${TAG}.md" release-notes.md
@@ -62,6 +102,7 @@ jobs:
           name: Nätlabb ${{ env.VERSION }}
           body_path: release-notes.md
           files: |
-            target/debian/natlabb_${{ env.VERSION }}_amd64.deb
-            target/debian/natlabb_${{ env.VERSION }}_amd64.deb.sha256
+            paket/natlabb_${{ env.VERSION }}_*.deb
+            paket/natlabb_${{ env.VERSION }}_*.deb.sha256
+          fail_on_unmatched_files: true
           overwrite_files: true

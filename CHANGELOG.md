@@ -1,5 +1,9 @@
 # Ändringslogg
 
+## Kommande
+
+- **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
+
 ## 0.14.0
 
 - **Labbtester:** skriv vad som ska gälla i labbet, till exempel att kontoret når webben och att gästnätet inte gör det. Prova allt med ett klick eller `natlabb test`, mot ritningen och det byggda nätet, och se vad som gick sönder sedan sist. Nätlabb föreslår tester utifrån ritningen, och skript kan läsa JSON, JUnit och utgångskoden.

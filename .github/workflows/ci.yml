@@ -62,6 +62,49 @@ jobs:
       - name: Kommandoraden utan gränssnitt
         run: cargo build --locked --no-default-features
 
+  # Samma program på arm64 (till exempel Raspberry Pi 5): enhetstester, paketet och ett urval av nättesterna.
+  # `integration` kör alla nättester på amd64.
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tester
+        run: cargo test --locked --lib --bins
+      - name: Bygg och installera paketet
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sh packaging/build-deb.sh
+          sudo apt-get update
+          sudo -E apt-get install -y --no-install-recommends ./target/debian/natlabb_*_arm64.deb
+          natlabb --version
+          natlabb --help > /dev/null
+      - name: Installera nätverksverktyg
+        run: |
+          sudo -E apt-get install -y iputils-ping openvswitch-switch tcpdump nftables wireguard-tools dnsmasq-base \
+            isc-dhcp-client jq conntrack netcat-openbsd nginx haproxy bind9 bind9-dnsutils frr keepalived traceroute
+          sudo modprobe -a 8021q vxlan openvswitch wireguard || true
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe -a sch_netem vrf bonding || true
+          sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
+      - name: Riktiga nättester (root), ett urval
+        run: |
+          status=0
+          for t in real_l2_l3 real_dhcp real_firewall real_frr real_vrrp real_vpn; do
+            exe=$(cargo test --locked --no-default-features --test "$t" --no-run --message-format=json \
+              | jq -r 'select(.executable != null and .profile.test == true) | .executable')
+            echo "::group::$t"
+            sudo timeout -k 30 900 env NATLABB_REAL=1 "$exe" --test-threads=1 --nocapture </dev/null || {
+              echo "::error::$t gick inte igenom"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+
   # Testerna delas på nio maskiner, ett i taget, eftersom de tar närmare en timme på en.
   integration:
     name: integration (${{ matrix.del }} av 9)
