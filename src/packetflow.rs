@@ -87,6 +87,8 @@ pub enum StepKind {
     VxlanEncap,
     /// En MPLS-etikett läggs på, byts eller tas bort.
     Mpls,
+    /// SRv6:s yttre huvud sätts på, byts eller tas bort.
+    Srv6,
     /// Ramen packas upp ur VXLAN.
     VxlanDecap,
     /// Paketet kapslas in i en VPN-tunnel (WireGuard eller OpenVPN i UDP, IPsec i ESP).
@@ -282,6 +284,8 @@ pub struct Headers {
     pub vpn: Option<VpnHdr>,
     /// MPLS-etiketterna på ramen, den yttre först.
     pub mpls: Vec<String>,
+    /// SRv6: segmenten i paketets yttre huvud, det aktiva först.
+    pub srv6: Vec<String>,
     pub inner: Option<Box<Headers>>,
 }
 
@@ -330,6 +334,7 @@ impl Step {
             StepKind::VxlanEncap | StepKind::VxlanDecap => "VXLAN",
             StepKind::VpnEncap | StepKind::VpnDecap => "VPN",
             StepKind::Mpls => "MPLS",
+            StepKind::Srv6 => "SRv6",
             _ if !self.headers.mpls.is_empty() => "MPLS",
             _ if self.headers.vpn.is_some() => "VPN",
             _ if self.headers.vxlan.is_some() => "VXLAN",
@@ -2051,6 +2056,7 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
     let sent = sim.steps.len();
     let end = sim.run_path(&fwd, &mut pkt);
     crate::packetflow_mpls::annotate(t, &fwd.hops, &mut sim.steps, sent);
+    crate::packetflow_mpls::annotate_srv6(t, &fwd.hops, &mut sim.steps, sent);
     let mut delivered = false;
     let mut findings = fwd.findings.clone();
     // Routern som maskerade (källNAT): svaret går först till WAN-adressen.
@@ -2155,6 +2161,7 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                     let sent = sim.steps.len();
                     let end = sim.run_path(&bt, &mut rep);
                     crate::packetflow_mpls::annotate(t, &bt.hops, &mut sim.steps, sent);
+                    crate::packetflow_mpls::annotate_srv6(t, &bt.hops, &mut sim.steps, sent);
                     end == PathEnd::Arrived
                 }
                 Err(e) => {

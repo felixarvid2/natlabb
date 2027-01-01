@@ -647,7 +647,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
     for n in t
         .nodes
         .iter()
-        .filter(|n| !n.ns.routing.is_empty() && t.is_here(n.id))
+        .filter(|n| n.ns.routing.uses_frr() && t.is_here(n.id))
     {
         let Some(ns) = n.netns() else { continue };
         if live.missing_ns.iter().any(|m| m == ns) {

@@ -823,6 +823,12 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if n.ns.routing.srv6.take().is_some() {
+            skipped.push(format!(
+                "{}: SRv6 (SID, rutter och L3VPN följde inte med)",
+                n.name
+            ));
+        }
         if n.ns.services.iter().any(crate::siem::is_siem) {
             n.ns.services.retain(|s| !crate::siem::is_siem(s));
             skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));

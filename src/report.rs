@@ -1226,6 +1226,37 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per SID i SRv6-routrarna.
+fn srv6_sids(t: &Topology) -> Vec<Vec<String>> {
+    crate::srv6::table(t)
+        .into_iter()
+        .flat_map(|r| {
+            r.sids
+                .into_iter()
+                .map(move |s| vec![r.node.clone(), r.locator.clone(), s.sid, s.action])
+        })
+        .collect()
+}
+
+/// En rad per väg som kapslas in.
+fn srv6_routes(t: &Topology) -> Vec<Vec<String>> {
+    crate::srv6::table(t)
+        .into_iter()
+        .flat_map(|r| {
+            r.routes.into_iter().map(move |x| {
+                vec![
+                    r.node.clone(),
+                    x.vrf,
+                    x.prefix,
+                    x.path,
+                    x.segments.join(", "),
+                    x.policy,
+                ]
+            })
+        })
+        .collect()
+}
+
 /// En rad per kandidatväg i en SR-policy.
 fn sr_policies(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1710,6 +1741,23 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Används av"),
         ],
         &sr_policies(t),
+    );
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Locator"), "SID", tr("Gör")],
+        &srv6_sids(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            "VRF",
+            tr("Nät"),
+            tr("Väg"),
+            tr("Segment"),
+            tr("Styrd väg"),
+        ],
+        &srv6_routes(t),
     );
     table(
         &mut b,

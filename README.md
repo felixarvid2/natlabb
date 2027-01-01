@@ -1450,7 +1450,7 @@ Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `te
 
 **IPv6 (6VPE).** Ge varje MPLS-router även en **Loopback IPv6** (t.ex. `2001:db8:ff::1`) och kör IS-IS som underlag: då får IPv6 egna etiketter i kärnan (LDP för IPv6, eller IPv6-SID med Segment Routing), PE-routrarna byter även kundernas IPv6-rutter med VPNv6 och kunderna kan ha IPv6-adresser. Kärnans länkar behöver inga egna IPv6-adresser. Med OSPF säger valideringen ifrån, för OSPFv3 delar inte ut etiketter i FRR, och med bara IPv4-kärna läggs VPNv6-rutterna inte in i kärnan (mätt med FRR 8.4 och 10.7). Vägspårningen visar stacken även för IPv6.
 
-SRv6 används inte: FRR 10.7 installerar SID:en i IS-IS (locator, End och End.X) men FRR 8.4, som CI har, kan det inte, och BGP-tjänster över SRv6 är inte provade.
+Vägar skrivna som IPv6-adresser finns i stället i [SRv6](#srv6).
 
 ### Segment Routing
 
@@ -1462,7 +1462,19 @@ En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den h
 
 Vägspårningen och paketflödet visar etikettstacken hopp för hopp. Live-läget visar nod-SID:en, LFIB och policyerna med läge och orsak. Kommandoraden har `show segment-routing mpls`, `show segment-routing traffic-eng policy`, `show mpls forwarding-table` och `segment-routing mpls` under `router ospf`. Med `natlabb mcp`: fältet `mpls.sr`. Mallen **Segment Routing med L3VPN** har en kort och en lång väg, och en policy som skickar kunden bla den långa.
 
-Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer; adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
+Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6 genom IS-IS, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer (statisk SRv6 finns nedan); adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
+
+### SRv6
+
+Segment Routing över IPv6 skriver vägen som en lista av IPv6-adresser i paketet, utan etiketter och utan FRR. Kryssa i **SRv6** i routerns routingdel. Varje SRv6-router har en **locator** (/48 eller /64, annars väljs `fc00:0:N::/48`) som dess **SID** tas ur: `::1` skickar vidare (End), `::e00`, `::e01` ... skickar till en viss granne (End.X), `::d000` och uppåt packar upp i en VRF (End.DT46) och `::d4`, `::d6` packar upp i den vanliga tabellen. Grannar är SRv6-routrar med globala IPv6-adresser i samma nät på en gemensam länk.
+
+Nätlabb räknar ut kortaste vägen ur ritningen och lägger in allt i kärnan med `ip -6 route ... encap seg6local` och `encap seg6`. **L3VPN**: kryssa i VRF:er, så delas de med VRF:en med samma namn i de andra SRv6-routrarna, IPv4 och IPv6 (anslutna nät och statiska rutter). **Styrda vägar** har ett namn, ett mål, en lista med routrar (`p2`) eller grannlänkar (`p2>p3`) att gå genom, och vilka VRF:er eller nät de gäller. Högst 6 segment.
+
+Bara grannlänkarna är betrodda: på andra gränssnitt kastas paket till routerns locator och paket som redan har en segmentlista. Brandväggen gäller paketet efter att det packats upp. Det yttre huvudet tar 40 byte plus 8 och 16 byte per segment, så sätt MTU 1600 på länkarna mellan SRv6-routrarna.
+
+Vägspårningen och paketflödet visar segmentlistan, routerns inspektor och rapporten visar SID och vägar, och ögonblicksbilder visar skillnader i det byggda nätet. `natlabb srv6 labb.json` skriver tabellen, och i `natlabb mcp` finns fälten `srv6` och `srv6_off`. Mallen **SRv6: styrd väg och L3VPN** har en kort och en lång väg och en kund i två VRF:er.
+
+Kärnan behöver `CONFIG_IPV6_SEG6_LWTUNNEL` (och `CONFIG_NET_VRF` för L3VPN). Riktigt test i `tests/real_srv6.rs`. Begränsningar: inget routingprotokoll delar ut SID:en (FRR 8.4 kan inte, och FRR 10 används inte för det), så en bruten länk läggs inte om förrän nätet byggs om med länken borttagen; ingen komprimerad SID (uSID); ingen HMAC; Ansible- och containerlab-exporten utelämnar SRv6; delade labb på flera datorer är inte provade.
 
 ## Redundant gateway (VRRP med keepalived)
 

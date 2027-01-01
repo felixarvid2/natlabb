@@ -916,6 +916,15 @@ fn ip(ctx: Ctx, args: &[String]) -> R {
         "neigh" | "neighbor" | "neighbour" | "n" | "nei" | "neig" => ip_neigh(ctx, rest),
         "tuntap" | "tap" => ip_tuntap(ctx, rest),
         "rule" => ip_rule(ctx, rest),
+        // Avsändaren på SRv6:s yttre huvud.
+        "sr" => match rest {
+            [t, s, a]
+                if ctx.in_ns && t == "tunsrc" && s == "set" && a.parse::<std::net::Ipv6Addr>().is_ok() =>
+            {
+                Ok(())
+            }
+            _ => Err("ip sr får bara sätta tunsrc till en IPv6-adress i en namnrymd".into()),
+        },
         other => Err(format!("ip {} är inte tillåtet", short(other))),
     }
 }
@@ -1271,6 +1280,9 @@ fn ip_route(ctx: Ctx, args: &[String]) -> R {
         return Ok(());
     }
     // Datorns egen namnrymd.
+    if rest.iter().any(|t| t == "seg6" || t == "seg6local") {
+        return Err("SRv6-rutter får bara läggas i en namnrymd".into());
+    }
     if let Some(t) = rest.iter().find(|t| is_default_dest(t)) {
         return Err(format!(
             "ip route {verb} {t} i datorns namnrymd skulle ändra standardrutten; kör det inuti en namnrymd"
@@ -1938,8 +1950,16 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
         if let Some(rest) = k.strip_prefix("net/ipv6/conf/") {
             match rest.split_once('/') {
                 Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
+                // SRv6: ta emot segmentlistor, av eller på.
+                Some((ifc, "seg6_enabled")) if ctx.in_ns && name_ok(ifc) && matches!(v, "0" | "1") => {
+                    continue;
+                }
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
+        }
+        // SRv6:s End.DT46 kräver strikt VRF-läge, bara i en namnrymd.
+        if ctx.in_ns && k == "net.vrf.strict_mode" && v == "1" {
+            continue;
         }
         // MPLS: bara antalet etiketter och indata på ett kort, i en namnrymd.
         if k.starts_with("net/mpls/") || k.starts_with("net.mpls.") {
@@ -3058,6 +3078,7 @@ enum Script {
     PppoeClient,
     PppoeStop,
     PppoeShow,
+    Srv6Show,
     Nat64Start,
     Nat64Stop,
     Nat64Show,
@@ -3460,6 +3481,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::bfd::show_script(), Script::FrrShow),
             (crate::mpls::show_script(), Script::FrrShow),
             (crate::sr::show_script(), Script::FrrShow),
+            (crate::srv6::show_script(), Script::Srv6Show),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
             (crate::dmvpn::nhrp_script(), Script::FrrShow),
@@ -4870,6 +4892,13 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 base64_ok(&pair[1])?;
             }
             Ok(())
+        }
+        Script::Srv6Show => {
+            need_ns(ctx, "SRv6-läsningen")?;
+            match rest {
+                [n] if n == crate::srv6::SHOW_NAME => Ok(()),
+                _ => Err("SRv6-läsningen tar inga argument".into()),
+            }
         }
         Script::PppoeServer => {
             need_ns(ctx, "PPPoE-serverns startskript")?;

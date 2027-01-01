@@ -163,6 +163,8 @@ jobs:
           # Portspegling (tc-filtren).
           sudo modprobe -a sch_ingress cls_matchall act_mirred || true
           sudo modprobe vrf || true
+          # SRv6 (seg6local).
+          sudo modprobe seg6_local || true
           # PPPoE (kärnans modul ligger på vissa kärnor i linux-modules-extra).
           sudo modprobe pppoe || true
           sudo modprobe -a mpls_router mpls_iptunnel || true

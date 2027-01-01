@@ -1791,6 +1791,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Dynamisk routing", c));
 
+    // SRv6: SID, locator-rutter och inkapsling, direkt i kärnan.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| crate::srv6::of(n).is_some() && (sel.node(n.id) || sel.srv6.contains(&n.id)))
+    {
+        for a in crate::srv6::plan_argv(t, n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("SRv6", c));
+
     // Virtuella gatewayadresser: keepalived lägger dem själv.
     let mut c = Vec::new();
     for n in t
@@ -3015,6 +3028,8 @@ struct Sel {
     vrrp: HashSet<NodeId>,
     /// Orörda noder vars PPPoE ska startas om.
     pppoe: HashSet<NodeId>,
+    /// Orörda noder vars SRv6-rutter ska läggas om.
+    srv6: HashSet<NodeId>,
     /// Orörda noder vars access-listor eller NAT-lista ska läsas in igen.
     acl: HashSet<NodeId>,
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
@@ -3055,6 +3070,7 @@ impl Sel {
             span: None,
             vrrp: HashSet::new(),
             pppoe: HashSet::new(),
+            srv6: HashSet::new(),
             acl: HashSet::new(),
             wifi: true,
             sdwan: true,
@@ -3116,6 +3132,7 @@ impl Sel {
             apps: self.apps.clone(),
             apps_prune: self.apps_prune.clone(),
             pppoe: nodes(&self.pppoe),
+            srv6: nodes(&self.srv6),
             acl: nodes(&self.acl),
             snoop: chosen(&self.snoop),
             span: chosen(&self.span),
@@ -3562,6 +3579,25 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
+    // SRv6 på en orörd nod läggs om när kommandona ändras eller en av dess
+    // kablar byggs om (då försvinner rutterna genom gränssnittet).
+    let srv6_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let any = crate::srv6::of(o).is_some() || crate::srv6::of(n).is_some();
+            let recabled = || {
+                old.links_of(o.id)
+                    .chain(new.links_of(n.id))
+                    .any(|l| dl.contains(&l.id))
+            };
+            any && (crate::srv6::plan_argv(old, o) != crate::srv6::plan_argv(new, n) || recabled())
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+
     // lldpd på en orörd nod startas om när dess portar ändras.
     let lldp: HashSet<NodeId> = new
         .nodes
@@ -3976,6 +4012,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            srv6: srv6_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
@@ -4054,6 +4091,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            srv6: srv6_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
@@ -4126,6 +4164,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored),
             vrrp: vrrp_changed,
             pppoe: pppoe_changed,
+            srv6: srv6_changed,
             acl: acl_changed,
             wifi: wifi_changed,
             sdwan: sdwan_changed,
@@ -4701,6 +4740,19 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("NAT64", c));
+
+    // SRv6 i en router som inte byggs om tas bort innan det läggs på nytt.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| sel.srv6.contains(&n.id) && !dirty(n.id) && t.is_here(n.id))
+    {
+        for a in crate::srv6::clear_argv(t, n) {
+            c.push(ign(in_ns_v(n.netns(), a)));
+        }
+    }
+    steps.extend(step("SRv6", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();

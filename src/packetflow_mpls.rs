@@ -120,6 +120,66 @@ pub(crate) fn annotate(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first:
     }
 }
 
+/// SRv6 i paketflödet: segmentlistan på ramarna och steg där den sätts på
+/// och tas bort.
+pub(crate) fn annotate_srv6(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first: usize) {
+    let name = |n: NodeId| t.node(n).map_or_else(String::new, |n| n.name.clone());
+    let mut from = first;
+    let mut inside = false;
+    for hop in hops {
+        let ingress = hop.note.starts_with(crate::srv6::INGRESS_NOTE);
+        let Some(segments) = crate::srv6::segments_in(&hop.note)
+            .filter(|_| ingress || hop.note.starts_with(crate::srv6::TRANSIT_NOTE))
+        else {
+            if inside {
+                let at = steps[from..]
+                    .iter()
+                    .position(|s| s.at == Location::Node(hop.node))
+                    .map_or(steps.len(), |p| from + p);
+                let headers = steps[..at].last().map(|s| s.headers.clone()).unwrap_or_default();
+                let text = format!(
+                    "{} äger sista segmentet: tar bort det yttre IPv6-huvudet och slår upp målet.",
+                    name(hop.node)
+                );
+                steps.insert(
+                    at,
+                    Step::new(StepKind::Srv6, Location::Node(hop.node), Layer::L3, headers, text),
+                );
+                inside = false;
+            }
+            continue;
+        };
+        inside = true;
+        let on_wire = |s: &Step| {
+            matches!(s.at, Location::Link { link, .. } if hop.links.contains(&link)) && s.headers.ip.is_some()
+        };
+        let Some(at) = steps[from..].iter().position(on_wire).map(|p| from + p) else {
+            continue;
+        };
+        for s in steps[at..]
+            .iter_mut()
+            .take_while(|s| on_wire(s) || !matches!(s.kind, StepKind::Route | StepKind::Deliver))
+        {
+            if on_wire(s) {
+                s.headers.srv6 = segments.clone();
+            }
+        }
+        let list = segments.join(", ");
+        let n = name(hop.node);
+        let text = if ingress {
+            format!("{n} lägger ett yttre IPv6-huvud med segmentlistan {list} runt paketet.")
+        } else {
+            format!("{n} skickar vidare mot nästa segment ({list}).")
+        };
+        let headers = steps[at].headers.clone();
+        steps.insert(
+            at,
+            Step::new(StepKind::Srv6, Location::Node(hop.node), Layer::L3, headers, text),
+        );
+        from = at + 1;
+    }
+}
+
 fn label(h: &mut Headers, labels: &[String]) {
     h.mpls = labels.to_vec();
     if let Some(e) = &mut h.eth

@@ -113,6 +113,7 @@ pub mod snoop;
 pub mod span;
 pub mod speedtest;
 pub mod sr;
+pub mod srv6;
 pub mod ssh;
 pub mod stats;
 pub mod status;

@@ -436,6 +436,12 @@ pub enum Edit {
         /// MPLS med L3VPN. Tom loopback stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mpls: Option<crate::mpls::Mpls>,
+        /// SRv6 i routern. Ersätter den gamla inställningen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        srv6: Option<crate::srv6::Srv6>,
+        /// Stänger av SRv6.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        srv6_off: Option<bool>,
         /// BFD-tiderna i routern (FRR bfdd). BFD slås på per OSPF-gränssnitt,
         /// BGP-granne eller IS-IS-gränssnitt med fältet `bfd`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2561,6 +2567,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             evpn,
             bfd,
             mpls,
+            srv6,
+            srv6_off,
             lldp,
             pim,
             multicast,
@@ -3396,6 +3404,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(s) = srv6 {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!("srv6 gäller en router med egen namnrymd, inte {}.", kind.label());
+                }
+                if !s.locator.trim().is_empty() && crate::srv6::locator_text(&s.locator).is_none() {
+                    bail!("srv6.locator ska vara ett nät med /48 eller /64, t.ex. fc00:0:1::/48.");
+                }
+                if s.vrfs.iter().any(|v| !crate::frr::iface_name_ok(v)) {
+                    bail!("Ogiltigt VRF-namn i srv6.");
+                }
+                if s.policies.iter().any(|p| !crate::srv6::name_ok(&p.name)) {
+                    bail!("srv6.policies behöver namn med bokstäver, siffror, - eller _.");
+                }
             }
             if let Some(m) = mpls
                 && !m.loopback.is_empty()
@@ -4503,6 +4525,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.routing.mpls = Some(m.clone());
                     parts.push("MPLS".into());
                 }
+            }
+            if let Some(s) = srv6 {
+                n.ns.forwarding = true;
+                n.ns.disable_ipv6 = false;
+                n.ns.routing.srv6 = Some(s.clone());
+                parts.push("SRv6".into());
+            }
+            if *srv6_off == Some(true) {
+                n.ns.routing.srv6 = None;
+                parts.push("SRv6 av".into());
             }
             if let Some(b) = bfd {
                 n.ns.routing.bfd = (*b != crate::bfd::Bfd::default()).then_some(*b);

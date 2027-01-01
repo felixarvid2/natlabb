@@ -1503,7 +1503,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
 - [ ] (claimed: claude) EIGRP med FRR.
 - [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
-- [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
+- [x] SRv6: Segment Routing över IPv6.
+  Klart: locator per router, End, End.X och End.DT46 statiskt i kärnan (inget FRR, för 8.4 kan inte SRv6 i IS-IS), styrda vägar, L3VPN per VRF, mall, uppdrag och `tests/real_srv6.rs`.
 - [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
 - [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
 - [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.

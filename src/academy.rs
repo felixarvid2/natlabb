@@ -1681,6 +1681,21 @@ pub fn courses() -> Vec<Course> {
                         ),
                     ],
                 ),
+                lesson(
+                    "route-srv6",
+                    "SRv6 och VPN",
+                    "Med SRv6 skrivs vägen genom operatörens nät som IPv6-adresser (SID) i paketet. Kunden har VRF:en kund \
+                     i pe1 och pe2, och den delas bara om båda routrarna kryssar i den under SRv6.",
+                    Start::Build(srv6_unshared),
+                    vec![task(
+                        "route-srv6.t1",
+                        "kund1 ska nå kund2.",
+                        "Jämför SRv6-inställningarna i pe1 och pe2, och titta på deras tabeller.",
+                        reach("kund1", "kund2"),
+                        "Kryssa i VRF:en kund under SRv6 i pe2.",
+                        Some(|t| set_srv6_vrfs(t, "pe2", &["kund"])),
+                    )],
+                ),
             ],
         },
         Course {
@@ -1980,6 +1995,34 @@ pub fn courses() -> Vec<Course> {
         },
         crate::academy_sakerhet::course(),
     ]
+}
+
+fn set_srv6_vrfs(t: &mut Topology, node: &str, vrfs: &[&str]) {
+    let srv6 = t.nodes.iter_mut().find(|n| n.name == node);
+    if let Some(s) = srv6.and_then(|n| n.ns.routing.srv6.as_mut()) {
+        s.vrfs = vrfs.iter().map(|v| v.to_string()).collect();
+    }
+}
+
+/// Mallen `srv6` där pe2 inte delar kundens VRF.
+fn srv6_unshared() -> Topology {
+    let mut t = crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "srv6")
+        .map(|x| (x.build)())
+        .unwrap_or_default();
+    set_srv6_vrfs(&mut t, "pe2", &[]);
+    if let Some(s) = t
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == "pe2")
+        .and_then(|n| n.ns.routing.srv6.as_mut())
+    {
+        s.policies.clear();
+    }
+    t.name = "SRv6: kunden når inte fram".into();
+    t.notes.clear();
+    t
 }
 
 fn learns(node: &str, dest: &str, proto: &str, via: Option<&str>) -> Goal {

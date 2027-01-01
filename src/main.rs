@@ -656,6 +656,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// SRv6: locatorer, SID och vägar ur ritningen.
+    Srv6 {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
     Sdwan {
         file: PathBuf,
@@ -2143,6 +2150,7 @@ mod natlabb_cli {
                 minutes,
                 json,
             } => siem(&file, alarms, search, minutes, json),
+            Command::Srv6 { file, json } => srv6(&file, json),
             Command::Sdwan { file, json } => sdwan(&file, json),
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
@@ -2362,6 +2370,29 @@ mod natlabb_cli {
         } else {
             for line in r.lines() {
                 println!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn srv6(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
+        let t = load_checked(file)?;
+        let rows = natlabb::srv6::table(&t);
+        if rows.is_empty() {
+            bail!("Ritningen har ingen SRv6-router.");
+        }
+        if json {
+            say!("{}", serde_json::to_string_pretty(&rows)?);
+            return Ok(());
+        }
+        for r in &rows {
+            say!("{}  {}", r.node, r.locator);
+            for s in &r.sids {
+                say!("  {}  {}", s.sid, s.action);
+            }
+            for x in &r.routes {
+                let vrf = if x.vrf.is_empty() { "-" } else { &x.vrf };
+                say!("  {vrf}  {}  {}  {}", x.prefix, x.path, x.segments.join(", "));
             }
         }
         Ok(())

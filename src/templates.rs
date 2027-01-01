@@ -256,6 +256,12 @@ pub fn all() -> Vec<Template> {
             build: segment_routing,
         },
         Template {
+            id: "srv6",
+            title: "SRv6: styrd väg och L3VPN",
+            description: "Operatörsnät med IPv6 där vägen skrivs som adresser i paketet. Två kontor i samma VPN, och trafiken mellan dem styrs den längre vägen. Kräver inget FRR.",
+            build: srv6,
+        },
+        Template {
             id: "spineleaf-gateway",
             title: "EVPN med distribuerad gateway",
             description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
@@ -2086,6 +2092,87 @@ fn segment_routing() -> Topology {
                i pe1 och pe2 gäller bla:s VPN-rutter. Starta nätet, vänta en halv minut och kör traceroute \
                10.1.2.10 från roda1 och bla1, eller titta i Paketflöde på etikettstacken. Se policyn och \
                nod-SID:en i pe1:s inspektor. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Fem routrar i ett operatörsnät med IPv6 och SRv6: kort väg (p1) och lång
+/// (p2, p3) mellan pe1 och pe2, kundens VRF i båda och en styrd väg i var
+/// riktning.
+fn srv6() -> Topology {
+    let mut t = Topology::default();
+    let pe1 = node(&mut t, NodeKind::Router, "pe1", [220.0, 220.0]);
+    let p1 = node(&mut t, NodeKind::Router, "p1", [400.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Router, "p2", [320.0, 340.0]);
+    let p3 = node(&mut t, NodeKind::Router, "p3", [480.0, 340.0]);
+    let pe2 = node(&mut t, NodeKind::Router, "pe2", [580.0, 220.0]);
+    for (k, (a, ia, b, ib)) in [
+        (pe1, "eth0", p1, "eth0"),
+        (p1, "eth1", pe2, "eth0"),
+        (pe1, "eth2", p2, "eth0"),
+        (p2, "eth1", p3, "eth0"),
+        (p3, "eth1", pe2, "eth2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(&format!("2001:db8:{}::1/64", k + 1)));
+        set(&mut t, l, b, ib, Some(&format!("2001:db8:{}::2/64", k + 1)));
+        // Plats för det yttre huvudet utan att kundens paket på 1500 byte delas.
+        end(&mut t, l, a).mtu = Some(1600);
+        end(&mut t, l, b).mtu = Some(1600);
+    }
+    for (name, pe, site, pos) in [
+        ("kund1", pe1, 1, [60.0, 220.0]),
+        ("kund2", pe2, 2, [740.0, 220.0]),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(pc, pe);
+        set(&mut t, l, pc, "eth0", Some(&format!("10.1.{site}.10/24")));
+        end(&mut t, l, pc).addrs.push(format!("fd00:{site}::10/64"));
+        set(&mut t, l, pe, "eth1", Some(&format!("10.1.{site}.1/24")));
+        end(&mut t, l, pe).addrs.push(format!("fd00:{site}::1/64"));
+        end(&mut t, l, pe).vrf = "kund".into();
+        let n = t.node_mut(pc).unwrap();
+        n.ns.disable_ipv6 = false;
+        n.ns.gateway = format!("10.1.{site}.1");
+        n.ns.gateway6 = format!("fd00:{site}::1");
+    }
+    for (id, index, path) in [
+        (pe1, 1, Some(("pe2", ["p2", "p3"]))),
+        (p1, 2, None),
+        (p2, 3, None),
+        (p3, 4, None),
+        (pe2, 5, Some(("pe1", ["p3", "p2"]))),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.disable_ipv6 = false;
+        if path.is_some() {
+            crate::vrf::set_names(n, &["kund".into()]);
+        }
+        n.ns.routing.srv6 = Some(crate::srv6::Srv6 {
+            locator: format!("fc00:0:{index}::/48"),
+            vrfs: path.map(|_| "kund".into()).into_iter().collect(),
+            policies: path
+                .map(|(end, via)| crate::srv6::Policy {
+                    name: "bakvagen".into(),
+                    endpoint: end.into(),
+                    via: via.map(String::from).to_vec(),
+                    vrfs: vec!["kund".into()],
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect(),
+        });
+    }
+    t.name = "SRv6: styrd väg och L3VPN".into();
+    t.notes = "pe1, p1, p2, p3 och pe2 är operatörens nät med bara IPv6 och SRv6. Varje router har en locator \
+               (fc00:0:1::/48 för pe1 och så vidare). Kunden har VRF:en kund i pe1 och pe2. Den styrda vägen \
+               bakvagen skickar kundens trafik genom p2 och p3 i stället för den kortare genom p1. Starta nätet, \
+               pinga 10.1.2.10 från kund1 och titta i Paketflöde på segmentlistan. Tabellen i pe1:s inspektor visar \
+               SID och vägar. Länkarna har MTU 1600 för det yttre huvudet."
         .into();
     t
 }
@@ -4304,6 +4391,7 @@ mod tests {
                 "spineleaf",
                 "l3vpn",
                 "segmentrouting",
+                "srv6",
                 "spineleaf-gateway",
                 "nat64",
                 "vrrp",

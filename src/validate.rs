@@ -248,6 +248,16 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
             }),
     );
     out.extend(
+        crate::srv6::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
         crate::nat64::problems(t)
             .into_iter()
             .map(|(error, node, message)| Problem {
@@ -325,6 +335,18 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
 
 /// Funktioner som behöver kärnmoduler, så att det syns före bygget och inte mitt i.
 fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
+    if crate::srv6::used(t)
+        && std::path::Path::new("/proc/sys/net/ipv6/conf/all").exists()
+        && !std::path::Path::new("/proc/sys/net/ipv6/conf/all/seg6_enabled").exists()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar SRv6 (CONFIG_IPV6_SEG6_LWTUNNEL): SID och inkapsling går inte att lägga in."
+                .into(),
+        );
+    }
     let mirrors = t
         .nodes
         .iter()
@@ -3060,7 +3082,7 @@ fn check_nat6(out: &mut Vec<Problem>, n: &Node, wan: &str, nets6: &[(String, IpA
         );
     }
     // Med dynamisk routing kan de inre näten läras in, så de går inte att veta här.
-    if !n.ns.routing.is_empty() {
+    if n.ns.routing.uses_frr() {
         return;
     }
     for f in &n.ns.forwards {
