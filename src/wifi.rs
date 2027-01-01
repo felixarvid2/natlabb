@@ -66,16 +66,38 @@ pub enum Security {
     Wpa2,
     Wpa3,
     Open,
+    #[serde(rename = "wpa2-enterprise")]
+    Wpa2Enterprise,
+    #[serde(rename = "wpa3-enterprise")]
+    Wpa3Enterprise,
 }
 
 impl Security {
-    pub const ALL: [Security; 3] = [Security::Wpa2, Security::Wpa3, Security::Open];
+    pub const ALL: [Security; 5] = [
+        Security::Wpa2,
+        Security::Wpa3,
+        Security::Open,
+        Security::Wpa2Enterprise,
+        Security::Wpa3Enterprise,
+    ];
+
+    /// Loggar alla in med samma lösenord?
+    pub fn shared_key(self) -> bool {
+        matches!(self, Security::Wpa2 | Security::Wpa3)
+    }
+
+    /// Loggar var och en in med eget konto (802.1X)?
+    pub fn enterprise(self) -> bool {
+        matches!(self, Security::Wpa2Enterprise | Security::Wpa3Enterprise)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Security::Wpa2 => "WPA2-PSK",
             Security::Wpa3 => "WPA3-SAE",
             Security::Open => "öppet",
+            Security::Wpa2Enterprise => "WPA2-Enterprise",
+            Security::Wpa3Enterprise => "WPA3-Enterprise",
         }
     }
 }
@@ -110,6 +132,9 @@ pub struct ApConfig {
     /// Snabb övergång (802.11r) i gruppen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
+    /// RADIUS-servern för näten med Enterprise-skydd.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<crate::wifi_enterprise::Radius>,
 }
 
 /// Ett nätnamn utöver accesspunktens första.
@@ -166,6 +191,7 @@ impl Default for ApConfig {
             extra: Vec::new(),
             group: String::new(),
             fast: false,
+            radius: None,
         }
     }
 }
@@ -248,6 +274,9 @@ pub struct WifiLogin {
     /// Nätet datorn loggar in på. Tomt = accesspunktens första.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ssid: String,
+    /// Användarnamnet i ett nät med Enterprise-skydd.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub user: String,
 }
 
 /// Ett lösenord för WPA2 eller WPA3 som går att skriva i båda konfigurationerna.
@@ -270,9 +299,10 @@ pub fn ap(n: &Node) -> Option<&ApConfig> {
         && c.extra.len() < MAX_SSIDS
         && c.nets().iter().all(|x| {
             ssid_ok(x.ssid)
-                && (x.security == Security::Open || password_ok(x.key()))
+                && (!x.security.shared_key() || password_ok(x.key()))
                 && x.vlan.is_none_or(|v| (1..=4094).contains(&v))
         })
+        && (!crate::wifi_enterprise::needed(c) || crate::wifi_enterprise::config(c).is_some())
         && !crate::wifi_roam::duplicate_ssid(c))
     .then_some(c)
 }
@@ -334,6 +364,9 @@ pub fn signature(t: &Topology) -> String {
     let mut out = String::new();
     for n in t.nodes.iter().filter(|n| ap(n).is_some()) {
         out.push_str(&format!("{} {} {:?};", n.id, n.name, n.ns.ap));
+        if let Some(c) = ap(n) {
+            out.push_str(&format!("{:?};", crate::wifi_enterprise::user_vlans(t, c)));
+        }
         for s in stations(t, n.id) {
             out.push_str(&format!(
                 "{} {} {} {:?};",
@@ -363,8 +396,9 @@ pub fn dir_ok(d: &str) -> bool {
         .is_some_and(|node| crate::frr::iface_name_ok(node) && node != "." && node != "..")
 }
 
-/// `hostapd.conf` för accesspunkten.
-pub fn hostapd_conf(n: &Node, c: &ApConfig) -> String {
+/// `hostapd.conf` för accesspunkten. `dynamic` säger om användarna i ett
+/// Enterprise-nät kan få VLAN.
+pub fn hostapd_conf(n: &Node, c: &ApConfig, dynamic: bool) -> String {
     let dir = node_dir(&n.name);
     let bridge = |vlan: Option<u16>| match vlan {
         Some(v) => c.vlan_bridge(v),
@@ -390,7 +424,7 @@ pub fn hostapd_conf(n: &Node, c: &ApConfig) -> String {
                 net.ssid
             ));
         }
-        let fast = c.fast && !c.group().is_empty() && net.security != Security::Open;
+        let fast = c.fast && !c.group().is_empty() && net.security.shared_key();
         match net.security {
             Security::Open => {}
             Security::Wpa2 => out.push_str(&format!(
@@ -403,6 +437,9 @@ pub fn hostapd_conf(n: &Node, c: &ApConfig) -> String {
                 if fast { " FT-SAE" } else { "" },
                 net.key()
             )),
+            Security::Wpa2Enterprise | Security::Wpa3Enterprise => out.push_str(
+                &crate::wifi_enterprise::hostapd_lines(n, c, net.security, net.index, dynamic),
+            ),
         }
         if crate::wifi_roam::fixed_bssid(c) {
             out.push_str(&format!(
@@ -442,7 +479,11 @@ pub fn supplicant_conf(
     } else {
         &login.password
     };
-    let fast = if roam.is_some_and(|r| r.fast) { "FT-" } else { "" };
+    let fast = if roam.is_some_and(|r| r.fast) && net.security.shared_key() {
+        "FT-"
+    } else {
+        ""
+    };
     let security = match net.security {
         Security::Open => "  key_mgmt=NONE\n".to_string(),
         Security::Wpa2 => {
@@ -451,6 +492,9 @@ pub fn supplicant_conf(
         }
         Security::Wpa3 => {
             format!("  key_mgmt={fast}SAE\n  ieee80211w=2\n  sae_password=\"{password}\"\n")
+        }
+        Security::Wpa2Enterprise | Security::Wpa3Enterprise => {
+            crate::wifi_enterprise::supplicant_lines(net.security, login)
         }
     };
     let mut more = String::new();
@@ -614,6 +658,13 @@ d="$1"
 if [ -s "$d/pid" ] && pkill -0 -F "$d/pid" 2>/dev/null; then echo kör; else echo stoppad; fi
 if [ "$3" = ap ]; then
     iw dev "$2" station dump 2>/dev/null || true
+    # Användare med eget VLAN sitter på ett eget gränssnitt.
+    for v in /sys/class/net/"$2".*; do
+        [ -e "$v" ] && iw dev "${v##*/}" station dump 2>/dev/null
+    done
+    # Vem som är inloggad (bara Enterprise-nät har användare).
+    hostapd_cli -p "$d/ctrl" -i "$2" all_sta 2>/dev/null |
+        sed -n 's/^\([0-9a-f:]\{17\}\)$/sta \1/p;s/^dot1xAuthSessionUserName=/user /p;s/^vlan_id=/vlan /p'
 else
     iw dev "$2" link 2>/dev/null || true
 fi
@@ -650,11 +701,28 @@ pub fn iface_argv(node: &str, iface: &str) -> Vec<String> {
     script_argv(iface_script(), IFACE_NAME, &[&phy_name(node), iface])
 }
 
-pub fn ap_setup_argv(n: &Node, c: &ApConfig) -> Vec<String> {
+pub fn ap_setup_argv(n: &Node, c: &ApConfig, dynamic: bool) -> Vec<String> {
     script_argv(
         setup_script(),
         SETUP_NAME,
-        &[&node_dir(&n.name), "hostapd.conf", &base64(&hostapd_conf(n, c))],
+        &[
+            &node_dir(&n.name),
+            "hostapd.conf",
+            &base64(&hostapd_conf(n, c, dynamic)),
+        ],
+    )
+}
+
+/// Skriver VLAN-filen för ett Enterprise-nät (`vlan0` till `vlan3`).
+pub fn vlan_setup_argv(n: &Node, c: &ApConfig, index: usize, vlans: &[u16]) -> Vec<String> {
+    script_argv(
+        setup_script(),
+        SETUP_NAME,
+        &[
+            &node_dir(&n.name),
+            &format!("vlan{index}"),
+            &base64(&crate::wifi_enterprise::vlan_file(c, index, vlans)),
+        ],
     )
 }
 
@@ -722,6 +790,10 @@ pub struct Client {
     /// Inloggad (nyckelutbytet klart, eller öppet nät).
     pub authorized: bool,
     pub signal: Option<i32>,
+    /// Användaren i ett Enterprise-nät.
+    pub user: Option<String>,
+    /// VLAN:et som RADIUS-servern gav användaren.
+    pub vlan: Option<u16>,
 }
 
 /// Läget för en accesspunkt eller en trådlös dator.
@@ -750,6 +822,7 @@ pub fn parse_status(out: &str) -> Status {
         ..Status::default()
     };
     let mut connected = false;
+    let mut current = None;
     for l in lines.by_ref() {
         if l == "--- logg ---" {
             break;
@@ -759,8 +832,26 @@ pub fn parse_status(out: &str) -> Status {
                 mac: rest.split_whitespace().next().unwrap_or_default().into(),
                 authorized: false,
                 signal: None,
+                user: None,
+                vlan: None,
             });
             continue;
+        }
+        // `hostapd_cli all_sta`, filtrerad av skriptet.
+        if let Some(mac) = l.strip_prefix("sta ") {
+            current = s.clients.iter().position(|c| c.mac.eq_ignore_ascii_case(mac));
+            continue;
+        }
+        if let Some(c) = current.and_then(|i: usize| s.clients.get_mut(i)) {
+            if let Some(user) = l.strip_prefix("user ") {
+                // Namnet kommer från datorn: visa bara vanliga tecken.
+                c.user = Some(user.chars().filter(|c| !c.is_control()).take(64).collect());
+                continue;
+            }
+            if let Some(vlan) = l.strip_prefix("vlan ") {
+                c.vlan = vlan.trim().parse().ok().filter(|v| *v > 0);
+                continue;
+            }
         }
         if let Some(rest) = l.strip_prefix("Connected to ") {
             connected = true;
@@ -838,7 +929,7 @@ pub fn problems(t: &Topology, module: bool, programs: bool) -> Vec<(bool, NodeId
             if !ssid_ok(net.ssid) {
                 wrong("SSID ska vara 1 till 32 byte utan citattecken och bakstreck.");
             }
-            if net.security != Security::Open && !password_ok(net.key()) {
+            if net.security.shared_key() && !password_ok(net.key()) {
                 wrong("lösenordet ska vara 8 till 63 vanliga tecken utan citattecken och bakstreck.");
             }
             if net.vlan.is_some_and(|v| !(1..=4094).contains(&v)) {
@@ -913,13 +1004,18 @@ pub fn problems(t: &Topology, module: bool, programs: bool) -> Vec<(bool, NodeId
             .as_ref()
             .map(|w| w.password.as_str())
             .unwrap_or_default();
-        if !login.is_empty() && !password_ok(login) {
+        let shared = o.ns.ap.as_ref().is_some_and(|c| {
+            let ssid = sta.iface.wifi.as_ref().map_or("", |w| w.ssid.as_str());
+            c.net(ssid).is_none_or(|n| n.security.shared_key())
+        });
+        if shared && !login.is_empty() && !password_ok(login) {
             wrong(format!(
                 "{name}: det trådlösa lösenordet ska vara 8 till 63 vanliga tecken utan citattecken och bakstreck."
             ));
         }
     }
     crate::wifi_roam::problems(t, &mut out);
+    crate::wifi_enterprise::problems(t, &mut out);
     out
 }
 
@@ -1237,6 +1333,7 @@ mod tests {
         let conf = hostapd_conf(
             new.node(ap).unwrap(),
             new.node(ap).unwrap().ns.ap.as_ref().unwrap(),
+            false,
         );
         assert!(conf.contains("wpa_key_mgmt=SAE") && conf.contains("ieee80211w=2"));
         assert!(conf.contains("bridge=wlanbr"));

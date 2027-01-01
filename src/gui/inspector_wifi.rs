@@ -61,6 +61,9 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
             ));
             ui.end_row();
         });
+    if crate::wifi_enterprise::needed(c) {
+        radius(ui, c, id);
+    }
     if !c.group().is_empty() {
         ui.checkbox(&mut c.fast, tr("Snabb övergång (802.11r)"))
             .on_hover_text(tr("Ska vara lika i hela gruppen."));
@@ -108,9 +111,54 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
     }
     if c.nets()
         .iter()
-        .any(|x| x.security != Security::Open && !wifi::password_ok(x.key()))
+        .any(|x| x.security.shared_key() && !wifi::password_ok(x.key()))
     {
         ui.colored_label(yellow(ui), tr("Lösenordet ska vara 8 till 63 tecken."));
+    }
+}
+
+/// RADIUS-servern för näten med Enterprise-skydd.
+fn radius(ui: &mut egui::Ui, c: &mut ApConfig, id: NodeId) {
+    let r = c.radius.get_or_insert_with(Default::default);
+    egui::Grid::new(("wifi_radius", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (label, value, hint, help) in [
+                (
+                    "AP-adress",
+                    &mut r.address,
+                    "10.0.0.251/24",
+                    "Accesspunktens egen adress på bryggan, i samma nät som servern.",
+                ),
+                (
+                    "RADIUS-server",
+                    &mut r.server,
+                    "10.0.0.10",
+                    "Serverns IPv4-adress. Användarna och deras VLAN ställs in på den.",
+                ),
+            ] {
+                ui.label(tr(label));
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .desired_width(145.0)
+                        .hint_text(hint),
+                )
+                .on_hover_text(tr(help));
+                ui.end_row();
+            }
+            ui.label(tr("Hemlighet"));
+            ui.add(
+                egui::TextEdit::singleline(&mut r.secret)
+                    .password(true)
+                    .desired_width(145.0)
+                    .hint_text(crate::radius::DEFAULT_SECRET),
+            )
+            .on_hover_text(tr("Samma delade hemlighet som på RADIUS-servern."));
+            ui.end_row();
+        });
+    if crate::wifi_enterprise::config(c).is_none() {
+        ui.colored_label(yellow(ui), tr("Fyll i båda adresserna."));
     }
 }
 
@@ -131,14 +179,14 @@ fn network(ui: &mut egui::Ui, salt: (&str, NodeId, usize), x: Network<'_>) {
     ui.label(tr("Skydd"));
     egui::ComboBox::from_id_salt((salt, "security"))
         .selected_text(tr(x.security.label()))
-        .width(90.0)
+        .width(120.0)
         .show_ui(ui, |ui| {
             for s in Security::ALL {
                 ui.selectable_value(x.security, s, tr(s.label()));
             }
         });
     ui.end_row();
-    if *x.security != Security::Open {
+    if x.security.shared_key() {
         ui.label(tr("Lösenord"));
         ui.add(
             egui::TextEdit::singleline(x.password)
@@ -263,6 +311,25 @@ pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) 
         })
         .map(|c| c.nets().iter().map(|x| x.ssid.to_string()).collect())
         .unwrap_or_default();
+    // Vilka nät som loggar in med användarnamn.
+    let enterprise: Vec<String> = topo
+        .link(id)
+        .and_then(|l| {
+            [l.a.node, l.b.node]
+                .into_iter()
+                .find_map(|n| topo.node(n)?.ns.ap.as_ref())
+        })
+        .map(|c| {
+            c.nets()
+                .iter()
+                .filter(|x| x.security.enterprise())
+                .flat_map(|x| {
+                    let first = (x.index == 0).then(String::new);
+                    first.into_iter().chain([x.ssid.to_string()])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let Some(l) = topo.link_mut(id) else { return };
     for ep in [&mut l.a, &mut l.b] {
         if let Some(login) = &mut ep.iface.wifi {
@@ -288,12 +355,23 @@ pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) 
                         }
                     });
             }
-            ui.label(tr("Datorns lösenord"));
+            let account = enterprise.contains(&login.ssid);
+            if account {
+                ui.label(tr("Användarnamn"));
+                ui.add(egui::TextEdit::singleline(&mut login.user).desired_width(145.0));
+                ui.label(tr("Kontots lösenord"));
+            } else {
+                ui.label(tr("Datorns lösenord"));
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut login.password)
                     .password(true)
                     .desired_width(145.0)
-                    .hint_text(tr("accesspunktens")),
+                    .hint_text(if account {
+                        crate::mail::DEFAULT_PASSWORD.to_string()
+                    } else {
+                        tr("accesspunktens").to_string()
+                    }),
             );
         }
     }
@@ -380,6 +458,10 @@ pub(super) fn live_section(
                         };
                         let signal = c.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
                         ui.label(format!("{} {state}{signal}", c.mac));
+                        if let Some(user) = &c.user {
+                            let vlan = c.vlan.map(|v| format!(", VLAN {v}")).unwrap_or_default();
+                            ui.label(trf(format!("Inloggad som {user}{vlan}")));
+                        }
                     }
                     log = s.log;
                 }

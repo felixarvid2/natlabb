@@ -126,6 +126,7 @@ catalog![
     "iot",
     "nac",
     "macsec",
+    "wifi_enterprise",
     "larande",
     "natet",
     "tjanster",

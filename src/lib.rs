@@ -137,6 +137,7 @@ pub mod vrrp;
 pub mod wan;
 pub mod webcert;
 pub mod wifi;
+pub mod wifi_enterprise;
 pub mod wifi_roam;
 pub mod zerotrust;
 

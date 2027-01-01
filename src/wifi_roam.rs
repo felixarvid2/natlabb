@@ -140,7 +140,7 @@ pub fn roaming(t: &Topology, ap: NodeId, ssid: &str) -> Option<Roaming> {
     Some(Roaming {
         preferred,
         frequencies,
-        fast: c.fast && c.net(ssid)?.security != Security::Open,
+        fast: c.fast && c.net(ssid)?.security.shared_key(),
     })
 }
 
@@ -456,12 +456,18 @@ pub fn link_vlan(t: &Topology, ap: NodeId, link: &crate::model::Link) -> VlanMod
         .ends_for(ap)
         .and_then(|(_, peer)| peer.iface.wifi.as_ref())
         .map_or("", |w| w.ssid.as_str());
-    match t
-        .node(ap)
-        .and_then(wifi::ap)
-        .and_then(|c| c.net(ssid))
-        .and_then(|n| n.vlan)
-    {
+    let user_vlan = link.ends_for(ap).and_then(|(_, peer)| {
+        let c = t.node(ap).and_then(wifi::ap)?;
+        let login = peer.iface.wifi.as_ref()?;
+        c.net(ssid)?.security.enterprise().then_some(())?;
+        crate::wifi_enterprise::account_vlan(t, c, login)
+    });
+    match user_vlan.or_else(|| {
+        t.node(ap)
+            .and_then(wifi::ap)
+            .and_then(|c| c.net(ssid))
+            .and_then(|n| n.vlan)
+    }) {
         Some(v) => VlanMode::Access(v),
         None => VlanMode::None,
     }
@@ -521,7 +527,7 @@ pub fn problems(t: &Topology, out: &mut Vec<(bool, NodeId, String)>) {
             let Some(sw) = t.node(peer.node).filter(|s| s.kind.is_switch()) else {
                 continue;
             };
-            for vid in c.vlans() {
+            for vid in crate::wifi_enterprise::vlans(t, c) {
                 let carried = match &peer.iface.vlan {
                     VlanMode::Trunk(ids) => ids.contains(&vid) && peer.iface.native_vlan != Some(vid),
                     VlanMode::Access(_) => false,

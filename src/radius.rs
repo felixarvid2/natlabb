@@ -79,11 +79,25 @@ pub fn clients(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
             out.push((format!("sw{}", sw.id), c.address.0));
         }
     }
+    for (ap, c) in crate::wifi_enterprise::aps(t) {
+        let Some(c) = crate::wifi_enterprise::config(c) else {
+            continue;
+        };
+        if mine.contains(&c.server) && !out.iter().any(|x| x.1 == c.address.0) {
+            out.push((format!("ap{}", ap.id), c.address.0));
+        }
+    }
     out
 }
 
-/// `radiusd.conf`: bara inloggning med PEAP och MSCHAPv2.
-fn radiusd_conf(d: &str, nac: bool) -> String {
+/// `radiusd.conf`: bara inloggning med PEAP och MSCHAPv2. Med `ca` används
+/// certifikatet från labbets CA (för trådlöst med Enterprise-skydd).
+fn radiusd_conf(d: &str, nac: bool, ca: bool) -> String {
+    let (key, cert) = if ca {
+        ("tls/web.key", "tls/web.pem")
+    } else {
+        ("raddb/key.pem", "raddb/cert.pem")
+    };
     // Bara när en användare har ett VLAN eller det finns MAC-adresser: det
     // inre svaret ska med ut, och MAC-inloggningen (Call-Check) slås upp.
     let (pap, tunneled, mac, pap_auth) = if nac {
@@ -130,8 +144,8 @@ fn radiusd_conf(d: &str, nac: bool) -> String {
          \x20 eap {{\n\
          \x20   default_eap_type = peap\n\
          \x20   tls-config tls-common {{\n\
-         \x20     private_key_file = {d}/raddb/key.pem\n\
-         \x20     certificate_file = {d}/raddb/cert.pem\n\
+         \x20     private_key_file = {d}/{key}\n\
+         \x20     certificate_file = {d}/{cert}\n\
          \x20     tls_min_version = \"1.2\"\n\
          \x20   }}\n\
          \x20   peap {{\n\
@@ -246,7 +260,14 @@ pub fn files(t: &Topology, n: &Node, index: usize) -> Vec<(String, String)> {
         }
     }
     [
-        ("radiusd.conf", radiusd_conf(&d, crate::nac::server_uses(s))),
+        (
+            "radiusd.conf",
+            radiusd_conf(
+                &d,
+                crate::nac::server_uses(s),
+                crate::wifi_enterprise::is_server(t, n.id, index),
+            ),
+        ),
         ("clients.conf", clients_conf),
         ("users", users),
         // FreeRADIUS kräver en egen ordlista i raddb, även en tom.
@@ -275,7 +296,9 @@ pub fn content_ok(dir: &str, name: &str, content: &str) -> bool {
         return false;
     };
     match name {
-        "radiusd.conf" => [false, true].iter().any(|nac| radiusd_conf(dir, *nac) == text),
+        "radiusd.conf" => [(false, false), (true, false), (false, true), (true, true)]
+            .iter()
+            .any(|(nac, ca)| radiusd_conf(dir, *nac, *ca) == text),
         "clients.conf" => clients_file_ok(&text),
         _ => true,
     }

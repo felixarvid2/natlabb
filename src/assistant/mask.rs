@@ -105,6 +105,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             for s in &mut a.extra {
                 f(&mut s.password);
             }
+            if let Some(r) = &mut a.radius {
+                f(&mut r.secret);
+            }
         }
         for g in &mut n.ns.gre {
             f(&mut g.psk);
@@ -353,6 +356,9 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             }
             if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
                 back(&mut a.password, Some(&o.password));
+                if let Some(r) = &mut a.radius {
+                    back(&mut r.secret, o.radius.as_ref().map(|r| r.secret.as_str()));
+                }
                 for s in &mut a.extra {
                     let old = o.extra.iter().find(|x| x.ssid == s.ssid);
                     back(&mut s.password, old.map(|x| x.password.as_str()));
@@ -713,6 +719,9 @@ pub(crate) mod tests {
         let mut extra = crate::wifi::Ssid::default();
         plant(&mut extra.password);
         ap.extra.push(extra);
+        let mut radius_client = crate::wifi_enterprise::Radius::default();
+        plant(&mut radius_client.secret);
+        ap.radius = Some(radius_client);
         t.node_mut(web).unwrap().ns.ap = Some(ap);
         let mut tunnel = crate::gre::Gre::default();
         plant(&mut tunnel.psk);
@@ -788,7 +797,7 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 24] = [
+        const MASKED: [(&str, &str); 25] = [
             ("Ssh", "enable_secret"),
             ("SshUser", "password"),
             ("IotConfig", "password"),
@@ -802,6 +811,7 @@ pub(crate) mod tests {
             ("PppoeAccount", "password"),
             ("PppoeClient", "password"),
             ("WifiLogin", "password"),
+            ("Radius", "secret"),
             ("Account", "password"),
             ("BgpNeighbor", "password"),
             ("Dot1x", "secret"),

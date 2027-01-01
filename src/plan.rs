@@ -57,6 +57,7 @@ use crate::vrrp;
 use crate::wan;
 use crate::webcert;
 use crate::wifi;
+use crate::wifi_enterprise;
 use crate::wifi_roam;
 use crate::zerotrust;
 
@@ -1126,7 +1127,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         // Varje VLAN bland näten får en egen brygga med taggade
         // undergränssnitt på kablarna.
-        for vid in cfg.vlans() {
+        for vid in wifi_enterprise::vlans(t, cfg) {
             let br = cfg.vlan_bridge(vid);
             c.push(in_ns(
                 ap_ns,
@@ -2022,12 +2023,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("NAT64", c));
 
-    // Trådlöst: accesspunkterna först, sedan datorerna.
+    // Trådlöst: accesspunkterna först, sedan datorerna. Datorer i nät med
+    // Enterprise-skydd loggar in först när RADIUS-servern har startats.
     let mut c = Vec::new();
+    let mut enterprise_logins = Vec::new();
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         let ns = Some(n.name.as_str());
-        for vid in cfg.vlans() {
+        for vid in wifi_enterprise::vlans(t, cfg) {
             let br = cfg.vlan_bridge(vid);
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
@@ -2044,13 +2047,30 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 c.push(in_ns(ns, &["ip", "link", "set", &sub, "up"]));
             }
         }
-        c.push(cmd_v(wifi::ap_setup_argv(n, cfg)));
+        if let Some(r) = wifi_enterprise::config(cfg).filter(|_| wifi_enterprise::needed(cfg)) {
+            let address = format!("{}/{}", r.address.0, r.address.1);
+            let br = n.ns.bridge_name();
+            c.push(in_ns(ns, &["ip", "addr", "add", &address, "dev", br]));
+        }
+        let user_vlans = wifi_enterprise::user_vlans(t, cfg);
+        for net in cfg.nets() {
+            if net.security.enterprise() && !user_vlans.is_empty() {
+                c.push(cmd_v(wifi::vlan_setup_argv(n, cfg, net.index, &user_vlans)));
+            }
+        }
+        c.push(cmd_v(wifi::ap_setup_argv(n, cfg, !user_vlans.is_empty())));
         c.push(in_ns_v(ns, wifi::ap_start_argv(&n.name)));
     }
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         for s in wifi::stations(phys, n.id) {
             let roam = wifi_roam::roaming(phys, n.id, &s.login.ssid);
+            let enterprise = cfg.net(&s.login.ssid).is_some_and(|x| x.security.enterprise());
+            let c = if enterprise {
+                &mut enterprise_logins
+            } else {
+                &mut c
+            };
             c.push(cmd_v(wifi::sta_setup_argv(
                 &s.node.name,
                 cfg,
@@ -2362,6 +2382,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             .flat_map(|(_, setup, start)| [setup, start]),
     );
     steps.extend(step("Tjänster", c));
+    steps.extend(step("Trådlöst: inloggning", enterprise_logins));
 
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| {
@@ -3918,9 +3939,29 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // RADIUS-servern för ett Enterprise-nät skrivs om när accesspunkterna som
+    // får fråga den ändras.
+    if wifi_enterprise::involved(old) || wifi_enterprise::involved(new) {
+        let files = |t: &Topology, id: NodeId| {
+            let n = t.node(id)?;
+            let i = n.ns.services.iter().position(radius::is_radius)?;
+            Some(radius::files(t, n, i))
+        };
+        for n in &new.nodes {
+            let before = files(old, n.id);
+            if before.is_some() && before != files(new, n.id) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
     // HTTPS: CA:ns nyckel sparas inte, så alla certifikat utfärdas om när ett
     // av dem ska bytas, och datorerna får det nya CA-certifikatet.
-    let has_https = |n: &Node| n.ns.services.iter().any(webcert::enabled);
+    let has_https = |n: &Node| {
+        n.ns.services.iter().any(webcert::enabled)
+            || wifi_enterprise::is_server_node(old, n.id)
+            || wifi_enterprise::is_server_node(new, n.id)
+    };
     if (webcert::used(old) || webcert::used(new))
         && (webcert::signature(old) != webcert::signature(new)
             || touched(&dn, &has_https)
@@ -3928,12 +3969,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             || ipsec_touched)
     {
         for n in old.nodes.iter().chain(&new.nodes) {
-            if n.ns
-                .services
-                .iter()
-                .any(|s| webcert::enabled(s) || ipsec::is_ipsec(s))
-                || webcert::trusts(n)
-            {
+            if has_https(n) || n.ns.services.iter().any(ipsec::is_ipsec) || webcert::trusts(n) {
                 svc_changed.insert(n.id);
             }
         }
@@ -4478,7 +4514,16 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(wifi::stop_argv(&n.name))));
         c.push(ign(in_ns_v(ns, wifi::radio_argv("del", &n.name))));
         c.push(ign(cmd(&["rm", "-rf", &wifi::node_dir(&n.name)])));
-        for vid in cfg.vlans().into_iter().filter(|_| !dirty(n.id)) {
+        if let Some(r) = wifi_enterprise::config(cfg).filter(|_| wifi_enterprise::needed(cfg) && !dirty(n.id))
+        {
+            let address = format!("{}/{}", r.address.0, r.address.1);
+            let br = n.ns.bridge_name();
+            c.push(ign(in_ns(ns, &["ip", "addr", "del", &address, "dev", br])));
+        }
+        for vid in wifi_enterprise::vlans(t, cfg)
+            .into_iter()
+            .filter(|_| !dirty(n.id))
+        {
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
                 if let Some(p) = port {
@@ -4699,7 +4744,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
         if t.nodes
             .iter()
-            .filter(|n| n.ns.services.iter().any(webcert::enabled))
+            .filter(|n| {
+                n.ns.services.iter().any(webcert::enabled) || wifi_enterprise::is_server_node(t, n.id)
+            })
             .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
         {
             c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));

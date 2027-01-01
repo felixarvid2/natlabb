@@ -4983,6 +4983,15 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             {
                 base64_ok(data)
             }
+            [n, dir, file, data]
+                if n == crate::wifi::SETUP_NAME
+                    && crate::wifi::dir_ok(dir)
+                    && matches!(file.as_str(), "vlan0" | "vlan1" | "vlan2" | "vlan3")
+                    && crate::services::unbase64(data)
+                        .is_some_and(|t| crate::wifi_enterprise::vlan_file_ok(&t)) =>
+            {
+                base64_ok(data)
+            }
             _ => Err("det trådlösa skriptet tar nodens katalog, filnamn och innehåll".into()),
         },
         // Radiokorten flyttas och får gränssnitt bara inne i en namnrymd;

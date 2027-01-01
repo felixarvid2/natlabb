@@ -406,6 +406,9 @@ pub enum Edit {
         /// Nätet datorn loggar in på (tomt = accesspunktens första).
         #[serde(default)]
         wifi_ssid: Option<String>,
+        /// Användarnamnet i ett trådlöst nät med Enterprise-skydd.
+        #[serde(default)]
+        wifi_user: Option<String>,
         /// Bara för en port i en switch: kostnaden i spanning tree
         /// (1-65535, 0 = standard).
         #[serde(default)]
@@ -2361,6 +2364,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             wifi,
             wifi_password,
             wifi_ssid,
+            wifi_user,
             stp_cost,
             stp_priority,
             voice_vlan,
@@ -2379,17 +2383,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 let end = if is_a { &link.a } else { &link.b };
                 iface = end.iface.name.clone();
             }
-            if let Some(password) = wifi_password {
+            if let Some(user) = wifi_user {
                 let (lid, is_a) = find_end(t, id, &iface)?;
                 let link = t.link_mut(lid).unwrap();
                 let end = if is_a { &mut link.a } else { &mut link.b };
                 let Some(login) = &mut end.iface.wifi else {
                     bail!("{device} {iface} är inte trådlöst.");
                 };
-                if !password.is_empty() && !crate::wifi::password_ok(password) {
-                    bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
+                let user = user.trim();
+                if !user.is_empty() && !crate::mail::account_ok(user) {
+                    bail!("Användarnamnet får bara ha gemener, siffror och . _ -");
                 }
-                login.password = password.clone();
+                login.user = user.to_string();
             }
             if let Some(ssid) = wifi_ssid {
                 let (lid, is_a) = find_end(t, id, &iface)?;
@@ -2403,6 +2408,31 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     bail!("SSID ska vara 1 till 32 byte utan citattecken och bakstreck.");
                 }
                 login.ssid = ssid.to_string();
+            }
+            // Efter nätvalet: det avgör vilka regler lösenordet har.
+            if let Some(password) = wifi_password {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let link = t.link(lid).unwrap();
+                let end = if is_a { &link.a } else { &link.b };
+                if end.iface.wifi.is_none() {
+                    bail!("{device} {iface} är inte trådlöst.");
+                }
+                // I ett Enterprise-nät är det kontots lösenord, med RADIUS-serverns regler.
+                let account = !shared_key_network(t, lid);
+                let ok = if account {
+                    crate::postgres::password_ok(password)
+                } else {
+                    crate::wifi::password_ok(password)
+                };
+                if !password.is_empty() && !ok {
+                    bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
+                }
+                let link = t.link_mut(lid).unwrap();
+                let end = if is_a { &mut link.a } else { &mut link.b };
+                let Some(login) = &mut end.iface.wifi else {
+                    bail!("{device} {iface} är inte trådlöst.");
+                };
+                login.password = password.clone();
             }
             let iface = &iface;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
@@ -3567,6 +3597,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Accesspunktens SSID, kanal, lösenord (8 till 63 tecken) eller VLAN går inte att använda."
                     );
                 }
+                if let Some(r) = &a.radius
+                    && ((!r.address.is_empty() && crate::dot1x::address(&r.address).is_none())
+                        || (!r.server.is_empty() && r.server.parse::<std::net::Ipv4Addr>().is_err())
+                        || (!r.secret.is_empty() && !crate::radius::secret_ok(&r.secret)))
+                {
+                    bail!(
+                        "RADIUS behöver accesspunktens adress (t.ex. 10.0.0.251/24), serverns \
+                         IPv4-adress och en hemlighet med bara bokstäver, siffror och . _ -"
+                    );
+                }
             }
             let bgp_fields = bgp_asn.is_some()
                 || bgp_router_id.is_some()
@@ -4607,6 +4647,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         if s.password.is_empty() {
                             s.password = before.map(|x| x.password.clone()).unwrap_or_default();
                         }
+                    }
+                    if let Some(r) = &mut new.radius
+                        && r.secret.is_empty()
+                    {
+                        let before = old.as_ref().and_then(|o| o.radius.as_ref());
+                        r.secret = before.map(|x| x.secret.clone()).unwrap_or_default();
                     }
                     if new.password.is_empty() {
                         new.password = old
@@ -5917,6 +5963,18 @@ fn cipher_of(name: &str) -> anyhow::Result<crate::macsec::Cipher> {
         .into_iter()
         .find(|c| c.name().eq_ignore_ascii_case(name.trim()))
         .ok_or_else(|| anyhow::anyhow!("Okänt chiffer \"{name}\": gcm-aes-128 eller gcm-aes-256."))
+}
+
+/// Är länkens trådlösa nät skyddat med en delad nyckel (inte Enterprise)?
+fn shared_key_network(t: &Topology, lid: LinkId) -> bool {
+    let Some(l) = t.link(lid) else { return true };
+    let login = l.a.iface.wifi.as_ref().or(l.b.iface.wifi.as_ref());
+    let ssid = login.map_or("", |w| w.ssid.as_str());
+    [l.a.node, l.b.node]
+        .into_iter()
+        .find_map(|n| t.node(n)?.ns.ap.as_ref())
+        .and_then(|c| c.net(ssid))
+        .is_none_or(|n| n.security.shared_key())
 }
 
 pub(crate) fn find_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {

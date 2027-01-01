@@ -64,6 +64,7 @@ pub fn used(t: &Topology) -> bool {
     t.nodes
         .iter()
         .any(|n| n.creates_netns() && n.ns.services.iter().any(enabled))
+        || crate::wifi_enterprise::involved(t)
 }
 
 /// Ska noden lita på labbets CA? Datorer, servrar och routrar vars tjänster
@@ -219,6 +220,13 @@ pub fn consumers(t: &Topology, wanted: &dyn Fn(NodeId) -> bool) -> Vec<Consumer>
     let mut out = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && wanted(n.id)) {
         for (i, s) in n.ns.services.iter().enumerate() {
+            // RADIUS-servern för ett Enterprise-nät får ett certifikat som
+            // datorerna kontrollerar.
+            if crate::wifi_enterprise::is_server(t, n.id, i) {
+                let dir = crate::services::paths_of(&n.name, s, i).dir;
+                let san = format!("DNS:{}", crate::wifi_enterprise::SERVER_NAME);
+                out.push((n.id, dir, state_word(s.web_cert), san));
+            }
             if enabled(s) {
                 let dir = crate::services::paths_of(&n.name, s, i).dir;
                 out.push((n.id, dir, state_word(s.web_cert), sans(t, n, s)));

@@ -1509,7 +1509,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: kabelinställning (CAK/CKN, kryptera eller signera, GCM-AES-128 med MKA, 256 med fasta nycklar,
   replay-skydd), kommandorad, MCP, inspektor, mallen `macsec`. Inte på bond, trådlöst, VM, container,
   befintligt gränssnitt, delade datorer eller 802.1X-portar. `tests/real_macsec.rs` körd på 6.8 och 7.0.
-- [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+- [x] WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+  Klart: skydd per SSID, PEAP-MSCHAPv2, datorn kontrollerar serverns certifikat från labbets CA, VLAN
+  per konto, inloggade i inspektorn och `show wireless client summary`, roaming med ny inloggning,
+  mallen `wifi-foretag`. Inte EAP-TLS, 192-bitarsläget, 802.11r eller server på annan dator.
+  `tests/real_wifi_enterprise.rs` körd på 6.8 och 7.0.
 - [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
 - [ ] (claimed: claude) Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
 - [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.

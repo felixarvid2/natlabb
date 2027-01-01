@@ -364,6 +364,12 @@ pub fn all() -> Vec<Template> {
             build: tradlost_kontor,
         },
         Template {
+            id: "wifi-foretag",
+            title: "Trådlöst på företaget: konto och VLAN",
+            description: "WPA3-Enterprise mot en RADIUS-server: anställda och gäster hamnar i olika VLAN efter kontot.",
+            build: wifi_foretag,
+        },
+        Template {
             id: "pppoe",
             title: "PPPoE mot en leverantör",
             description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
@@ -558,6 +564,109 @@ fn tradlost_kontor() -> Topology {
                feltestet: datorn byter av sig själv. gast når internet (203.0.113.10) men inte intranat \
                (10.70.10.10), eftersom r1 har access-listan GAST. Radiokorten är simulerade \
                (mac80211_hwsim); datorns egna wifi rörs inte."
+        .into();
+    t
+}
+
+/// Anställda och gäster på samma trådlösa nät, men i var sitt VLAN efter
+/// vilket konto de loggar in med (WPA3-Enterprise).
+fn wifi_foretag() -> Topology {
+    let mut t = Topology::default();
+    let r = node(&mut t, NodeKind::Router, "r1", [320.0, 80.0]);
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [320.0, 260.0]);
+    let srv = node(&mut t, NodeKind::Pc, "intranat", [120.0, 360.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [120.0, 200.0]);
+    t.node_mut(radius).unwrap().name = "radius1".into();
+    let trunk = VlanMode::Trunk(vec![10, 20]);
+
+    let l = t.add_link(sw, r);
+    set(&mut t, l, r, "eth0", Some("10.30.0.1/24"));
+    let port = end(&mut t, l, sw);
+    port.vlan = trunk.clone();
+    port.native_vlan = Some(1);
+    end(&mut t, l, r).vlans = [10, 20]
+        .map(|vid| SubIface {
+            vid,
+            addrs: vec![format!("10.30.{vid}.1/24")],
+            ..Default::default()
+        })
+        .to_vec();
+    let l = t.add_link(sw, radius);
+    set(&mut t, l, radius, "eth0", Some("10.30.0.10/24"));
+    let l = t.add_link(sw, srv);
+    set(&mut t, l, srv, "eth0", Some("10.30.10.10/24"));
+    end(&mut t, l, sw).vlan = VlanMode::Access(10);
+    t.node_mut(srv).unwrap().ns.gateway = "10.30.10.1".into();
+
+    let mut aps = Vec::new();
+    for (name, channel, host, y) in [("ap1", 1, 251, 180.0), ("ap2", 11, 252, 400.0)] {
+        let ap = t.add_appliance(Appliance::Accesspunkt, [540.0, y]);
+        let n = t.node_mut(ap).unwrap();
+        n.name = name.into();
+        n.ns.ap = Some(crate::wifi::ApConfig {
+            ssid: "foretag".into(),
+            security: crate::wifi::Security::Wpa3Enterprise,
+            channel,
+            // Ett konto utan VLAN hamnar i gästnätet.
+            vlan: Some(20),
+            group: "foretag".into(),
+            radius: Some(crate::wifi_enterprise::Radius {
+                address: format!("10.30.0.{host}/24"),
+                server: "10.30.0.10".into(),
+                secret: String::new(),
+            }),
+            ..Default::default()
+        });
+        let l = t.add_link(sw, ap);
+        end(&mut t, l, ap).name = "eth0".into();
+        // Det otaggade VLAN 1 bär accesspunktens väg till RADIUS-servern.
+        let port = end(&mut t, l, sw);
+        port.vlan = trunk.clone();
+        port.native_vlan = Some(1);
+        aps.push(ap);
+    }
+    for (name, ap, user, y) in [
+        ("anna-dator", aps[0], "anna", 180.0),
+        ("gast-dator", aps[1], "gast", 400.0),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [760.0, y]);
+        let l = t.add_link(pc, ap);
+        let i = end(&mut t, l, pc);
+        i.dhcp = true;
+        if let Some(w) = &mut i.wifi {
+            w.user = user.into();
+            w.password = format!("{user}-hemligt-1");
+        }
+    }
+    t.node_mut(radius).unwrap().ns.services[0].accounts = [("anna", 10), ("gast", 20)]
+        .map(|(name, vlan)| Account {
+            name: name.into(),
+            full_name: String::new(),
+            password: format!("{name}-hemligt-1"),
+            vlan: Some(vlan),
+        })
+        .to_vec();
+    let router = &mut t.node_mut(r).unwrap().ns;
+    router.forwarding = true;
+    router.dhcp_servers = [10, 20]
+        .map(|vid| DhcpServer {
+            iface: format!("eth0.{vid}"),
+            pool_start: format!("10.30.{vid}.100"),
+            pool_end: format!("10.30.{vid}.150"),
+            gateway: format!("10.30.{vid}.1"),
+            dns: Vec::new(),
+            lease_secs: 3600,
+            pxe: None,
+        })
+        .to_vec();
+    t.name = "Trådlöst på företaget: konto och VLAN".into();
+    t.notes = "ap1 och ap2 sänder nätet foretag med WPA3-Enterprise. Alla loggar in med eget konto \
+               mot radius1 (10.30.0.10): anna (lösenord anna-hemligt-1) hamnar i VLAN 10 och når \
+               intranat (10.30.10.10), gast (gast-hemligt-1) i VLAN 20. Datorerna kontrollerar att \
+               serverns certifikat kommer från labbets CA och har namnet radius.natlabb. Vem som är \
+               inloggad på vilken accesspunkt syns i panelen för ap1 och ap2 och med show wireless \
+               client summary. Markera anna-dator och tryck Flytta till ap2 för att byta \
+               accesspunkt: hon loggar in på nytt."
         .into();
     t
 }
@@ -4404,6 +4513,7 @@ mod tests {
                 "matvarden",
                 "tradlost",
                 "tradlost-kontor",
+                "wifi-foretag",
                 "pppoe",
                 "qinq",
                 "mstp",
