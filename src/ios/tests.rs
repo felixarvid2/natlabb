@@ -735,10 +735,10 @@ fn svi_pa_en_switch_blir_en_router_bredvid() {
     let router = c.node("sw1-l3").clone();
     assert!(router.ns.forwarding);
     assert_eq!(router.ns.dhcp_relay.as_ref().unwrap().ifaces, ["eth0.10"]);
-    let v = &router.ns.vrrp[0];
+    let g = &router.ns.hsrp[0];
     assert_eq!(
-        (v.iface.as_str(), v.address.as_str(), v.priority, v.nopreempt),
-        ("eth0.10", "10.10.0.254/24", 110, false)
+        (g.iface.as_str(), g.address.as_str(), g.priority, g.preempt),
+        ("eth0.10", "10.10.0.254/24", 110, true)
     );
     let sw = id(&c.t, "sw1");
     let svis = crate::l3switch::svis(&c.t, sw);
@@ -751,7 +751,9 @@ fn svi_pa_en_switch_blir_en_router_bredvid() {
         " ip address 10.10.0.1 255.255.255.0",
         " ip helper-address 10.0.0.11",
         " shutdown",
-        "! VRRP 1 på Vlan10: 10.10.0.254/24, prioritet 110",
+        " standby 1 ip 10.10.0.254",
+        " standby 1 priority 110",
+        " standby 1 preempt",
     ] {
         assert!(text.contains(want), "{want} saknas i\n{text}");
     }
@@ -967,4 +969,35 @@ fn natatkomst_pa_en_port() {
     c.ok("conf t\nint v-pc1\nno mab\nno authentication event no-response\nno authentication event fail\nno authentication port-control");
     let i = c.iface("sw1", "v-pc1");
     assert!(i.nac.is_none() && !i.dot1x);
+}
+
+/// `standby` ger HSRP och `vrrp` ger VRRP, och raderna finns i running-config.
+#[test]
+fn standby_ger_hsrp_med_alla_installningar() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nint eth0\nip address 10.0.0.2 255.255.255.0\nstandby version 2\nstandby 300 priority 110");
+    c.ok("standby 300 ip 10.0.0.254\nstandby 300 preempt delay minimum 5\nstandby 300 timers 1 3");
+    c.ok("standby 300 authentication text hemlis\nstandby 300 track eth1 decrement 30\nvrrp 7 ip 10.0.0.253");
+    let n = c.node("r1").clone();
+    let g = &n.ns.hsrp[0];
+    assert_eq!((g.group, g.v2, g.priority, g.preempt_delay), (300, true, 110, 5));
+    assert_eq!((g.hello, g.hold, g.password.as_str()), (1, 3, "hemlis"));
+    assert_eq!((g.track[0].iface.as_str(), g.track[0].decrement), ("eth1", 30));
+    assert_eq!(n.ns.vrrp.len(), 1);
+    assert!(n.ns.forwarding);
+    let text = c.run("do show running-config");
+    for want in [
+        " standby version 2",
+        " standby 300 ip 10.0.0.254",
+        " standby 300 priority 110",
+        " standby 300 preempt delay minimum 5",
+        " standby 300 timers 1 3",
+        " standby 300 authentication [dold]",
+        " decrement 30",
+    ] {
+        assert!(text.contains(want), "{want} saknas i:\n{text}");
+    }
+    assert!(c.run("standby 300 authentication niotecken").starts_with('%'));
+    c.ok("no standby 300 preempt\nno standby 300");
+    assert!(c.node("r1").ns.hsrp.is_empty());
 }

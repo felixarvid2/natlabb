@@ -357,7 +357,6 @@ impl<'a> Builder<'a> {
                 i.encap = vid(v).map(|v| (v, rest == ["native"]));
             }
             ["ip", "nat", "inside" | "outside"] => i.nat = true,
-            ["standby", "version", ..] => {}
             ["standby" | "vrrp", ..] | ["no", "vrrp", ..] => i.standby.push(l.clone()),
             _ if meaningless(&lower) => self.report.ignored += 1,
             ["ip", "ospf", "hello-interval", _] => i.lines.push(l.clone()),
@@ -1333,7 +1332,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// HSRP och VRRP blir VRRP i Nätlabb.
+    /// `standby` blir HSRP och `vrrp` blir VRRP.
     fn gateways(&mut self, dev: usize) {
         let Some(node) = self.devs[dev].router else {
             return;
@@ -1355,11 +1354,15 @@ impl<'a> Builder<'a> {
                 vip: Option<Ipv4Addr>,
                 priority: Option<u32>,
                 preempt: Option<bool>,
-                advert: u8,
-                vrrp: bool,
+                delay: u16,
+                hello: u16,
+                hold: u16,
+                track: Vec<crate::hsrp::Track>,
                 line: usize,
             }
-            let mut groups: BTreeMap<u32, Group> = BTreeMap::new();
+            let mut v2 = false;
+            // (VRRP?, gruppnummer)
+            let mut groups: BTreeMap<(bool, u32), Group> = BTreeMap::new();
             for l in &lines {
                 let low = l.text.to_ascii_lowercase();
                 let mut w: Vec<&str> = low.split_whitespace().collect();
@@ -1368,24 +1371,51 @@ impl<'a> Builder<'a> {
                     w.remove(0);
                 }
                 let vrrp = w.first() == Some(&"vrrp");
+                if !vrrp && w.get(1) == Some(&"version") {
+                    v2 = !off && w.get(2) == Some(&"2");
+                    continue;
+                }
                 let number = w.get(1).and_then(|n| n.parse::<u32>().ok());
                 let rest = &w[(if number.is_some() { 2 } else { 1 }).min(w.len())..];
-                let g = groups.entry(number.unwrap_or(0)).or_default();
-                g.vrrp |= vrrp;
+                let g = groups.entry((vrrp, number.unwrap_or(0))).or_default();
                 g.line = l.no;
                 match rest {
                     ["ip", a] if !off => g.vip = a.parse().ok(),
                     ["priority", p] => g.priority = p.parse().ok(),
-                    ["preempt", ..] => g.preempt = Some(!off),
-                    ["timers", "advertise", n] => g.advert = n.parse().unwrap_or(0),
-                    ["timers", n, _] => g.advert = n.parse().unwrap_or(0),
-                    _ => self.skip(dev, l.no, &l.text, "stöds inte av VRRP i Nätlabb"),
+                    ["preempt"] => g.preempt = Some(!off),
+                    ["preempt", "delay", "minimum", d] if !off => {
+                        g.preempt = Some(true);
+                        g.delay = d.parse().unwrap_or(0);
+                    }
+                    ["timers", "advertise", n] if vrrp => g.hello = n.parse().unwrap_or(0),
+                    ["timers", h, d] => {
+                        g.hello = h.parse().unwrap_or(0);
+                        g.hold = d.parse().unwrap_or(0);
+                    }
+                    ["track", port, more @ ..] if !vrrp && !off => {
+                        let decrement = match more {
+                            [] => Some(crate::hsrp::DEFAULT_DECREMENT),
+                            ["decrement", n] | [n] => n.parse().ok(),
+                            _ => None,
+                        };
+                        // Gränssnittsnamnet med originalets versaler.
+                        let port = l.text.split_whitespace().nth(3).unwrap_or(port);
+                        match (canon(port), decrement) {
+                            (Some(_), Some(decrement)) => g.track.push(crate::hsrp::Track {
+                                iface: self.translate(dev, node, port),
+                                decrement,
+                            }),
+                            _ => self.skip(dev, l.no, &l.text, "stöds inte av HSRP i Nätlabb"),
+                        }
+                    }
+                    _ if vrrp => self.skip(dev, l.no, &l.text, "stöds inte av VRRP i Nätlabb"),
+                    _ => self.skip(dev, l.no, &l.text, "stöds inte av HSRP i Nätlabb"),
                 }
             }
             let mut used: BTreeSet<u8> = BTreeSet::new();
-            for (number, g) in groups {
+            for ((vrrp, number), g) in groups {
                 let Some(vip) = g.vip else {
-                    self.skip(dev, g.line, &shown, "HSRP-gruppen saknar virtuell adress");
+                    self.skip(dev, g.line, &shown, "gruppen saknar virtuell adress");
                     continue;
                 };
                 let len = ips
@@ -1401,6 +1431,30 @@ impl<'a> Builder<'a> {
                     );
                     continue;
                 };
+                if !vrrp {
+                    let group = crate::hsrp::HsrpGroup {
+                        iface: name.clone(),
+                        group: u16::try_from(number).unwrap_or(u16::MAX),
+                        v2,
+                        address: format!("{vip}/{len}"),
+                        priority: g.priority.unwrap_or(100).min(255) as u8,
+                        preempt: g.preempt.unwrap_or(false),
+                        preempt_delay: g.delay,
+                        hello: g.hello,
+                        hold: g.hold,
+                        track: g.track,
+                        ..Default::default()
+                    };
+                    match crate::hsrp::check(&group) {
+                        Ok(()) => {
+                            if let Some(n) = self.t.node_mut(node) {
+                                n.ns.hsrp.push(group);
+                            }
+                        }
+                        Err(e) => self.skip(dev, g.line, &shown, &e),
+                    }
+                    continue;
+                }
                 let mut vrid = u8::try_from(number).unwrap_or(0);
                 if vrid == 0 || used.contains(&vrid) {
                     vrid = (1..=255).find(|v| !used.contains(v)).unwrap_or(1);
@@ -1415,9 +1469,8 @@ impl<'a> Builder<'a> {
                     vrid,
                     priority: g.priority.unwrap_or(100).clamp(1, 254) as u8,
                     address: format!("{vip}/{len}"),
-                    // HSRP tar inte tillbaka rollen av sig självt, VRRP gör det.
-                    nopreempt: !g.preempt.unwrap_or(g.vrrp),
-                    advert: g.advert,
+                    nopreempt: !g.preempt.unwrap_or(true),
+                    advert: u8::try_from(g.hello).unwrap_or(0),
                     track: String::new(),
                 };
                 if let Some(n) = self.t.node_mut(node) {

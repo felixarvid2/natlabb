@@ -216,6 +216,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         policy_line(n, &port.name, out);
         flow_line(t, n, &port.name, out);
         ospf_lines(n, &port.name, out);
+        standby_lines(n, &port.name, out, |i| name_of(t, n.id, i));
         super::acl::group_lines(n, &port.name, out);
         out.push("!".into());
         for sub in &primary.vlans {
@@ -233,6 +234,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
             }
             policy_line(n, &name, out);
             ospf_lines(n, &name, out);
+            standby_lines(n, &name, out, |i| name_of(t, n.id, i));
             super::acl::group_lines(n, &name, out);
             out.push("!".into());
         }
@@ -248,6 +250,45 @@ fn policy_line(n: &Node, iface: &str, out: &mut Vec<String>) {
 fn route_maps(n: &Node, out: &mut Vec<String>) {
     for m in &n.ns.route_maps {
         out.extend(routemap::lines(m));
+    }
+}
+
+/// HSRP-raderna under ett gränssnitt, som på Cisco.
+fn standby_lines(n: &Node, iface: &str, out: &mut Vec<String>, name: impl Fn(&str) -> String) {
+    if n.ns.hsrp.iter().any(|g| g.iface == iface && g.v2) {
+        out.push(" standby version 2".into());
+    }
+    for g in n.ns.hsrp.iter().filter(|g| g.iface == iface) {
+        let nr = g.group;
+        let vip = g.address.split('/').next().unwrap_or_default();
+        out.push(format!(" standby {nr} ip {vip}"));
+        if g.priority != crate::hsrp::DEFAULT_PRIORITY {
+            out.push(format!(" standby {nr} priority {}", g.priority));
+        }
+        if g.preempt {
+            let delay = match g.preempt_delay {
+                0 => String::new(),
+                d => format!(" delay minimum {d}"),
+            };
+            out.push(format!(" standby {nr} preempt{delay}"));
+        }
+        if g.hello > 0 || g.hold > 0 {
+            out.push(format!(
+                " standby {nr} timers {} {}",
+                g.hello_secs(),
+                g.hold_secs()
+            ));
+        }
+        if !g.password.is_empty() {
+            out.push(format!(" standby {nr} authentication {}", g.password));
+        }
+        for t in &g.track {
+            out.push(format!(
+                " standby {nr} track {} decrement {}",
+                name(&t.iface),
+                t.decrement
+            ));
+        }
     }
 }
 
@@ -289,6 +330,7 @@ fn svis(t: &Topology, switch: NodeId, out: &mut Vec<String>) {
             out.push(format!(" ip helper-address {}", relay.server));
         }
         policy_line(n, &name, out);
+        standby_lines(n, &name, out, super::switching::vlan_name_of);
         super::acl::group_lines(n, &name, out);
         if svi.down {
             out.push(" shutdown".into());

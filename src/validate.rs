@@ -311,6 +311,7 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
         crate::frr::problems(t)
             .into_iter()
             .chain(crate::vrrp::problems(t))
+            .chain(crate::hsrp::problems(t))
             .chain(crate::pppoe::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,

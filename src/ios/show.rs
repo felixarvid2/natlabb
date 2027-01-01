@@ -1166,6 +1166,66 @@ pub(super) fn vrrp(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+/// `show standby` och `show standby brief`.
+pub(super) fn standby(e: &mut Env, w: &[String]) -> R {
+    let brief = w.iter().any(|x| x == "brief");
+    let l = if e.node().kind.is_switch() {
+        live_l3(e)?
+    } else {
+        live(e)?
+    };
+    if l.n.ns.hsrp.is_empty() {
+        return text("Inga HSRP-grupper.");
+    }
+    show(vec![crate::hsrp::show_argv(&l.n.name)], move |out| {
+        let list = crate::hsrp::parse_status(get(out, 0)?);
+        if list.is_empty() {
+            return Ok(tr("HSRP-tjänsten kör inte.").into());
+        }
+        let mut rows = Vec::new();
+        if brief {
+            rows.push(format!(
+                "{:<20} {:<5} {:<4} {:<2} {:<8} {:<16} {:<16} {}",
+                "Interface", "Grp", "Pri", "P", "State", "Active", "Standby", "Virtual IP"
+            ));
+        }
+        let or_unknown = |s: &str| {
+            if s.is_empty() {
+                "unknown".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        for g in list {
+            let iface = l.display(&g.iface);
+            let (active, standby) = (or_unknown(&g.active), or_unknown(&g.standby));
+            if brief {
+                rows.push(format!(
+                    "{:<20} {:<5} {:<4} {:<2} {:<8} {:<16} {:<16} {}",
+                    iface,
+                    g.group,
+                    g.priority,
+                    if g.preempt { "P" } else { "" },
+                    g.state.label(),
+                    active,
+                    standby,
+                    g.vip
+                ));
+                continue;
+            }
+            rows.push(format!("{iface} - Group {} (version {})", g.group, g.version));
+            rows.push(format!("  State is {}", g.state.label()));
+            rows.push(format!("  Virtual IP address is {}", g.vip));
+            rows.push(format!("  Virtual MAC address is {}", g.mac));
+            let preempt = if g.preempt { "enabled" } else { "disabled" };
+            rows.push(format!("  Priority {}, preemption {preempt}", g.priority));
+            rows.push(format!("  Active router is {active}"));
+            rows.push(format!("  Standby router is {standby}"));
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
 pub(super) fn dhcp_bindings(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     if l.n.ns.dhcp_servers.is_empty() {

@@ -304,7 +304,7 @@ enum Command {
     ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
     ///
     /// Fel: `kabel ENHET:PORT`, `kabel A-B`, `switch NAMN`, `router NAMN` eller
-    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). keepalived kraschar
+    /// `tjanst ENHET:TJÄNST` (vrrp, hsrp, ospfd, bgpd, nginx ...). keepalived kraschar
     /// (SIGKILL) om inte `stoppa ENHET:vrrp` anges; `krascha ENHET:ospfd` kraschar
     /// en routingdemon. Felet återställs efter feltiden, även om kommandot avbryts.
     #[command(verbatim_doc_comment)]
@@ -422,6 +422,12 @@ enum Command {
     /// Intern: RSTP-tjänsten för en Linuxbrygga.
     #[command(hide = true)]
     Rstpd {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: HSRP-tjänsten för en router.
+    #[command(hide = true, name = "hsrp-vakt")]
+    HsrpVakt {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -2090,6 +2096,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
+            Command::HsrpVakt { args } => natlabb::hsrp::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::SiemSamlare { args } => natlabb::siem::collector::main(&args),

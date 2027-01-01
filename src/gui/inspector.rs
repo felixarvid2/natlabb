@@ -20,6 +20,8 @@ use crate::bond::{self, BondMode};
 mod evpn_ui;
 #[path = "inspector_flode.rs"]
 mod flode_ui;
+#[path = "inspector_hsrp.rs"]
+mod hsrp_section;
 #[path = "inspector_iot.rs"]
 mod iot_section;
 #[path = "inspector_isis.rs"]
@@ -1140,6 +1142,7 @@ fn node_view(
                 &rpki_servers,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            hsrp_section::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             acl_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
@@ -1337,6 +1340,7 @@ fn node_view(
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    hsrp_section::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
     tunnel::live_section(ui, topo, id, info, actions);

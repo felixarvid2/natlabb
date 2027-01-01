@@ -1502,7 +1502,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
 - [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
 - [ ] (claimed: claude) EIGRP med FRR.
-- [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
+- [x] (claimed: claude) HSRP: redundant gateway som på Cisco.
+  Klart: egen tjänst (`natlabb hsrp-vakt`, HSRP v1 och v2, IPv4, klartextlösenord) med macvlan för den virtuella MAC-adressen,
+  `standby` i kommandoraden och Cisco-importen, inspektor med status, feltest, vägspårning, mallen `hsrp`.
+  Riktigt test `tests/real_hsrp.rs` kört på 6.8 och 7.0. Gränser: ingen MD5, ingen IPv6, visas inte på ritningen.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
 - [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
 - [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.

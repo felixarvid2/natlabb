@@ -2124,6 +2124,9 @@ pub struct NsConfig {
     /// Virtuella gatewayadresser med VRRP (keepalived), se `crate::vrrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrrp: Vec<crate::vrrp::VrrpInstance>,
+    /// Virtuella gatewayadresser med HSRP, se `crate::hsrp`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hsrp: Vec<crate::hsrp::HsrpGroup>,
     /// PPPoE-uppringning (kundrouter), se `crate::pppoe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pppoe: Option<crate::pppoe::PppoeClient>,
@@ -2288,6 +2291,7 @@ impl Default for NsConfig {
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            hsrp: Vec::new(),
             vrfs: Vec::new(),
             wan: None,
             policy: Vec::new(),

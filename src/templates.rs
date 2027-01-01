@@ -274,6 +274,12 @@ pub fn all() -> Vec<Template> {
             build: vrrp,
         },
         Template {
+            id: "hsrp",
+            title: "Redundant gateway med HSRP",
+            description: "Två routrar som delar en gateway med HSRP som på Cisco, två datorer och ett nät bakom en uppströmsrouter.",
+            build: hsrp,
+        },
+        Template {
             id: "gre",
             title: "GRE-tunnel mellan två kontor",
             description: "Två kontorsroutrar och en leverantör mellan dem. En GRE-tunnel bär OSPF mellan kontorens nät. Kräver paketet frr.",
@@ -2412,6 +2418,39 @@ fn vrrp() -> Topology {
     t
 }
 
+/// Som mallen `vrrp`, men med HSRP som på Cisco: virtuell MAC och preempt.
+fn hsrp() -> Topology {
+    let mut t = vrrp();
+    for (name, priority) in [("r1", 110), ("r2", 100)] {
+        let Some(n) = t.nodes.iter_mut().find(|n| n.name == name) else {
+            continue;
+        };
+        n.ns.vrrp.clear();
+        n.ns.hsrp = vec![crate::hsrp::HsrpGroup {
+            iface: "eth0".into(),
+            group: 1,
+            v2: true,
+            address: "10.50.0.254/24".into(),
+            priority,
+            preempt: true,
+            track: vec![crate::hsrp::Track {
+                iface: "eth1".into(),
+                decrement: 20,
+            }],
+            ..crate::hsrp::HsrpGroup::default()
+        }];
+    }
+    t.name = "Redundant gateway med HSRP".into();
+    t.notes = "r1 och r2 delar gatewayen 10.50.0.254 med HSRP version 2, som två Cisco-routrar. r1 har \
+               högst prioritet och är Active, r2 är Standby. Starta nätet, vänta ungefär en halv minut och \
+               kör ping 203.0.113.10 från pc1. Titta sedan på ip neigh i pc1: gatewayen har den virtuella \
+               MAC-adressen 00:00:0c:9f:f0:01. Stäng av eth0 på r1: r2 tar över inom holdtiden. Båda bevakar \
+               sin upplänk eth1 med avdrag 20 och har preempt: stäng av eth0 på isp, så sänker r1 sin \
+               prioritet till 90 och r2 tar över. Liveinfon visar vem som är Active."
+        .into();
+    t
+}
+
 /// Två routrar i AS 65001 och 65002 med en dator bakom varje.
 fn bgp() -> Topology {
     let mut t = Topology::default();
@@ -4307,6 +4346,7 @@ mod tests {
                 "spineleaf-gateway",
                 "nat64",
                 "vrrp",
+                "hsrp",
                 "gre",
                 "dmvpn",
                 "sdwan",

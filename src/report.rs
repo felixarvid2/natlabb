@@ -778,6 +778,28 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per HSRP-grupp, utan lösenord.
+fn hsrp(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .flat_map(|n| {
+            n.ns.hsrp.iter().map(|g| {
+                let track: Vec<String> = g.track.iter().filter_map(|t| name(&t.iface)).collect();
+                vec![
+                    n.name.clone(),
+                    name(&g.iface).unwrap_or_default(),
+                    format!("{} (v{})", g.group, if g.v2 { 2 } else { 1 }),
+                    g.priority.to_string(),
+                    addr(&g.address).unwrap_or_default(),
+                    if g.preempt { tr("ja") } else { tr("nej") }.into(),
+                    track.join(", "),
+                ]
+            })
+        })
+        .collect()
+}
+
 /// PPPoE: kunder och leverantörer, utan lösenord.
 fn pppoe(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -1557,6 +1579,19 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Bevakar"),
         ],
         &vrrp(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Gränssnitt"),
+            tr("HSRP-grupp"),
+            tr("Prioritet"),
+            tr("Virtuell adress"),
+            tr("Preempt"),
+            tr("Bevakar"),
+        ],
+        &hsrp(t),
     );
     table(
         &mut b,
@@ -2696,6 +2731,9 @@ mod tests {
             accounts: vec![account],
             ..Default::default()
         }];
+        let mut hsrp = crate::hsrp::HsrpGroup::default();
+        plant(&mut hsrp.password, secret());
+        t.node_mut(gw).unwrap().ns.hsrp = vec![hsrp];
         let mut neighbor = crate::frr::BgpNeighbor::default();
         plant(&mut neighbor.password, secret());
         t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {

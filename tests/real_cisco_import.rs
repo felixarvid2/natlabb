@@ -1,7 +1,7 @@
 //! Riktigt test av importen av Cisco-inställningar: L3-switcharna med HSRP ur
 //! `tests/fixtures/cisco/hsrp` byggs och datorerna når varandra över VLAN
 //! genom den virtuella adressen. Körs bara med `NATLABB_REAL=1` som root (se
-//! `common::real`), och bara när keepalived och FRR finns. Prefixet är `ci`.
+//! `common::real`), och bara när FRR finns. Prefixet är `ci`.
 
 mod common;
 
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use natlabb::model::{NodeKind, Topology, VlanMode};
-use natlabb::{cisco_import, frr, rstpd, vrrp};
+use natlabb::{cisco_import, frr, rstpd};
 
 /// Exempelfilerna med egna värdnamn, så att inget krockar på datorn.
 fn lab() -> Topology {
@@ -55,10 +55,6 @@ fn holds(node: &str, address: &str) -> bool {
 #[test]
 fn importerade_l3_switchar_ger_trafik_mellan_vlan() {
     if !real("importerade_l3_switchar_ger_trafik_mellan_vlan") {
-        return;
-    }
-    if !vrrp::installed() {
-        eprintln!("SKIPPAR import av Cisco: keepalived saknas");
         return;
     }
     if !frr::installed(&["ospfd"]) {

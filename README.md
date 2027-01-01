@@ -1482,6 +1482,24 @@ Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VR
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
+## Redundant gateway (HSRP)
+
+HSRP fungerar som på Cisco: routrarna i en grupp väljer en **Active** och en **Standby**, och den aktiva svarar för den virtuella adressen med en virtuell MAC-adress (`0000.0c07.acXX` i version 1, `0000.0c9f.fXXX` i version 2). FRR och keepalived har inget HSRP, så Nätlabb kör en egen liten tjänst (`natlabb hsrp-vakt`) i routerns namnrymd. Den talar HSRP version 1 och 2 för IPv4 med vanliga UDP-uttag (port 1985, 224.0.0.2 respektive 224.0.0.102) och tillstånden i RFC 2281. Den virtuella MAC-adressen sitter på ett macvlan-gränssnitt (`hsrp0`, `hsrp1` ...) som bygget skapar. Det är nere tills routern blir Active, och då lägger tjänsten dit adressen och kärnan annonserar den.
+
+Varje grupp har ett gränssnitt (även `eth0.10`), ett gruppnummer, en version, en virtuell adress med prefix, prioritet (0-255, 100 om inget sägs), **preempt** (med valfritt dröjsmål), hello- och holdtid (3 och 10 s), ett lösenord i klartext (`cisco` om inget sägs) och gränssnitt att bevaka. När ett bevakat gränssnitt går ner sänks prioriteten. Den andra routern behöver preempt för att då ta över. Flera grupper på samma gränssnitt ger lastdelning. VRRP och HSRP går inte att köra på samma gränssnitt.
+
+Grupperna sätts i inspektorn under **Redundant gateway (HSRP)**, med `standby`-kommandona i kommandoraden, vid import av Cisco-konfigurationer eller med `set_device` och `hsrp` i `natlabb mcp`. **HSRP-status** visar tillstånd, prioritet just nu och virtuell MAC. Feltest kan stoppa tjänsten (den lämnar över direkt) eller krascha den (standby väntar ut holdtiden). Mallen `hsrp` har två NAT-routrar och två datorer. Riktigt test i `tests/real_hsrp.rs` (kräver kärnmodulen `macvlan`).
+
+Tjänsten öppnar uttagen som root, byter sedan till `nobody` och behåller bara rätten att ändra nät (CAP_NET_ADMIN). Konfiguration, läge och logg ligger i `/run/natlabb/hsrp/<nod>/`.
+
+**Gränser:**
+
+- Bara IPv4, och bara klartextlösenord (ingen MD5). HSRP-lösenordet skyddar mot felkonfiguration, inte mot en angripare.
+- Den virtuella adressen ska anges. Tillståndet Learn (att lära adressen från den aktiva) används inte.
+- Version 2 har inte testats mot riktig Cisco-utrustning.
+- IP-trafik till den virtuella MAC-adressen skickas in på det riktiga gränssnittet (`tc`), så att access-listor, brandväggens zoner och policyregler gäller som vanligt. ARP för den virtuella adressen kommer in på `hsrp0`.
+- Ritningen visar inte vem som är Active, precis som för VRRP: titta i inspektorn.
+
 ## VRF (flera routingtabeller)
 
 En router (eller en dator eller värd med egen namnrymd) kan ha flera skilda routingtabeller, en VRF per kund eller nät. Skriv namnen under **VRF** i inspektorn (`kund-a, kund-b`) och välj sedan **VRF** på varje gränssnitt, även VLAN-undergränssnitt, genom att markera kabeln. Varje VRF får ett tabellnummer (1000-1999) som ligger kvar även om listan ändras. Samma adresser får användas i olika VRF:er men inte två gånger i samma.
@@ -1490,7 +1508,7 @@ Kärnan får `ip link add NAMN type vrf table N`, och gränssnittet läggs under
 
 Med `natlabb mcp` sätts VRF:erna med `set_device` och `vrfs`, `vrf_routes` och `vrf_routing`, och gränssnitten med `set_interface` och `vrf`.
 
-Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
+Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, HSRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
 
 ## Multicast
 
@@ -1945,7 +1963,7 @@ AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig 
 
 **Obs:** importen är skriven efter leverantörernas offentliga syntax och provad med påhittade exempelfiler. Den är inte provad med inställningar från riktiga enheter, så läs rapporten.
 
-**Det här tas med från Cisco:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+**Det här tas med från Cisco:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP (`standby`, blir HSRP) och VRRP (`vrrp`, blir VRRP).
 
 **Från Junos:** host-name, gränssnitt och units (IPv4, IPv6, vlan-id, ethernet-switching, irb), ae med LACP, VLAN, statiska rutter, router-id, OSPF och OSPF3, IS-IS, BGP, VRRP, routing-instances (virtual-router och vrf), filter som access-listor, säkerhetszoner och policyer, käll- och mål-NAT, DHCP-pooler och DHCP-relä, NTP, syslog, LLDP, RSTP och MSTP. `groups`, `apply-groups`, `inactive:` och `deactivate` följs.
 
@@ -1955,7 +1973,7 @@ AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig 
 
 **Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Inget tolkas om i tysthet: det som inte går att uttrycka exakt står där. En brandvägg eller ett filter tas med helt eller inte alls. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
 
-**Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+**Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med (inga lösenord importeras). Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
 ## NetBox: hämta och lämna adressplanen
 
@@ -2218,7 +2236,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 - **SVI (`interface vlan N`)**: en switch har ingen egen routing. Den ligger i routern `switchnamn-l3` med en trunk emellan, precis som en importerad L3-switch; båda skapas när de saknas, och `no interface vlan N` tar bort (den sista tar med sig routern). `ip address`, `ip helper-address`, `shutdown` (inte VLAN 1), `ip routing`, `ip default-gateway`, `ip policy route-map`, `ip access-group` och `standby`/`vrrp` går på switchen. `show ip interface brief` och `show ip route` visar routerns gränssnitt som `VlanN`.
 - **VLAN-namn**: `vlan 10` och `name Kontor`. Namnen syns i `show vlan brief`, inspektorn, verktygstipset på ritningen och rapporten.
 - **Policybaserad routing**: `route-map NAMN permit|deny SEQ` med `match ip address`, `match ip dscp`, `set ip next-hop`, `set ip default next-hop` och `set interface Null0`, och `ip policy route-map NAMN` på gränssnittet. `set ip next-hop` går före routingtabellen; `default next-hop` bara när bara standardrutten passar; `deny`, eller en rad utan `set`, ger vanlig routing. Raderna blir `ip rule` från prioritet 1000 och träffarna visas i `show route-map`. `match ip address` tar en eller flera [access-listor](#access-listor-acl). Saknas listan, eller använder den något som inte går att välja väg efter (`established`, ICMP-typ, DSCP, andra protokoll än tcp, udp och icmp, eller en gles mask), används klausulen inte och valideringen säger varför. `match length` stöds inte. BGP:s route-maps (från reglerna i inspektorn) är något annat och listas för sig.
-- **standby/vrrp** blir VRRP (som vid import): `ip`, `priority`, `preempt`, `timers` och `track`. Grupp 0 finns inte. I `show running-config` står de som kommentarer.
+- **standby** blir HSRP: `ip`, `priority`, `preempt [delay minimum]`, `timers`, `authentication`, `track [decrement]` och `version`. `show standby` och `show standby brief` läser det byggda nätet.
+- **vrrp** blir VRRP: `ip`, `priority`, `preempt`, `timers advertise` och `track`. Grupp 0 finns inte i VRRP. I `show running-config` står VRRP som kommentarer och HSRP som `standby`-rader.
 - **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` visar de inloggade över [SSH](#ssh-till-routrar-och-switchar) (i fönstret finns inga). `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
 - Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord på konsolen. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
 
@@ -2283,7 +2302,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `clear access-list counters` | # | båda | Nollställ träffräknarna |
 | `show ipv6 access-list [<name>]` | >, # | båda | IPv6-access-listorna med träffar |
 | `clear ipv6 access-list [<name>]` | # | båda | Nollställ IPv6-räknarna |
-| `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
+| `show standby [brief]` | >, # | båda | HSRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
 | `show ip admission` | >, # | router | Gästportalens inloggade |
@@ -2492,18 +2511,22 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no shutdown` | config-if (vlan) | switch | Slå på SVI:t |
 | `ip policy route-map <name>` | config-if (vlan) | switch | Policybaserad routing för det som kommer in |
 | `no ip policy route-map <name>` | config-if (vlan) | switch | Ta bort ip policy |
-| `standby <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress (VRRP) |
-| `standby <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet tar adressen |
-| `standby <num> preempt` | config-if, config-if (vlan) | båda | Ta tillbaka rollen |
-| `no standby <num> preempt` | config-if, config-if (vlan) | båda | Ta inte tillbaka rollen |
-| `standby <num> timers <num> <num>` | config-if, config-if (vlan) | båda | Sekunder mellan annonseringarna (det första talet) |
-| `standby <num> track <if>` | config-if, config-if (vlan) | båda | Lämna rollen om gränssnittet går ner |
+| `standby version <num>` | config-if, config-if (vlan) | båda | HSRP version 1 eller 2 |
+| `standby <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress (HSRP) |
+| `standby <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet blir Active |
+| `standby <num> preempt [delay minimum <num>]` | config-if, config-if (vlan) | båda | Ta över från lägre prioritet |
+| `no standby <num> preempt` | config-if, config-if (vlan) | båda | Ta inte över av sig självt |
+| `standby <num> timers <num> <num>` | config-if, config-if (vlan) | båda | Hello- och holdtid i sekunder |
+| `standby <num> authentication <name>` | config-if, config-if (vlan) | båda | Lösenord för gruppen |
+| `standby <num> authentication text <name>` | config-if, config-if (vlan) | båda | Lösenord för gruppen |
+| `standby <num> track <if> [decrement <num>]` | config-if, config-if (vlan) | båda | Sänk prioriteten om gränssnittet går ner |
 | `no standby <num>` | config-if, config-if (vlan) | båda | Ta bort gruppen |
 | `vrrp <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress |
 | `vrrp <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet tar adressen |
 | `vrrp <num> preempt` | config-if, config-if (vlan) | båda | Ta tillbaka rollen |
 | `no vrrp <num> preempt` | config-if, config-if (vlan) | båda | Ta inte tillbaka rollen |
 | `vrrp <num> timers advertise <num>` | config-if, config-if (vlan) | båda | Sekunder mellan annonseringarna |
+| `vrrp <num> track <if>` | config-if, config-if (vlan) | båda | Lämna rollen om gränssnittet går ner |
 | `no vrrp <num>` | config-if, config-if (vlan) | båda | Ta bort gruppen |
 | `match ip address <line>` | config-route-map | båda | Träffa det access-listan släpper igenom |
 | `no match ip address` | config-route-map | båda | Träffa allt |

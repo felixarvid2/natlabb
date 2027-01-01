@@ -1,5 +1,5 @@
 //! Det en L3-switch gör (`interface vlan N` med flera), VLAN-namn, VRRP
-//! (`standby`/`vrrp`) och en handfull `show`- och småkommandon.
+//! (`standby` för HSRP, `vrrp`) och en handfull `show`- och småkommandon.
 //!
 //! En switch har ingen egen routing: den ligger i routern `<namn>-l3`
 //! bredvid ([`crate::l3switch`]), precis som när en Cisco-konfiguration
@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::config::{R, address_of, current, edits, ip4, last, num, one, peer_name, text};
 use super::{Env, Mode, Reply, Show, ifname, show};
+use crate::hsrp::HsrpGroup;
 use crate::i18n::{tr, trf, trl};
 use crate::l3switch;
 use crate::model::{Node, PortSecurityAction, VlanMode};
@@ -199,47 +200,9 @@ pub(super) fn no_vlan_name(e: &mut Env, _: &[String]) -> R {
     put_vlan_name(e, None)
 }
 
-// ---------------------------------------------------------------- VRRP
-
-/// Grupp 0 (HSRP:s standard) finns inte i VRRP.
-fn group(s: &str) -> Result<u8, String> {
-    s.parse()
-        .ok()
-        .filter(|v| *v > 0)
-        .ok_or_else(|| "% Gruppnumret är 1-255.".into())
-}
-
-/// Ändrar gruppen `w[1]` på gränssnittet man står i. Finns den inte än hålls
-/// den i kommandoraden tills `ip` anger den virtuella adressen.
-fn change_group(e: &mut Env, w: &[String], f: impl FnOnce(&mut VrrpInstance) -> Result<(), String>) -> R {
-    let (n, iface) = target(e)?;
-    let vrrp = w[0] == "vrrp";
-    let at = if w[0] == "no" { 2 } else { 1 };
-    let vrid = group(&w[at])?;
-    let key = (n.name.clone(), iface.clone(), vrid);
-    let mut list = n.ns.vrrp.clone();
-    if let Some(v) = list.iter_mut().find(|v| v.iface == iface && v.vrid == vrid) {
-        f(v)?;
-        return one(json!({"op": "set_device", "name": n.name, "vrrp": list}));
-    }
-    let mut v = e.s.standby.remove(&key).unwrap_or(VrrpInstance {
-        iface,
-        vrid,
-        // HSRP tar inte tillbaka rollen av sig självt, VRRP gör det.
-        nopreempt: !(vrrp || (w[0] == "no" && w[1] == "vrrp")),
-        ..Default::default()
-    });
-    f(&mut v)?;
-    if v.address.is_empty() {
-        e.s.standby.insert(key, v);
-        return text("Gruppen sparas när den virtuella adressen anges med ip.");
-    }
-    list.push(v);
-    one(json!({"op": "set_device", "name": n.name, "vrrp": list}))
-}
-
-pub(super) fn standby_ip(e: &mut Env, w: &[String]) -> R {
-    let vip = ip4(last(w))?;
+/// Den virtuella adressen `vip` med prefixet från gränssnittets nät.
+fn virtual_address(e: &mut Env, vip: &str) -> Result<(Ipv4Addr, u8), String> {
+    let vip = ip4(vip)?;
     let (n, iface) = target(e)?;
     let len = crate::frr::interfaces(e.ctx.topo, &n)
         .into_iter()
@@ -255,13 +218,219 @@ pub(super) fn standby_ip(e: &mut Env, w: &[String]) -> R {
         })
         .map(|(_, len)| len)
         .ok_or("% Den virtuella adressen ska ligga i gränssnittets nät: sätt ip address först.")?;
+    Ok((vip, len))
+}
+
+// ---------------------------------------------------------------- HSRP
+
+/// Gruppnumret i `standby N ...` (0-255, i version 2 till 4095).
+fn standby_group(s: &str) -> Result<u16, String> {
+    s.parse()
+        .ok()
+        .filter(|v| *v <= 4095)
+        .ok_or_else(|| "% Gruppnumret är 0-255, i version 2 till 4095.".into())
+}
+
+/// Ändrar HSRP-gruppen i `w` på gränssnittet man står i. Finns den inte än
+/// hålls den i kommandoraden tills `ip` anger den virtuella adressen.
+fn change_standby(e: &mut Env, w: &[String], f: impl FnOnce(&mut HsrpGroup) -> Result<(), String>) -> R {
+    let (n, iface) = target(e)?;
+    let at = if w[0] == "no" { 2 } else { 1 };
+    let group = standby_group(&w[at])?;
+    let key = (n.name.clone(), iface.clone(), group);
+    let mut list = n.ns.hsrp.clone();
+    if let Some(g) = list.iter_mut().find(|g| g.iface == iface && g.group == group) {
+        f(g)?;
+        crate::hsrp::check(g).map_err(|x| format!("% {x}"))?;
+        return one(json!({"op": "set_device", "name": n.name, "hsrp": list}));
+    }
+    let v2 = e.s.hsrp_v2.contains(&(n.name.clone(), iface.clone()))
+        || list.iter().any(|g| g.iface == iface && g.v2);
+    let mut g = e.s.hsrp.remove(&key).unwrap_or(HsrpGroup {
+        iface,
+        group,
+        v2,
+        ..Default::default()
+    });
+    f(&mut g)?;
+    if g.address.is_empty() {
+        e.s.hsrp.insert(key, g);
+        return text("Gruppen sparas när den virtuella adressen anges med ip.");
+    }
+    crate::hsrp::check(&g).map_err(|x| format!("% {x}"))?;
+    list.push(g);
+    one(json!({"op": "set_device", "name": n.name, "hsrp": list}))
+}
+
+pub(super) fn standby_ip(e: &mut Env, w: &[String]) -> R {
+    let (vip, len) = virtual_address(e, last(w))?;
+    change_standby(e, w, |g| {
+        g.address = format!("{vip}/{len}");
+        Ok(())
+    })
+}
+
+pub(super) fn standby_priority(e: &mut Env, w: &[String]) -> R {
+    let p: u8 = last(w).parse().map_err(|_| "% Prioriteten är 0-255.")?;
+    change_standby(e, w, |g| {
+        g.priority = p;
+        Ok(())
+    })
+}
+
+/// `standby N preempt [delay minimum S]`.
+pub(super) fn standby_preempt(e: &mut Env, w: &[String]) -> R {
+    let delay: u16 = match w.iter().any(|x| x == "delay") {
+        true => num(last(w))?,
+        false => 0,
+    };
+    change_standby(e, w, |g| {
+        g.preempt = true;
+        g.preempt_delay = delay;
+        Ok(())
+    })
+}
+
+pub(super) fn no_standby_preempt(e: &mut Env, w: &[String]) -> R {
+    change_standby(e, w, |g| {
+        g.preempt = false;
+        g.preempt_delay = 0;
+        Ok(())
+    })
+}
+
+pub(super) fn standby_timers(e: &mut Env, w: &[String]) -> R {
+    let hello: u16 = num(&w[w.len() - 2])?;
+    let hold: u16 = num(last(w))?;
+    change_standby(e, w, |g| {
+        g.hello = hello;
+        g.hold = hold;
+        Ok(())
+    })
+}
+
+pub(super) fn standby_auth(e: &mut Env, w: &[String]) -> R {
+    let password = last(w).to_string();
+    if !crate::hsrp::password_ok(&password) {
+        return Err("% Lösenordet är högst 8 tecken, utan mellanslag.".into());
+    }
+    change_standby(e, w, |g| {
+        g.password = password;
+        Ok(())
+    })
+}
+
+/// `standby N track GRÄNSSNITT [decrement D]`.
+pub(super) fn standby_track(e: &mut Env, w: &[String]) -> R {
+    let with = w.iter().any(|x| x == "decrement");
+    let input = w[if with { w.len() - 3 } else { w.len() - 1 }].clone();
+    let decrement: u8 = match with {
+        true => num(last(w))?,
+        false => crate::hsrp::DEFAULT_DECREMENT,
+    };
+    let (n, _) = target(e)?;
+    let iface = ifname::resolve(e.ctx.topo, n.id, &input)?;
+    change_standby(e, w, |g| {
+        g.track.retain(|t| t.iface != iface);
+        g.track.push(crate::hsrp::Track { iface, decrement });
+        Ok(())
+    })
+}
+
+/// `standby version {1|2}` gäller alla grupper på gränssnittet.
+pub(super) fn standby_version(e: &mut Env, w: &[String]) -> R {
+    let v2 = match last(w) {
+        "1" => false,
+        "2" => true,
+        _ => return Err("% Versionen är 1 eller 2.".into()),
+    };
+    let (n, iface) = target(e)?;
+    let key = (n.name.clone(), iface.clone());
+    if v2 {
+        e.s.hsrp_v2.insert(key);
+    } else {
+        e.s.hsrp_v2.remove(&key);
+    }
+    for ((name, i, _), g) in &mut e.s.hsrp {
+        if *name == n.name && *i == iface {
+            g.v2 = v2;
+        }
+    }
+    let mut list = n.ns.hsrp.clone();
+    let mut changed = false;
+    for g in list.iter_mut().filter(|g| g.iface == iface && g.v2 != v2) {
+        g.v2 = v2;
+        crate::hsrp::check(g).map_err(|x| format!("% {x}"))?;
+        changed = true;
+    }
+    if !changed {
+        return text("");
+    }
+    one(json!({"op": "set_device", "name": n.name, "hsrp": list}))
+}
+
+pub(super) fn no_standby(e: &mut Env, w: &[String]) -> R {
+    let (n, iface) = target(e)?;
+    let group = standby_group(last(w))?;
+    let pending = e.s.hsrp.remove(&(n.name.clone(), iface.clone(), group)).is_some();
+    let mut list = n.ns.hsrp.clone();
+    let before = list.len();
+    list.retain(|g| !(g.iface == iface && g.group == group));
+    if list.len() == before {
+        return if pending {
+            text("")
+        } else {
+            Err(format!("% Gränssnittet har ingen grupp {group}."))
+        };
+    }
+    one(json!({"op": "set_device", "name": n.name, "hsrp": list}))
+}
+
+// ---------------------------------------------------------------- VRRP
+
+/// Grupp 0 finns inte i VRRP.
+fn group(s: &str) -> Result<u8, String> {
+    s.parse()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| "% Gruppnumret är 1-255.".into())
+}
+
+/// Ändrar gruppen `w[1]` på gränssnittet man står i. Finns den inte än hålls
+/// den i kommandoraden tills `ip` anger den virtuella adressen.
+fn change_group(e: &mut Env, w: &[String], f: impl FnOnce(&mut VrrpInstance) -> Result<(), String>) -> R {
+    let (n, iface) = target(e)?;
+    let at = if w[0] == "no" { 2 } else { 1 };
+    let vrid = group(&w[at])?;
+    let key = (n.name.clone(), iface.clone(), vrid);
+    let mut list = n.ns.vrrp.clone();
+    if let Some(v) = list.iter_mut().find(|v| v.iface == iface && v.vrid == vrid) {
+        f(v)?;
+        return one(json!({"op": "set_device", "name": n.name, "vrrp": list}));
+    }
+    let mut v = e.s.vrrp.remove(&key).unwrap_or(VrrpInstance {
+        iface,
+        vrid,
+        ..Default::default()
+    });
+    f(&mut v)?;
+    if v.address.is_empty() {
+        e.s.vrrp.insert(key, v);
+        return text("Gruppen sparas när den virtuella adressen anges med ip.");
+    }
+    list.push(v);
+    one(json!({"op": "set_device", "name": n.name, "vrrp": list}))
+}
+
+pub(super) fn vrrp_ip(e: &mut Env, w: &[String]) -> R {
+    let (vip, len) = virtual_address(e, last(w))?;
     change_group(e, w, |v| {
         v.address = format!("{vip}/{len}");
         Ok(())
     })
 }
 
-pub(super) fn standby_priority(e: &mut Env, w: &[String]) -> R {
+pub(super) fn vrrp_priority(e: &mut Env, w: &[String]) -> R {
     let p: u8 = last(w)
         .parse()
         .ok()
@@ -273,35 +442,30 @@ pub(super) fn standby_priority(e: &mut Env, w: &[String]) -> R {
     })
 }
 
-pub(super) fn standby_preempt(e: &mut Env, w: &[String]) -> R {
+pub(super) fn vrrp_preempt(e: &mut Env, w: &[String]) -> R {
     change_group(e, w, |v| {
         v.nopreempt = false;
         Ok(())
     })
 }
 
-pub(super) fn no_standby_preempt(e: &mut Env, w: &[String]) -> R {
+pub(super) fn no_vrrp_preempt(e: &mut Env, w: &[String]) -> R {
     change_group(e, w, |v| {
         v.nopreempt = true;
         Ok(())
     })
 }
 
-/// `timers HELLO HOLD` (HSRP) eller `timers advertise N` (VRRP).
-pub(super) fn standby_timers(e: &mut Env, w: &[String]) -> R {
-    let n = if w.iter().any(|x| x == "advertise") {
-        last(w)
-    } else {
-        &w[w.len() - 2]
-    };
-    let n: u8 = num(n)?;
+/// `vrrp N timers advertise N`.
+pub(super) fn vrrp_timers(e: &mut Env, w: &[String]) -> R {
+    let n: u8 = num(last(w))?;
     change_group(e, w, |v| {
         v.advert = n;
         Ok(())
     })
 }
 
-pub(super) fn standby_track(e: &mut Env, w: &[String]) -> R {
+pub(super) fn vrrp_track(e: &mut Env, w: &[String]) -> R {
     let input = last(w).to_string();
     let (n, _) = target(e)?;
     let track = ifname::resolve(e.ctx.topo, n.id, &input)?;
@@ -311,13 +475,10 @@ pub(super) fn standby_track(e: &mut Env, w: &[String]) -> R {
     })
 }
 
-pub(super) fn no_standby(e: &mut Env, w: &[String]) -> R {
+pub(super) fn no_vrrp(e: &mut Env, w: &[String]) -> R {
     let (n, iface) = target(e)?;
     let vrid = group(last(w))?;
-    let pending =
-        e.s.standby
-            .remove(&(n.name.clone(), iface.clone(), vrid))
-            .is_some();
+    let pending = e.s.vrrp.remove(&(n.name.clone(), iface.clone(), vrid)).is_some();
     let mut list = n.ns.vrrp.clone();
     let before = list.len();
     list.retain(|v| !(v.iface == iface && v.vrid == vrid));
