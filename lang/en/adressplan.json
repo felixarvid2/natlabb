@@ -99,6 +99,7 @@
  "Lägg en routers nät intill varandra så att de går att slå ihop": "Put a router's networks next to each other so they can be summarized",
  "Lämna ett lika stort ledigt nät efter varje": "Leave an equally large free network after each one",
  "Segment som ska behålla sina adresser (namnet i förslaget)": "Segments that keep their addresses (the name in the proposal)",
+ "Segment som är låsta från början (publika, överlappande) men ska få nya adresser": "Segments that are locked from the start (public, overlapping) but should get new addresses",
  "Skriv planen som CSV hit (skriver inte över)": "Write the plan as CSV here (does not overwrite)",
  "Skriv en labbrapport med de nya adresserna hit (skriver inte över)": "Write a lab report with the new addresses here (does not overwrite)",
  "Lägg in adresserna och skriv ritningen till --ut": "Put the addresses in and write the drawing to --ut",

@@ -3899,13 +3899,14 @@ mod tests {
             .chain(args.iter().copied())
             .map(String::from)
             .collect();
-        // Programmets huvudtråd har 8 MB stack, testens trådar bara 2 MB.
-        std::thread::Builder::new()
-            .stack_size(8 << 20)
-            .spawn(|| Cli::try_parse_from(args))
-            .unwrap()
-            .join()
-            .unwrap()
+        like_main(|| Cli::try_parse_from(args))
+    }
+
+    /// Kör `f` med samma stack som programmets huvudtråd (8 MB). Testens trådar
+    /// har bara 2 MB, och det räcker inte för alla kommandon.
+    fn like_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let t = std::thread::Builder::new().stack_size(8 << 20).spawn(f);
+        t.unwrap().join().unwrap()
     }
 
     /// Hjälptexterna i trädet: (kommandot, texten).
@@ -3925,8 +3926,11 @@ mod tests {
     /// har texterna precis så som nycklarna ska se ut.
     #[test]
     fn hjalpen_ar_oversatt() {
-        let mut all = Vec::new();
-        help_texts(&Cli::command(), "natlabb", &mut all);
+        let all = like_main(|| {
+            let mut all = Vec::new();
+            help_texts(&Cli::command(), "natlabb", &mut all);
+            all
+        });
         assert!(all.len() > 100, "{}", all.len());
         let swedish = |s: &str| s.replace("Nätlabb", "").contains(['å', 'ä', 'ö', 'Å', 'Ä', 'Ö']);
         let missing: Vec<String> = all
@@ -3947,25 +3951,27 @@ mod tests {
 
     #[test]
     fn oversatt_hjalp_ger_samma_argument() {
-        let mut cmd = translate_help(Cli::command());
-        cmd.build();
-        let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
-        let mut before = Cli::command();
-        before.build();
-        assert_eq!(
-            names,
-            before
-                .get_subcommands()
-                .map(clap::Command::get_name)
-                .collect::<Vec<_>>()
-        );
-        let m = cmd
-            .try_get_matches_from(["natlabb", "trace", "lab.json", "pc1", "pc2"])
-            .unwrap();
-        assert!(matches!(
-            Cli::from_arg_matches(&m).unwrap().cmd,
-            Some(Command::Trace { .. })
-        ));
+        like_main(|| {
+            let mut cmd = translate_help(Cli::command());
+            cmd.build();
+            let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
+            let mut before = Cli::command();
+            before.build();
+            assert_eq!(
+                names,
+                before
+                    .get_subcommands()
+                    .map(clap::Command::get_name)
+                    .collect::<Vec<_>>()
+            );
+            let m = cmd
+                .try_get_matches_from(["natlabb", "trace", "lab.json", "pc1", "pc2"])
+                .unwrap();
+            assert!(matches!(
+                Cli::from_arg_matches(&m).unwrap().cmd,
+                Some(Command::Trace { .. })
+            ));
+        });
     }
 
     #[test]
