@@ -3895,7 +3895,17 @@ mod tests {
     use natlabb::azure::AzVm;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("natlabb").chain(args.iter().copied()))
+        let args: Vec<String> = std::iter::once("natlabb")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        // Programmets huvudtråd har 8 MB stack, testens trådar bara 2 MB.
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| Cli::try_parse_from(args))
+            .unwrap()
+            .join()
+            .unwrap()
     }
 
     /// Hjälptexterna i trädet: (kommandot, texten).

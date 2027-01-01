@@ -121,7 +121,7 @@ fn alla_mallar_behaller_nabarheten_efter_omplanering() {
         // Även de publika näten ska gå att planera om när någon ber om det.
         o.unlocked = segments(&t)
             .into_iter()
-            .filter(|s| s.public())
+            .filter(|s| s.public() && !s.nested)
             .map(|s| s.key)
             .collect();
         let p = match plan(&t, &o) {

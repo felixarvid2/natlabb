@@ -160,6 +160,21 @@ mod tests {
     /// Skriptet får exakt samma argument, men de syns inte på kommandoraden.
     #[test]
     fn skriptet_far_allt_men_kommandoraden_ar_tom_pa_hemligheter() {
+        // I en egen process, som rotprocessen: de andra testen håller de låga numren.
+        const ALONE: &str = "NATLABB_TEST_DOLDA";
+        if std::env::var_os(ALONE).is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "dolda::tests::skriptet_far_allt_men_kommandoraden_ar_tom_pa_hemligheter",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
         let blob = crate::services::base64("password = hemligt-och-langt\n");
         let script =
             r#"d="$1"; printf '%s|' "$0" "$@"; tr '\0' '\n' </proc/$$/cmdline; ls /proc/$$/fd | tr '\n' ' '"#;
@@ -173,15 +188,7 @@ mod tests {
             &blob,
             "",
         ]);
-        // De andra testen i processen kan hålla alla låga nummer en stund.
-        let fd = (0..600)
-            .find_map(|_| {
-                slot().or_else(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    None
-                })
-            })
-            .expect("inget ledigt nummer");
+        let fd = slot().expect("inget ledigt nummer");
         let out = command(&argv).unwrap().output().unwrap();
         let s = String::from_utf8_lossy(&out.stdout);
         let (args, rest) = s.split_once("sh\n").unwrap();
