@@ -164,5 +164,6 @@
  "{what}: port {p} på 127.0.0.1.": "{what}: port {p} on 127.0.0.1.",
  "{what} startar när nätet är byggt.": "{what} starts when the network is built.",
  "Lägg till en användare så startar servern.": "Add a user to start the server.",
- "Programmet openssl är inte installerat, så RESTCONF och gNMI på {} får inget certifikat.": "The program openssl is not installed, so RESTCONF and gNMI on {} get no certificate."
+ "Programmet openssl är inte installerat, så RESTCONF och gNMI på {} får inget certifikat.": "The program openssl is not installed, so RESTCONF and gNMI on {} get no certificate.",
+ "Skriv en main.tf (Terraform eller OpenTofu) för enheterna med restconf på": "Write a main.tf (Terraform or OpenTofu) for the devices with restconf on"
 }
