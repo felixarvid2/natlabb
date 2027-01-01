@@ -104,5 +104,6 @@
  "Lägg in adresserna och skriv ritningen till --ut": "Put the addresses in and write the drawing to --ut",
  "Filen den ändrade ritningen skrivs till (skriver inte över)": "The file the changed drawing is written to (does not overwrite)",
  "Kalkylator: visa nätadress, broadcast, mask m.m. och dela nätet i delar": "Calculator: show network address, broadcast, mask and so on, and split the network into parts",
- "Dela i så många delar": "Split into this many parts"
+ "Dela i så många delar": "Split into this many parts",
+ "Publika adresser, till exempel leverantörens": "Public addresses, for example the provider's"
 }

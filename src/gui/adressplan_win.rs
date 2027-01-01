@@ -172,11 +172,13 @@ impl AdressplanWindow {
                         tr("Nätet överlappar ett annat nät i ritningen")
                     } else if s.external {
                         tr("Nätet går till ett gränssnitt på datorn")
+                    } else if s.public() {
+                        tr("Publika adresser, till exempel leverantörens")
                     } else {
                         tr("Behåll nätets adresser")
                     };
                     if ui.checkbox(&mut on, "").on_hover_text(why).changed() {
-                        toggle = Some((s.key.clone(), on, s.external || s.nested));
+                        toggle = Some((s.key.clone(), on, s.locked_at_first()));
                     }
                     let row = self
                         .plan

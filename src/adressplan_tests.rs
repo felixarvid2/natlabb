@@ -117,7 +117,13 @@ fn alla_mallar_behaller_nabarheten_efter_omplanering() {
         if segments(&t).is_empty() {
             continue;
         }
-        let o = options("10.200.0.0/16");
+        let mut o = options("10.200.0.0/16");
+        // Även de publika näten ska gå att planera om när någon ber om det.
+        o.unlocked = segments(&t)
+            .into_iter()
+            .filter(|s| s.public())
+            .map(|s| s.key)
+            .collect();
         let p = match plan(&t, &o) {
             Ok(p) => p,
             Err(e) => {
@@ -182,6 +188,42 @@ fn gateway_sist_och_last_segment() {
         }
     }
     assert!(csv(&p).lines().count() == p.rows.len() + 1);
+}
+
+#[test]
+fn publika_nat_behaller_sina_adresser_fran_borjan() {
+    let mut t = template("ospf");
+    let seg = segments(&t)
+        .into_iter()
+        .find(|s| s.old.is_some() && !s.loopback)
+        .unwrap();
+    let old = seg.old.unwrap().to_string();
+    let net = old
+        .split('/')
+        .next()
+        .unwrap()
+        .rsplit_once('.')
+        .unwrap()
+        .0
+        .to_string();
+    let text = serde_json::to_string(&t)
+        .unwrap()
+        .replace(&format!("{net}."), "203.0.113.");
+    t = serde_json::from_str(&text).unwrap();
+    let mut o = options("10.200.0.0/16");
+    let row = |o: &Options| {
+        plan(&t, o)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.seg.key == seg.key)
+            .unwrap()
+    };
+    let r = row(&o);
+    assert!(r.seg.public() && r.locked, "{r:?}");
+    assert_eq!(r.net, r.seg.old);
+    o.unlocked.insert(seg.key.clone());
+    assert!(!row(&o).locked);
 }
 
 #[test]

@@ -181,6 +181,18 @@ pub struct Seg {
     pub nested: bool,
 }
 
+impl Seg {
+    /// Ett publikt eller reserverat IPv4-nät, till exempel leverantörens.
+    pub fn public(&self) -> bool {
+        !self.loopback && self.old.is_some_and(|n| !Ipv4Addr::from(n.base).is_private())
+    }
+
+    /// Nät som behåller sina adresser tills någon säger annat.
+    pub fn locked_at_first(&self) -> bool {
+        self.external || self.nested || self.public()
+    }
+}
+
 /// De adresser enheterna i ritningen har i segmentet, per nod.
 fn assigned(t: &Topology, s: &L2Segment) -> Vec<(NodeId, Ipv4Addr, u8)> {
     let mut out = Vec::new();
@@ -510,7 +522,7 @@ pub struct Options {
 
 impl Options {
     pub fn is_locked(&self, s: &Seg) -> bool {
-        self.locked.contains(&s.key) || ((s.external || s.nested) && !self.unlocked.contains(&s.key))
+        self.locked.contains(&s.key) || (s.locked_at_first() && !self.unlocked.contains(&s.key))
     }
 }
 

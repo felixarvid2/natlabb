@@ -1708,7 +1708,7 @@ En AI-klient har verktyget `natlabb_speedtest`.
 
 ## Adressplanerare
 
-**Nät → Adressplanerare…** (eller Ctrl+K) delar upp ett eller flera IPv4-nät efter antalet enheter i ritningens nät (switchar, VLAN och länkar), och kanske ett IPv6-block med ett /64 per nät. Varje nät får fältet **Plats för**, störst först och rätt justerat, /30 eller /31 på routerlänkar och /32 på loopbackar. Gateway ligger först eller sist, sedan servrar, sedan klienter, och ett DHCP-område räknas ut där det finns en DHCP-server. Nät kan låsas.
+**Nät → Adressplanerare…** (eller Ctrl+K) delar upp ett eller flera IPv4-nät efter antalet enheter i ritningens nät (switchar, VLAN och länkar), och kanske ett IPv6-block med ett /64 per nät. Varje nät får fältet **Plats för**, störst först och rätt justerat, /30 eller /31 på routerlänkar och /32 på loopbackar. Gateway ligger först eller sist, sedan servrar, sedan klienter, och ett DHCP-område räknas ut där det finns en DHCP-server. Nät kan låsas. Publika nät (till exempel leverantörens), nät som överlappar andra och nät som går till datorns gränssnitt är låsta från början.
 
 **Förhandsvisa** listar allt som ändras: gränssnitt, gateway, DHCP, statiska rutter, routingprotokollens nät, access-listor, brandvägg, NAT, DNS, VRRP och VPN-nät. Det som inte säkert går att översätta ändras inte utan står under **Se över själv**, liksom fri text. **Använd** är ett ångra-steg. Planen kan kopieras som CSV eller sparas som CSV eller labbrapport. Fliken **Kalkylator** visar nätadress, broadcast, mask och wildcardmask och delar ett nät i N delar.
 
@@ -1719,7 +1719,7 @@ natlabb adressplan lab.json --nat "10.10.0.0/16, 2001:db8:10::/48" --csv
 natlabb adressplan rakna 10.0.0.0/22 --dela 5
 ```
 
-Flaggorna `--gateway-sist`, `--lank31`, `--gruppera`, `--reserv`, `--las NAMN`, `--json` och `--rapport` finns också. AI:n har verktyget `natlabb_address_plan` (bara förslag).
+Flaggorna `--gateway-sist`, `--lank31`, `--gruppera`, `--reserv`, `--las NAMN`, `--las-upp NAMN`, `--json` och `--rapport` finns också. AI:n har verktyget `natlabb_address_plan` (bara förslag).
 
 ## Vad händer om?
 

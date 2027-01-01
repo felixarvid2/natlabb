@@ -2270,6 +2270,12 @@ impl<'a> Ctx<'a> {
             .forwards
             .iter()
             .filter(|f| f.external != 0)
+            // Med känd trafik räknas bara raden för just den porten.
+            .filter(|f| {
+                self.flow.is_none_or(|w| {
+                    w.port == f.external && w.udp == (f.proto == crate::model::ForwardProto::Udp)
+                })
+            })
             .filter_map(|f| {
                 let a = if dst.is_ipv6() {
                     f.addr6().map(IpAddr::V6)
@@ -2519,6 +2525,8 @@ impl<'a> Ctx<'a> {
         let mut v6 = dst.is_ipv6();
         // En portvidarebefordran skriver bara om målet en gång.
         let mut translated = false;
+        // Trafiken som brandväggen ser den: porten byts av en portvidarebefordran.
+        let mut flow = self.flow;
         let mut ttl = 32;
         // Avkapslingen som nästa hopp ska göra, efter en tunnel.
         let mut unpack: Option<Tunnel> = None;
@@ -2638,6 +2646,9 @@ impl<'a> Ctx<'a> {
                         port: wan_port,
                     });
                     dst = to;
+                    if let Some(f) = &mut flow {
+                        f.port = int_port;
+                    }
                     translated = true;
                 } else {
                     // WAN-adressen svarar routern själv när ingen port
@@ -2987,7 +2998,7 @@ impl<'a> Ctx<'a> {
                 && let Some(node) = self.t.node(cur)
                 && let Some(v) = {
                     // Utan angiven trafik prövas en ping.
-                    let (proto, port) = match self.flow {
+                    let (proto, port) = match flow {
                         Some(f) if f.udp => (FirewallProto::Udp, f.port),
                         Some(f) => (FirewallProto::Tcp, f.port),
                         None => (FirewallProto::Icmp, 0),
@@ -6057,6 +6068,47 @@ mod tests {
             "{}",
             hop.note
         );
+    }
+
+    /// Brandväggen ser porten efter vidarebefordran, och bara den port som
+    /// vidarebefordras når in.
+    #[test]
+    fn brandvaggen_ser_porten_efter_vidarebefordran() {
+        use crate::wan::policy::Flow;
+        for (rule, port, reached) in [(80, 8080, true), (8080, 8080, false), (80, 80, false)] {
+            let (mut t, pc, r, srv) = fw_net();
+            let wan: IpAddr = "203.0.113.1".parse().unwrap();
+            for l in &mut t.links {
+                for e in [&mut l.a, &mut l.b] {
+                    if e.node == r && e.iface.name == "eth1" {
+                        e.iface.addrs = vec![format!("{wan}/24")];
+                    } else if e.node == srv {
+                        e.iface.addrs = vec!["203.0.113.10/24".into()];
+                    }
+                }
+            }
+            t.node_mut(srv).unwrap().ns.gateway = wan.to_string();
+            let ns = &mut t.node_mut(r).unwrap().ns;
+            ns.nat_iface = "eth1".into();
+            ns.forwards = vec![ForwardPort {
+                proto: ForwardProto::Tcp,
+                external: 8080,
+                to: "10.92.1.10".into(),
+                internal: 80,
+            }];
+            ns.firewall_rules[1] = FirewallRule {
+                in_zone: "outside".into(),
+                out_zone: "inside".into(),
+                proto: FirewallProto::Tcp,
+                port: rule,
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            };
+            let flow = Some(Flow { udp: false, port });
+            let tr = Tracer::new(&t).trace(srv, wan, None, flow);
+            let at_pc = tr.outcome == Outcome::Reached && tr.hops.last().unwrap().node == pc;
+            assert_eq!(at_pc, reached, "regel {rule}, port {port}: {}", report(&t, &tr));
+        }
     }
 
     #[test]

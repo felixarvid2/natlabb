@@ -47,6 +47,9 @@ struct AdressplanArgs {
     /// Segment som ska behålla sina adresser (namnet i förslaget).
     #[arg(long = "las", value_name = "NAMN")]
     locked: Vec<String>,
+    /// Segment som är låsta från början (publika, överlappande) men ska få nya adresser.
+    #[arg(long = "las-upp", value_name = "NAMN")]
+    unlocked: Vec<String>,
     /// Skriv resultatet som JSON.
     #[arg(long)]
     json: bool,
@@ -2095,6 +2098,7 @@ mod natlabb_cli {
                     &a.nets.join(","),
                     opts,
                     &a.locked,
+                    &a.unlocked,
                     a.json,
                     a.csv,
                     a.report,
@@ -3644,6 +3648,7 @@ mod natlabb_cli {
         blocks: &str,
         mut opts: natlabb::adressplan::Options,
         locked: &[String],
+        unlocked: &[String],
         json: bool,
         csv: Option<std::path::PathBuf>,
         report: Option<std::path::PathBuf>,
@@ -3653,12 +3658,14 @@ mod natlabb_cli {
         let t = Topology::load(file)?;
         (opts.nets, opts.v6) = ap::parse_blocks(blocks).map_err(anyhow::Error::msg)?;
         let segments = ap::segments(&t);
-        for name in locked {
-            let hits: Vec<_> = segments.iter().filter(|s| &s.name == name).collect();
-            if hits.is_empty() {
-                bail!("Det finns inget nät som heter {name}.");
+        for (names, set) in [(locked, &mut opts.locked), (unlocked, &mut opts.unlocked)] {
+            for name in names {
+                let hits: Vec<_> = segments.iter().filter(|s| &s.name == name).collect();
+                if hits.is_empty() {
+                    bail!("Det finns inget nät som heter {name}.");
+                }
+                set.extend(hits.iter().map(|s| s.key.clone()));
             }
-            opts.locked.extend(hits.iter().map(|s| s.key.clone()));
         }
         let plan = ap::plan(&t, &opts).map_err(anyhow::Error::msg)?;
         let create = |path: &std::path::Path, text: &str| {
