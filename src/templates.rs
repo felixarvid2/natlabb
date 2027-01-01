@@ -178,6 +178,12 @@ pub fn all() -> Vec<Template> {
             build: natatkomst,
         },
         Template {
+            id: "macsec",
+            title: "MACsec – krypterade kablar",
+            description: "Två switchar med en krypterad trunk för två VLAN, och två routrar med en krypterad länk till en server.",
+            build: macsec,
+        },
+        Template {
             id: "bond",
             title: "Länkaggregering med LACP",
             description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
@@ -3690,6 +3696,82 @@ fn natatkomst() -> Topology {
     t
 }
 
+/// MACsec på en trunk mellan två switchar (MKA) och på en routad länk mellan
+/// två routrar (GCM-AES-256 med fasta nycklar).
+fn macsec() -> Topology {
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [240.0, 220.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [560.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [240.0, 60.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [560.0, 60.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv1", [760.0, 60.0]);
+
+    let l = t.add_link(sw1, sw2);
+    for sw in [sw1, sw2] {
+        end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20]);
+    }
+    set(&mut t, l, sw1, "sw1-sw2", None);
+    set(&mut t, l, sw2, "sw2-sw1", None);
+    t.link_mut(l).unwrap().macsec = Some(crate::macsec::Macsec::default());
+
+    for (name, sw, port, x, vlan, addr) in [
+        ("pc1", sw1, "v-pc1", 100.0, 10, "192.168.10.11/24"),
+        ("pc2", sw1, "v-pc2", 320.0, 20, "192.168.20.12/24"),
+        ("pc3", sw2, "v-pc3", 480.0, 10, "192.168.10.13/24"),
+        ("pc4", sw2, "v-pc4", 700.0, 20, "192.168.20.14/24"),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 400.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    let pc1 = t.nodes.iter().find(|n| n.name == "pc1").map(|n| n.id);
+    if let Some(pc1) = pc1 {
+        t.node_mut(pc1).unwrap().ns.gateway = "192.168.10.1".into();
+    }
+
+    let l = t.add_link(sw1, r1);
+    set(&mut t, l, sw1, "v-r1", None);
+    end(&mut t, l, sw1).vlan = VlanMode::Access(10);
+    set(&mut t, l, r1, "lan", Some("192.168.10.1/24"));
+
+    let l = t.add_link(r1, r2);
+    set(&mut t, l, r1, "wan", Some("10.0.0.1/30"));
+    set(&mut t, l, r2, "wan", Some("10.0.0.2/30"));
+    t.link_mut(l).unwrap().macsec = Some(crate::macsec::Macsec {
+        cipher: crate::macsec::Cipher::Aes256,
+        ..Default::default()
+    });
+
+    let l = t.add_link(r2, srv);
+    set(&mut t, l, r2, "lan", Some("172.16.0.1/24"));
+    set(&mut t, l, srv, "eth0", Some("172.16.0.10/24"));
+
+    for (r, dest, via) in [
+        (r1, "172.16.0.0/24", "10.0.0.2"),
+        (r2, "192.168.10.0/24", "10.0.0.1"),
+    ] {
+        let n = &mut t.node_mut(r).unwrap().ns;
+        n.forwarding = true;
+        n.routes = vec![crate::model::Route {
+            dest: dest.into(),
+            via: via.into(),
+            ..Default::default()
+        }];
+    }
+    t.node_mut(srv).unwrap().ns.gateway = "172.16.0.1".into();
+    t.name = "MACsec – krypterade kablar".into();
+    t.notes = "Kabeln mellan sw1 och sw2 är en trunk för VLAN 10 och 20 med MACsec (GCM-AES-128, \
+               nycklarna förhandlas med MKA). Kabeln mellan r1 och r2 har GCM-AES-256 med fasta \
+               nycklar. Fånga trafik på kabeln för att se att allt är krypterat, och på porten för \
+               att se ramarna i klartext. Byt nyckel i ena änden (Annan nyckel i B-änden) och se att \
+               trafiken slutar. Testa med ping från pc1 till pc3 och till 172.16.0.10, och visa \
+               läget med show macsec summary och show mka sessions på sw1."
+        .into();
+    t
+}
+
 /// En switch som speglar pc1:s trafik till en IDS som inte har någon adress.
 fn span() -> Topology {
     let mut t = Topology::default();
@@ -4291,6 +4373,7 @@ mod tests {
                 "span",
                 "dot1x",
                 "natatkomst",
+                "macsec",
                 "bond",
                 "mlag",
                 "stp",

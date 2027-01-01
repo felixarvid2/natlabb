@@ -480,6 +480,28 @@ fn addresses(o: &mut String, t: &Topology) {
         &[tr("Kabel från"), tr("Till"), tr("Egenskaper åt varje håll")],
         &cables,
     );
+    let encrypted: Vec<Vec<String>> = t
+        .links
+        .iter()
+        .filter_map(|l| {
+            let m = crate::macsec::of(t, l)?;
+            let end = |a, b: &crate::model::Endpoint| format!("{} {}", node_name(t, b.node), ifname(t, b, a));
+            Some(vec![
+                end(&l.b, &l.a),
+                end(&l.a, &l.b),
+                format!(
+                    "{}, {}",
+                    m.cipher.label(),
+                    if m.encrypt {
+                        tr("krypterad")
+                    } else {
+                        tr("bara signerad")
+                    }
+                ),
+            ])
+        })
+        .collect();
+    table(&mut b, &[tr("Kabel från"), tr("Till"), tr("MACsec")], &encrypted);
     let speed = |k: u32, zero: &'static str| {
         if k == 0 {
             tr(zero).to_string()

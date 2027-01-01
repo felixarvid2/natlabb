@@ -295,6 +295,26 @@ fn edit_schema() -> Value {
                 "device": name, "switch_a": {"type": "string"}, "switch_b": {"type": "string"},
                 "mode": {"type": "string", "enum": ["lacp", "active-backup", "off"]}
             }), &["device", "switch_a", "switch_b", "mode"]),
+            op("set_macsec", "MACsec (802.1AE) on the cable at an interface: encrypted links between switches, routers, computers and hosts (not wireless, bonds, Vm, External or 802.1X ports). Any setting given turns it on; enabled false turns it off. gcm-aes-128 negotiates keys with MKA (wpa_supplicant), gcm-aes-256 uses fixed keys derived from the CAK. A routed port's MTU becomes 1468. Keys are secrets, never repeat them; leave cak out to use the lab default.", json!({
+                "device": name, "iface": {"type": "string"}, "enabled": {"type": "boolean"},
+                "ckn": {"type": "string", "description": "Key name, 2-64 hex digits"},
+                "cak": {"type": "string", "description": "Secret: key for the whole cable, 32 or 64 hex digits"},
+                "local_cak": {"type": "string", "description": "Secret: key for this end only (different keys = no traffic, for troubleshooting)"},
+                "encrypt": {"type": "boolean", "description": "false = integrity only"},
+                "cipher": {"type": "string", "enum": ["gcm-aes-128", "gcm-aes-256"]},
+                "replay": {"type": "boolean"}, "window": {"type": "integer", "minimum": 0},
+                "key_chain": {"type": "string"}, "policy": {"type": "string"}
+            }), &["device", "iface"]),
+            op("set_key_chain", "A MACsec key chain on a device (Cisco 'key chain NAME macsec'); apply it to an interface with set_macsec key_chain.", json!({
+                "device": name, "name": {"type": "string"}, "ckn": {"type": "string"},
+                "cak": {"type": "string", "description": "Secret: 32 or 64 hex digits"}, "remove": {"type": "boolean"}
+            }), &["device", "name"]),
+            op("set_mka_policy", "An MKA policy on a device; apply it with set_macsec policy.", json!({
+                "device": name, "name": {"type": "string"},
+                "cipher": {"type": "string", "enum": ["gcm-aes-128", "gcm-aes-256"]},
+                "encrypt": {"type": "boolean"}, "replay": {"type": "boolean"},
+                "window": {"type": "integer", "minimum": 0}, "remove": {"type": "boolean"}
+            }), &["device", "name"]),
             op("set_cable", "Set link properties (Linux netem) on the cable(s) between two devices, the same in both directions (delay 20 ms gives a 40 ms round trip). Omitted fields are left alone, 0 removes a value. A built cable is changed without rebuilding it. Not applied to the user's own interfaces (External devices); towards a Vm only traffic to the VM is shaped.", json!({
                 "a": name, "b": {"type": "string"},
                 "a_iface": {"type": "string", "description": "Only the cable with this interface on a (when there are several)"},
@@ -1696,7 +1716,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 28);
+        assert_eq!(ops.len(), 31);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops

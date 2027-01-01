@@ -1505,7 +1505,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
 - [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
-- [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
+- [x] MACsec: krypterade länkar mellan switchar och routrar.
+  Klart: kabelinställning (CAK/CKN, kryptera eller signera, GCM-AES-128 med MKA, 256 med fasta nycklar,
+  replay-skydd), kommandorad, MCP, inspektor, mallen `macsec`. Inte på bond, trådlöst, VM, container,
+  befintligt gränssnitt, delade datorer eller 802.1X-portar. `tests/real_macsec.rs` körd på 6.8 och 7.0.
 - [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
 - [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
 - [ ] (claimed: claude) Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.

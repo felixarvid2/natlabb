@@ -40,6 +40,13 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
 
 /// Fälten som är lösenord och nycklar (inte fri text).
 fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
+    for c in t.nodes.iter_mut().flat_map(|n| &mut n.mka.chains) {
+        f(&mut c.cak);
+    }
+    for m in t.links.iter_mut().filter_map(|l| l.macsec.as_mut()) {
+        f(&mut m.cak);
+        f(&mut m.cak_b);
+    }
     for c in &mut t.clusters {
         f(&mut c.token);
     }
@@ -389,6 +396,42 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 }
             }
         }
+        Edit::SetMacsec {
+            device,
+            iface,
+            cak,
+            local_cak,
+            ..
+        } => {
+            let Some(n) = t.nodes.iter().find(|n| &n.name == device) else {
+                return;
+            };
+            if let Ok((link, _)) = control::find_end(t, n.id, iface)
+                && let Some(l) = t.link(link)
+                && let Some(m) = &l.macsec
+            {
+                let own = if l.a.node == n.id || m.cak_b.is_empty() {
+                    &m.cak
+                } else {
+                    &m.cak_b
+                };
+                if let Some(k) = cak {
+                    back(k, Some(m.cak.as_str()));
+                }
+                if let Some(k) = local_cak {
+                    back(k, Some(own.as_str()));
+                }
+            }
+        }
+        Edit::SetKeyChain {
+            device, name, cak, ..
+        } => {
+            let old = t.nodes.iter().find(|n| &n.name == device);
+            if let Some(k) = cak {
+                let old = old.and_then(|n| n.mka.chains.iter().find(|c| &c.name == name));
+                back(k, old.map(|c| c.cak.as_str()));
+            }
+        }
         Edit::SetInterface {
             device,
             iface,
@@ -694,6 +737,13 @@ pub(crate) mod tests {
         };
         plant(&mut login.password);
         t.link_mut(l).unwrap().b.iface.eap = Some(login);
+        let mut chain = crate::macsec::KeyChain::default();
+        plant(&mut chain.cak);
+        t.node_mut(gw).unwrap().mka.chains = vec![chain];
+        let mut macsec = crate::macsec::Macsec::default();
+        plant(&mut macsec.cak);
+        plant(&mut macsec.cak_b);
+        t.link_mut(l).unwrap().macsec = Some(macsec);
         let l = t.add_link(sw, web);
         let mut login = crate::wifi::WifiLogin::default();
         plant(&mut login.password);
@@ -953,6 +1003,25 @@ pub(crate) mod tests {
                 edits.push(
                     serde_json::from_value(serde_json::json!({"op": "set_interface", "device": device,
                         "iface": l.b.iface.name, "dot1x_password": eap.password}))
+                    .unwrap(),
+                );
+            }
+        }
+        for n in &masked.nodes {
+            for c in &n.mka.chains {
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_key_chain", "device": n.name,
+                        "name": c.name, "cak": c.cak}))
+                    .unwrap(),
+                );
+            }
+        }
+        for l in &masked.links {
+            if let Some(m) = &l.macsec {
+                let device = &t.node(l.b.node).unwrap().name;
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_macsec", "device": device,
+                        "iface": l.b.iface.name, "cak": m.cak, "local_cak": m.cak_b}))
                     .unwrap(),
                 );
             }

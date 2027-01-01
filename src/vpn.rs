@@ -866,6 +866,7 @@ mod tests {
     fn node(kind: NodeKind, name: &str) -> Node {
         Node {
             machine: None,
+            mka: Default::default(),
             id: 1,
             name: name.into(),
             kind,

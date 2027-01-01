@@ -793,6 +793,9 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
 /// Ritningen som inventory, playbook och exempelfil för hemligheterna.
 pub fn export(t: &Topology) -> Bundle {
     let mut skipped = Vec::new();
+    if t.links.iter().any(|l| l.macsec.is_some()) {
+        skipped.push("MACsec (kablarna sätts upp utan kryptering)".into());
+    }
     let hidden = mask::secrets(t);
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();

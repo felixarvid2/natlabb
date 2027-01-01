@@ -125,6 +125,7 @@ catalog![
     "telefoni",
     "iot",
     "nac",
+    "macsec",
     "larande",
     "natet",
     "tjanster",

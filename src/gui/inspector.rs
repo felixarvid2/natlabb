@@ -218,6 +218,11 @@ pub enum InspectorAction {
         link: LinkId,
         node: Option<NodeId>,
     },
+    /// Wireshark på veth-änden under MACsec: det krypterade på kabeln.
+    CaptureCable {
+        link: LinkId,
+        node: NodeId,
+    },
     /// Fånga till en PCAP-fil.
     CapturePcap {
         link: LinkId,
@@ -227,6 +232,8 @@ pub enum InspectorAction {
 
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
+#[path = "inspector_macsec.rs"]
+mod macsec_section;
 #[path = "inspector_portal.rs"]
 mod portal_section;
 #[path = "inspector_sdwan.rs"]
@@ -1445,6 +1452,8 @@ fn link_view(
         }
     }
     if !radio {
+        macsec_section::fields(ui, topo, id);
+        live::macsec_status(ui, topo, id, info, actions);
         netem_fields(ui, topo, id);
         live::netem_status(ui, topo, id, info, actions);
     }

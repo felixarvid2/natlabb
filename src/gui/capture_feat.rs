@@ -91,6 +91,14 @@ impl App {
         let Some(p) = self.capture_point(link, node) else {
             return;
         };
+        self.open_wireshark_at(p, link, node, filter);
+    }
+
+    fn open_wireshark_at(&mut self, p: capture::Point, link: LinkId, node: Option<NodeId>, filter: &str) {
+        if !capture::wireshark_installed() {
+            self.cap.need_wireshark = true;
+            return;
+        }
         if let Err(e) = capture::check_capture_filter(filter) {
             self.message(tr("Ogiltigt filter"), e);
             return;
@@ -141,6 +149,16 @@ impl App {
         }
         self.bottom.tab = Tab::Capture;
         self.event(trf(format!("Wireshark öppnas för {}.", p.label)));
+    }
+
+    /// Wireshark på "kabeln" under en MACsec-port, där allt är krypterat.
+    pub(super) fn open_wireshark_cable(&mut self, link: LinkId, node: NodeId) {
+        let t = self.applied.as_ref().unwrap_or(&self.topo);
+        let Some(p) = capture::cable_point(t, link, node) else {
+            self.message(tr("Kan inte fånga här"), tr("Bygg nätet först."));
+            return;
+        };
+        self.open_wireshark_at(p, link, Some(node), "");
     }
 
     /// Dialogen "Fånga till PCAP-fil".

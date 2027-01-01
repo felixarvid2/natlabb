@@ -4739,6 +4739,18 @@ fn trace_with(
             tunnel: None,
         });
     }
+    // Säg till när ett hopp går över en krypterad kabel.
+    for h in &mut hops {
+        if h.links
+            .iter()
+            .any(|l| t.link(*l).is_some_and(|l| crate::macsec::of(t, l).is_some()))
+        {
+            if !h.note.is_empty() {
+                h.note.push_str(", ");
+            }
+            h.note.push_str("krypterad med MACsec på kabeln");
+        }
+    }
     Ok(Trace {
         from,
         to_ip,

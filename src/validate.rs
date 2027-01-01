@@ -225,6 +225,7 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     }
     check_dns(t, &mut out);
     check_wifi(t, &mut out);
+    check_macsec(t, &mut out);
     out.extend(
         crate::evpn::problems(t)
             .into_iter()
@@ -406,6 +407,22 @@ fn check_wifi(t: &Topology, out: &mut Vec<Problem>) {
     }
 }
 
+/// MACsec: vad som inte går att kombinera, nycklarna och MTU.
+fn check_macsec(t: &Topology, out: &mut Vec<Problem>) {
+    if t.links.iter().all(|l| l.macsec.is_none()) {
+        return;
+    }
+    let found = crate::macsec::problems(t, crate::macsec::module_available(), crate::macsec::installed());
+    for (error, node, message) in found {
+        out.push(Problem {
+            severity: if error { Severity::Error } else { Severity::Warning },
+            message,
+            node: Some(node),
+            link: None,
+        });
+    }
+}
+
 pub fn has_errors(problems: &[Problem]) -> bool {
     problems.iter().any(|p| p.severity == Severity::Error)
 }
@@ -470,6 +487,8 @@ fn ifname_problem(name: &str) -> Option<String> {
         Some(format!("namnet är längre än {MAX_IFNAME} tecken"))
     } else if name == "lo" {
         Some("namnet `lo` är reserverat".into())
+    } else if crate::macsec::underlay_ok(name) {
+        Some("namnen `nlms…` är reserverade för MACsec".into())
     } else if name.chars().any(|c| c == '/' || c == ':' || c.is_whitespace()) {
         Some("namnet får inte innehålla '/', ':' eller mellanslag".into())
     } else if name.starts_with('-')

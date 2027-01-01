@@ -1284,7 +1284,14 @@ impl<'a> Sim<'a> {
                     } else {
                         None
                     };
-                    let desc = self.describe(f, from, to, idx == 0);
+                    let mut desc = self.describe(f, from, to, idx == 0);
+                    if self
+                        .t
+                        .link(link)
+                        .is_some_and(|l| crate::macsec::of(self.t, l).is_some())
+                    {
+                        desc.push_str(" På kabeln är ramen krypterad med MACsec.");
+                    }
                     let h = f.wire_headers(outer);
                     self.push(Step::new(
                         f.kind.clone(),

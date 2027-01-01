@@ -18,6 +18,7 @@ use crate::model::{Node, NodeId, NodeKind, Topology};
 mod acl;
 mod config;
 pub mod ifname;
+mod macsec;
 mod routemap;
 mod running;
 mod show;
@@ -136,6 +137,12 @@ pub enum Mode {
     Acl(String, bool),
     /// `ipv6 access-list NAMN`.
     Acl6(String),
+    /// `key chain NAMN macsec`.
+    KeyChain(String),
+    /// `key CKN` i en nyckelkedja (kedjans namn).
+    Key(String),
+    /// `mka policy NAMN`.
+    MkaPolicy(String),
 }
 
 impl Mode {
@@ -155,6 +162,8 @@ impl Mode {
             Mode::Vrf(_) => mode::VRF,
             Mode::Line => mode::LINE,
             Mode::Acl(..) | Mode::Acl6(..) => mode::ACL,
+            Mode::KeyChain(_) | Mode::Key(_) => mode::KEYCHAIN,
+            Mode::MkaPolicy(_) => mode::MKA,
         }
     }
 
@@ -180,6 +189,9 @@ impl Mode {
             Mode::Acl(_, false) => "(config-std-nacl)#",
             Mode::Acl(_, true) => "(config-ext-nacl)#",
             Mode::Acl6(_) => "(config-ipv6-acl)#",
+            Mode::KeyChain(_) => "(config-keychain)#",
+            Mode::Key(_) => "(config-keychain-key)#",
+            Mode::MkaPolicy(_) => "(config-mka-policy)#",
         }
     }
 }

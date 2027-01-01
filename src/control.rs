@@ -272,6 +272,64 @@ pub enum Edit {
         loss_percent: Option<f64>,
         rate_kbit: Option<u32>,
     },
+    /// MACsec på kabeln vid gränssnittet `iface` på `device` (fält som är
+    /// `None` lämnas). En angiven inställning slår på MACsec.
+    SetMacsec {
+        device: String,
+        iface: String,
+        #[serde(default)]
+        enabled: Option<bool>,
+        /// Nyckelns namn, hex.
+        #[serde(default)]
+        ckn: Option<String>,
+        /// Hemlig nyckel för hela kabeln, 32 eller 64 hexsiffror.
+        #[serde(default)]
+        cak: Option<String>,
+        /// Hemlig nyckel bara för `device`s ände (`""` = ta bort den).
+        #[serde(default)]
+        local_cak: Option<String>,
+        #[serde(default)]
+        encrypt: Option<bool>,
+        /// `gcm-aes-128` (MKA) eller `gcm-aes-256` (fasta nycklar).
+        #[serde(default)]
+        cipher: Option<String>,
+        #[serde(default)]
+        replay: Option<bool>,
+        #[serde(default)]
+        window: Option<u32>,
+        /// Enhetens nyckelkedja, vars nyckel sätts på `device`s ände.
+        #[serde(default)]
+        key_chain: Option<String>,
+        /// Enhetens MKA-policy.
+        #[serde(default)]
+        policy: Option<String>,
+    },
+    /// Nyckelkedja för MACsec på `device` (`key chain NAMN macsec`).
+    SetKeyChain {
+        device: String,
+        name: String,
+        #[serde(default)]
+        ckn: Option<String>,
+        #[serde(default)]
+        cak: Option<String>,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// MKA-policy på `device`.
+    SetMkaPolicy {
+        device: String,
+        name: String,
+        #[serde(default)]
+        cipher: Option<String>,
+        #[serde(default)]
+        encrypt: Option<bool>,
+        #[serde(default)]
+        replay: Option<bool>,
+        #[serde(default)]
+        window: Option<u32>,
+        #[serde(default)]
+        remove: bool,
+    },
     /// Länkaggregering: alla kablar mellan två enheter blir ett bond
     /// (`lacp` eller `active-backup`), eller vanliga kablar igen (`off`).
     SetBond {
@@ -1689,6 +1747,189 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 text = l.netem.map_or_else(|| "inga egenskaper".into(), |n| n.label());
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
+        }
+        Edit::SetMacsec {
+            device,
+            iface,
+            enabled,
+            ckn,
+            cak,
+            local_cak,
+            encrypt,
+            cipher,
+            replay,
+            window,
+            key_chain,
+            policy,
+        } => {
+            let id = find_node(t, device)?;
+            let (link, _) = find_end(t, id, iface)?;
+            let node = t.node(id).unwrap();
+            let chain = match key_chain {
+                Some(n) => Some(
+                    node.mka
+                        .chains
+                        .iter()
+                        .find(|c| &c.name == n)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("\"{device}\" har ingen nyckelkedja \"{n}\"."))?,
+                ),
+                None => None,
+            };
+            let policy = match policy {
+                Some(n) => Some(
+                    node.mka
+                        .policies
+                        .iter()
+                        .find(|p| &p.name == n)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("\"{device}\" har ingen MKA-policy \"{n}\"."))?,
+                ),
+                None => None,
+            };
+            let l = t.link_mut(link).unwrap();
+            let is_a = l.a.node == id;
+            if *enabled == Some(false) {
+                l.macsec = None;
+                return Ok(format!("MACsec av på kabeln vid {device} {iface}."));
+            }
+            let mut m = l.macsec.clone().unwrap_or_default();
+            if let Some(p) = policy {
+                (m.cipher, m.encrypt, m.replay, m.window) = (p.cipher, p.encrypt, p.replay, p.window);
+            }
+            let mut local = local_cak.clone();
+            if let Some(c) = chain {
+                if c.cak.is_empty() || c.ckn.is_empty() {
+                    bail!("Nyckelkedjan \"{}\" saknar nyckel.", c.name);
+                }
+                m.ckn = c.ckn;
+                local = Some(c.cak);
+            }
+            if let Some(k) = ckn {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::ckn_ok(&k) {
+                    bail!("CKN ska vara 2 till 64 hexsiffror i par.");
+                }
+                m.ckn = k;
+            }
+            let key = |k: &str| -> anyhow::Result<String> {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::cak_ok(&k) {
+                    bail!("Nyckeln (CAK) ska vara 32 eller 64 hexsiffror.");
+                }
+                Ok(k)
+            };
+            if let Some(k) = cak {
+                m.cak = key(k)?;
+                m.cak_b.clear();
+            }
+            if let Some(k) = local {
+                let k = key(&k)?;
+                if is_a {
+                    // Den andra änden behåller sin nyckel.
+                    if m.cak_b.is_empty() && !m.cak.is_empty() {
+                        m.cak_b = m.cak.clone();
+                    }
+                    m.cak = k;
+                } else {
+                    m.cak_b = k;
+                }
+                if m.cak_b == m.cak {
+                    m.cak_b.clear();
+                }
+            }
+            if let Some(c) = cipher {
+                m.cipher = cipher_of(c)?;
+            }
+            m.encrypt = encrypt.unwrap_or(m.encrypt);
+            m.replay = replay.unwrap_or(m.replay);
+            m.window = window.unwrap_or(m.window);
+            l.macsec = Some(m);
+            let l = t.link(link).unwrap();
+            if let Some(why) = crate::macsec::unsupported(t, l) {
+                bail!("{why}");
+            }
+            Ok(format!("MACsec på kabeln vid {device} {iface}."))
+        }
+        Edit::SetKeyChain {
+            device,
+            name,
+            ckn,
+            cak,
+            remove,
+        } => {
+            let id = find_node(t, device)?;
+            let name = name.trim();
+            if !crate::macsec::name_ok(name) {
+                bail!("Nyckelkedjans namn får bara innehålla a-z, A-Z, 0-9 och _ . -");
+            }
+            let chains = &mut t.node_mut(id).unwrap().mka.chains;
+            if *remove {
+                chains.retain(|c| c.name != name);
+                return Ok(format!("Nyckelkedjan {name} togs bort."));
+            }
+            let i = match chains.iter().position(|c| c.name == name) {
+                Some(i) => i,
+                None => {
+                    chains.push(crate::macsec::KeyChain {
+                        name: name.into(),
+                        ..Default::default()
+                    });
+                    chains.len() - 1
+                }
+            };
+            if let Some(k) = ckn {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::ckn_ok(&k) {
+                    bail!("CKN ska vara 2 till 64 hexsiffror i par.");
+                }
+                chains[i].ckn = k;
+            }
+            if let Some(k) = cak {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::cak_ok(&k) {
+                    bail!("Nyckeln (CAK) ska vara 32 eller 64 hexsiffror.");
+                }
+                chains[i].cak = k;
+            }
+            Ok(format!("Nyckelkedjan {name} på {device}."))
+        }
+        Edit::SetMkaPolicy {
+            device,
+            name,
+            cipher,
+            encrypt,
+            replay,
+            window,
+            remove,
+        } => {
+            let id = find_node(t, device)?;
+            let name = name.trim();
+            if !crate::macsec::name_ok(name) {
+                bail!("Policyns namn får bara innehålla a-z, A-Z, 0-9 och _ . -");
+            }
+            let cipher = cipher.as_deref().map(cipher_of).transpose()?;
+            let policies = &mut t.node_mut(id).unwrap().mka.policies;
+            if *remove {
+                policies.retain(|p| p.name != name);
+                return Ok(format!("MKA-policyn {name} togs bort."));
+            }
+            let i = match policies.iter().position(|p| p.name == name) {
+                Some(i) => i,
+                None => {
+                    policies.push(crate::macsec::Policy {
+                        name: name.into(),
+                        ..Default::default()
+                    });
+                    policies.len() - 1
+                }
+            };
+            let p = &mut policies[i];
+            p.cipher = cipher.unwrap_or(p.cipher);
+            p.encrypt = encrypt.unwrap_or(p.encrypt);
+            p.replay = replay.unwrap_or(p.replay);
+            p.window = window.unwrap_or(p.window);
+            Ok(format!("MKA-policyn {name} på {device}."))
         }
         Edit::SetSvi {
             device,
@@ -5671,6 +5912,13 @@ pub(crate) fn iface_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Resu
 /// Hittar kabeländen att ändra för `iface` på enheten. För VM och befintliga
 /// gränssnitt (som bara har ett gränssnitt) bor inställningarna på andra änden.
 /// Returnerar (länk, är a-sidan).
+fn cipher_of(name: &str) -> anyhow::Result<crate::macsec::Cipher> {
+    crate::macsec::Cipher::ALL
+        .into_iter()
+        .find(|c| c.name().eq_ignore_ascii_case(name.trim()))
+        .ok_or_else(|| anyhow::anyhow!("Okänt chiffer \"{name}\": gcm-aes-128 eller gcm-aes-256."))
+}
+
 pub(crate) fn find_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {
     let n = t.node(node).unwrap();
     let iface = iface.trim();

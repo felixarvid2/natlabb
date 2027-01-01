@@ -67,6 +67,7 @@ pub mod layout;
 pub mod ldap;
 pub mod lldp;
 pub mod machines;
+pub mod macsec;
 pub mod mail;
 pub mod matvarden;
 pub mod mcast;

@@ -516,6 +516,8 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::RMAP, Mode::RouteMap("m".into(), 10)),
                 (table::mode::SVI, Mode::Svi(10)),
                 (table::mode::LINE, Mode::Line),
+                (table::mode::KEYCHAIN, Mode::Key("kc".into())),
+                (table::mode::MKA, Mode::MkaPolicy("p".into())),
             ]
             .into_iter()
             .find(|(bit, _)| {
@@ -967,4 +969,24 @@ fn natatkomst_pa_en_port() {
     c.ok("conf t\nint v-pc1\nno mab\nno authentication event no-response\nno authentication event fail\nno authentication port-control");
     let i = c.iface("sw1", "v-pc1");
     assert!(i.nac.is_none() && !i.dot1x);
+}
+
+#[test]
+fn macsec_pa_kommandoraden() {
+    let mut r = Cli::new("r1");
+    r.ok(
+        "en\nconf t\nkey chain kc macsec\nkey 4e41\nkey-string 00112233445566778899aabbccddeeff\nexit\nexit\n\
+          mka policy stark\nmacsec-cipher-suite gcm-aes-256\nexit\ninterface eth0\nmacsec\n\
+          mka pre-shared-key key-chain kc\nmka policy stark\nend",
+    );
+    let shown = r.run("show running-config");
+    for want in [
+        "key chain kc macsec",
+        " macsec cipher-suite gcm-aes-256",
+        " mka pre-shared-key ckn 4e41 cak",
+        "mka policy stark",
+    ] {
+        assert!(shown.contains(want), "{want}\n{shown}");
+    }
+    assert!(!shown.contains("00112233445566778899aabbccddeeff"), "{shown}");
 }
