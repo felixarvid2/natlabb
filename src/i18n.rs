@@ -138,6 +138,7 @@ catalog![
     "vmsys",
     "styrning",
     "aaa",
+    "netconf",
     "hjalp",
     "gui",
     "ord-a",

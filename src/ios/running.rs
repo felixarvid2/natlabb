@@ -723,6 +723,15 @@ fn ssh_lines(n: &Node, out: &mut Vec<String>) {
     if ssh.scp {
         out.push("ip scp server enable".into());
     }
+    for (on, line) in [
+        (ssh.netconf, "netconf-yang"),
+        (ssh.restconf, "restconf"),
+        (ssh.gnmi, "gnxi"),
+    ] {
+        if on {
+            out.push(line.into());
+        }
+    }
     if ssh.enabled {
         out.push("ip ssh version 2".into());
     }

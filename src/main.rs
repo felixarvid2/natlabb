@@ -797,6 +797,8 @@ enum Command {
     },
     /// Kör SSH-servern för labbet utan fönster (Ctrl+C avslutar).
     SshServer { file: PathBuf },
+    /// Skriv en main.tf (Terraform eller OpenTofu) för enheterna med restconf på.
+    Terraform { file: PathBuf, dir: PathBuf },
     /// Reläet för SSH i en enhets namnrymd (startas av planen).
     #[command(hide = true, name = "ssh-aaa")]
     SshAaa { args: Vec<String> },
@@ -2334,6 +2336,7 @@ mod natlabb_cli {
             Command::TacacsServer { args } => natlabb::aaa::server::main(&args),
             Command::SshRela { args } => natlabb::ssh::relay::main(&args),
             Command::SshServer { file } => natlabb::ssh::headless::run(&file),
+            Command::Terraform { file, dir } => terraform_cmd(&file, &dir),
             Command::Flode {
                 file,
                 minutes,
@@ -3757,6 +3760,17 @@ mod natlabb_cli {
                 left_out(&b.skipped);
             }
         }
+        Ok(())
+    }
+
+    fn terraform_cmd(file: &std::path::Path, dir: &std::path::Path) -> anyhow::Result<()> {
+        let topo = Topology::load(file)?;
+        let e = natlabb::prognat::terraform::export(&topo);
+        let state = natlabb::ssh::keys::state_dir().context("hittar ingen tillståndskatalog")?;
+        let lab = natlabb::journal::lab_key(file);
+        natlabb::prognat::terraform::write(&e, dir, &state, &lab).map_err(anyhow::Error::msg)?;
+        say!("Sparade main.tf i {}.", dir.display());
+        left_out(&e.skipped);
         Ok(())
     }
 

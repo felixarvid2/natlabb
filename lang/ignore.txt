@@ -414,3 +414,6 @@ SecRule REQUEST_HEADERS:Content-Length "@gt {}" "id:1004,{deny},msg:'För stor b
     ip saddr != {a} ip daddr != {a} {proto} dport 53 update @vanlig {{ ip saddr counter }} log prefix "natlabb dns omstyrd " dnat ip to {a}\n
 {node}: {}
 {router}: {}
+## Innehållet i den exporterade main.tf.
+\nprovider "restful" {{\n  alias    = "{ident}"\n  base_url = "https://127.0.0.1:${{var.port_{ident}}}"\n  security = {{\n    http = {{\n      basic = {{\n        username = var.username\n        password = var.password\n      }}\n    }}\n  }}\n  client = {{\n    # {}\n    certificates         = []\n    root_ca_certificates = [file("${{path.module}}/certs/{ident}.pem")]\n  }}\n}}\n
+# {}\n# {}\n#\n#   export TF_VAR_password=...\n#   terraform init && terraform apply     (samma med tofu)\n#\n# {}\n

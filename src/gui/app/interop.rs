@@ -1,5 +1,5 @@
 //! Arkiv: importera containerlab, GNS3, EVE-NG och inställningar, och exportera till
-//! containerlab och Ansible.
+//! containerlab, Ansible och Terraform.
 
 use super::*;
 use crate::import::{self, Vendor};
@@ -10,6 +10,7 @@ pub(super) enum Kind {
     Import,
     Clab,
     Ansible,
+    Terraform,
     Config,
     /// GNS3 eller EVE-NG.
     Project,
@@ -80,6 +81,7 @@ impl App {
             Kind::Project => format!("{}/", dir.display()),
             Kind::Clab => dir.join(format!("{base}.clab.yml")).display().to_string(),
             Kind::Ansible => dir.join(format!("{base}-ansible")).display().to_string(),
+            Kind::Terraform => dir.join(format!("{base}-terraform")).display().to_string(),
         };
         self.interop.pasted.clear();
         self.interop.vendor = None;
@@ -197,6 +199,14 @@ impl App {
                 tr("Inventory, playbook och en exempelfil för lösenorden, i en katalog."),
                 tr("Exportera"),
             ),
+            Kind::Terraform => (
+                tr("Exportera Terraform"),
+                tr(
+                    "En main.tf för enheterna med restconf på, och deras certifikat, i en katalog. \
+                     Lösenordet anges som variabel.",
+                ),
+                tr("Exportera"),
+            ),
         };
         let (mut go, mut cancel) = (false, false);
         egui::Window::new(title)
@@ -283,6 +293,7 @@ impl App {
                     )
                 })
             }
+            Kind::Terraform => self.export_terraform(&p),
         };
         if let Err(e) = result {
             // Dialogen kan stå kvar: samma rubrik på två fönster ger samma id i egui.
@@ -293,6 +304,25 @@ impl App {
             };
             self.message(title, format!("{e:#}"));
         }
+    }
+
+    fn export_terraform(&mut self, dir: &Path) -> anyhow::Result<()> {
+        let e = crate::prognat::terraform::export(&self.topo);
+        let state = self
+            .ssh
+            .keys
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!(tr("hittar ingen tillståndskatalog")))?;
+        crate::prognat::terraform::write(&e, dir, &state, &self.journal_key()).map_err(anyhow::Error::msg)?;
+        self.message(
+            tr("Exporterat"),
+            trf(format!(
+                "Sparade main.tf i {}.{}",
+                dir.display(),
+                list(&e.skipped)
+            )),
+        );
+        Ok(())
     }
 
     /// NetBox hämtning tas i bruk på samma sätt som en import.

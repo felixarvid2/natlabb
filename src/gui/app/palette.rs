@@ -125,6 +125,7 @@ impl App {
             Cmd::ImporteraProjekt => self.open_interop(interop::Kind::Project),
             Cmd::ExporteraClab => self.open_interop(interop::Kind::Clab),
             Cmd::ExporteraAnsible => self.open_interop(interop::Kind::Ansible),
+            Cmd::ExporteraTerraform => self.open_interop(interop::Kind::Terraform),
             Cmd::Netbox => self.open_netbox(),
             Cmd::Ogonblicksbilder => self.open_snapshots(),
             Cmd::SpelaIn => self.rec_start_clicked(),

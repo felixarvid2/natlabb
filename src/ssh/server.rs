@@ -34,6 +34,8 @@ use crate::exec::Executor;
 use crate::i18n::{tr, trf};
 use crate::ios;
 use crate::model::{NodeId, SshUser, Topology};
+use crate::prognat::netconf;
+use crate::prognat::service::{Client, Datastore};
 
 /// Så länge får inloggningen ta.
 pub const LOGIN_SECS: u64 = 30;
@@ -51,6 +53,8 @@ pub const SESSIONS_MAX: usize = 5;
 const IDLE: Duration = Duration::from_secs(600);
 /// Så länge får klienten låta bli att ta emot utskriften.
 const OUTPUT_WAIT: Duration = Duration::from_secs(60);
+/// Samtidiga RESTCONF- och gNMI-begäranden på en enhet.
+pub const API_SESSIONS_MAX: usize = 16;
 /// Förbindelser på en gång, och oinloggade från en och samma adress.
 const CONNECTIONS_MAX: usize = 32;
 /// Platser som bara den egna datorn får använda, så att labbet inte kan
@@ -275,6 +279,10 @@ struct Booking {
 
 struct Live {
     id: u64,
+    /// `kill-session` väcker den som kopplar ner kanalen.
+    kill: Arc<tokio::sync::Notify>,
+    /// En NETCONF-session (bara de går att avsluta med `kill-session`).
+    netconf: bool,
     login: Login,
     device: NodeId,
     line: usize,
@@ -295,6 +303,8 @@ pub struct Broker {
     devices: Mutex<(u32, Vec<DeviceCfg>)>,
     audit: Mutex<Arc<Mutex<audit::Log>>>,
     books: std::sync::mpsc::SyncSender<Booking>,
+    /// NETCONF-lås på running: enhet till session.
+    locks: Mutex<HashMap<NodeId, u64>>,
 }
 
 impl Broker {
@@ -322,6 +332,7 @@ impl Broker {
             devices: Mutex::default(),
             audit: Mutex::default(),
             books,
+            locks: Mutex::default(),
         };
         (Arc::new(broker), rx)
     }
@@ -448,6 +459,8 @@ impl Broker {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         list.push(Live {
             id,
+            kill: Arc::default(),
+            netconf: false,
             login,
             device,
             line,
@@ -459,6 +472,88 @@ impl Broker {
 
     fn close(&self, id: u64) {
         lock(&self.sessions).retain(|s| s.id != id);
+        lock(&self.locks).retain(|_, holder| *holder != id);
+    }
+
+    /// Märker sessionen som NETCONF och ger det `kill-session` väcker.
+    fn netconf_session(&self, id: u64) -> Arc<tokio::sync::Notify> {
+        let mut list = lock(&self.sessions);
+        match list.iter_mut().find(|s| s.id == id) {
+            Some(s) => {
+                s.netconf = true;
+                s.kill.clone()
+            }
+            None => Arc::default(),
+        }
+    }
+
+    /// Inloggning för en enda RESTCONF- eller gNMI-begäran. Blockerar medan
+    /// AAA-servern svarar. Sessionen avslutas när svaret släpps.
+    pub fn api_login(
+        self: &Arc<Self>,
+        node: NodeId,
+        from: IpAddr,
+        user: &str,
+        password: &str,
+    ) -> Result<ApiSession, ApiRefusal> {
+        let (cfg, relay) = self.device(node).ok_or(ApiRefusal::Denied)?;
+        if lock(&self.lockout).locked(node, from, Instant::now()) {
+            self.log(node, user, from, What::Locked);
+            return Err(ApiRefusal::Denied);
+        }
+        let remote = from.to_string();
+        let granted = AaaAsk {
+            aaa: &cfg.aaa,
+            users: &cfg.users,
+            relay: &relay,
+            device: &cfg.name,
+            remote: &remote,
+        }
+        .password(user, password);
+        let Some(granted) = granted else {
+            lock(&self.lockout).fail(node, from, Instant::now());
+            self.session_event(node, user, from, What::Denied);
+            return Err(ApiRefusal::Denied);
+        };
+        let login = Login {
+            granted,
+            enable_secret: cfg.enable_secret.clone(),
+        };
+        let privilege = login.granted.privilege;
+        let name = login.name().to_string();
+        let mut list = lock(&self.sessions);
+        if list
+            .iter()
+            .filter(|s| s.device == node && s.line == usize::MAX)
+            .count()
+            >= API_SESSIONS_MAX
+        {
+            return Err(ApiRefusal::Busy);
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        list.push(Live {
+            id,
+            kill: Arc::default(),
+            netconf: false,
+            login,
+            device: node,
+            line: usize::MAX,
+            peer: remote.clone(),
+            used: Instant::now(),
+        });
+        drop(list);
+        Ok(ApiSession {
+            broker: self.clone(),
+            by: By {
+                session: id,
+                block: 0,
+                device: node,
+                user: name,
+                peer: remote,
+                line: String::new(),
+            },
+            privilege,
+        })
     }
 
     /// Är sessionen kvar? En ändring från en session som har kopplats ner görs
@@ -470,6 +565,8 @@ impl Broker {
     /// Glöm sessionerna vars enhet, användare eller lösenord inte finns kvar.
     fn prune(&self, devices: &[DeviceCfg]) {
         lock(&self.sessions).retain(|s| devices.iter().any(|d| d.node == s.device && s.login.holds(d)));
+        let alive: Vec<u64> = lock(&self.sessions).iter().map(|s| s.id).collect();
+        lock(&self.locks).retain(|_, holder| alive.contains(holder));
     }
 
     fn touch(&self, id: u64) {
@@ -592,7 +689,7 @@ impl Host for Broker {
         let list = lock(&self.sessions);
         let mut rows: Vec<ios::VtyRow> = list
             .iter()
-            .filter(|s| s.device == by.device)
+            .filter(|s| s.device == by.device && s.line != usize::MAX)
             .map(|s| ios::VtyRow {
                 line: s.line,
                 user: s.login.name().to_string(),
@@ -625,6 +722,66 @@ impl Host for Broker {
     }
 }
 
+/// En RESTCONF- eller gNMI-begäran som har loggat in.
+pub struct ApiSession {
+    broker: Arc<Broker>,
+    pub by: By,
+    pub privilege: u8,
+}
+
+impl Drop for ApiSession {
+    fn drop(&mut self) {
+        self.broker.close(self.by.session);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiRefusal {
+    Denied,
+    /// För många begäranden på en gång.
+    Busy,
+}
+
+impl Datastore for Broker {
+    fn lock_running(&self, by: &By) -> Result<(), u64> {
+        let mut locks = lock(&self.locks);
+        match locks.get(&by.device) {
+            Some(holder) => Err(*holder),
+            None => {
+                locks.insert(by.device, by.session);
+                Ok(())
+            }
+        }
+    }
+
+    fn unlock_running(&self, by: &By) -> bool {
+        let mut locks = lock(&self.locks);
+        let own = locks.get(&by.device) == Some(&by.session);
+        if own {
+            locks.remove(&by.device);
+        }
+        own
+    }
+
+    fn lock_holder(&self, device: NodeId) -> Option<u64> {
+        lock(&self.locks).get(&device).copied()
+    }
+
+    fn kill_session(&self, by: &By, id: u64) -> bool {
+        let kill = lock(&self.sessions)
+            .iter()
+            .find(|s| s.id == id && s.netconf && s.device == by.device)
+            .map(|s| s.kill.clone());
+        let Some(kill) = kill else {
+            return false;
+        };
+        // Sessionen får inte göra något mer, och kanalen stängs.
+        self.close(id);
+        kill.notify_one();
+        true
+    }
+}
+
 /// En enhet att servera.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceCfg {
@@ -634,6 +791,13 @@ pub struct DeviceCfg {
     pub enable_secret: String,
     pub scp: bool,
     pub aaa: Aaa,
+    /// Skalet och `exec` (`transport input ssh`).
+    pub ssh: bool,
+    pub netconf: bool,
+    pub restconf: bool,
+    pub gnmi: bool,
+    /// Enhetens adresser, till TLS-certifikatet.
+    pub addresses: Vec<Ipv4Addr>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -659,6 +823,11 @@ pub fn devices(built: &Topology, ok: impl Fn(&crate::model::Node) -> bool) -> Ve
             enable_secret: n.ssh.enable_secret.clone(),
             scp: n.ssh.scp,
             aaa: n.ssh.aaa.clone(),
+            ssh: n.ssh.enabled,
+            netconf: n.ssh.netconf,
+            restconf: n.ssh.restconf,
+            gnmi: n.ssh.gnmi,
+            addresses: super::addresses(built, n.id),
         })
         .collect()
 }
@@ -666,7 +835,11 @@ pub fn devices(built: &Topology, ok: impl Fn(&crate::model::Node) -> bool) -> Ve
 /// En enhets adresser för den egna datorn, och fel att visa.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Served {
+    /// SSH och NETCONF på 127.0.0.1.
     pub ports: BTreeMap<NodeId, u16>,
+    /// RESTCONF och gNMI på 127.0.0.1.
+    pub rest_ports: BTreeMap<NodeId, u16>,
+    pub gnmi_ports: BTreeMap<NodeId, u16>,
     pub errors: Vec<String>,
 }
 
@@ -723,8 +896,12 @@ type Current = Option<Arc<DeviceCfg>>;
 /// En serverad enhet.
 struct Device {
     name: String,
-    port: u16,
-    socket: PathBuf,
+    port: Option<u16>,
+    rest: Option<u16>,
+    gnmi: Option<u16>,
+    /// (ssh eller netconf, restconf, gnmi): byts de byggs enheten om.
+    kinds: (bool, bool, bool),
+    sockets: Vec<PathBuf>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     cfg: watch::Sender<Current>,
 }
@@ -735,7 +912,9 @@ impl Drop for Device {
         for t in &self.tasks {
             t.abort();
         }
-        let _ = std::fs::remove_file(&self.socket);
+        for socket in &self.sockets {
+            let _ = std::fs::remove_file(socket);
+        }
     }
 }
 
@@ -787,7 +966,7 @@ pub(super) fn socket_dir(uid: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn unix_listener(uid: u32, path: &str) -> Result<UnixListener, String> {
+pub(crate) fn unix_listener(uid: u32, path: &str) -> Result<UnixListener, String> {
     socket_dir(uid)?;
     if std::os::unix::net::UnixStream::connect(path).is_ok() {
         return Err(trf(format!("{path} används redan av ett annat Nätlabb.")));
@@ -807,39 +986,43 @@ fn unix_listener(uid: u32, path: &str) -> Result<UnixListener, String> {
     Ok(l)
 }
 
-/// En port på 127.0.0.1: den förra om den är ledig, annars den första lediga.
-fn local_listener(preferred: Option<u16>) -> Option<TcpListener> {
-    preferred
-        .into_iter()
-        .chain(super::FIRST_PORT..super::FIRST_PORT + 200)
-        .find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok())
-        .filter(|l| l.set_nonblocking(true).is_ok())
+fn kinds(c: &DeviceCfg) -> (bool, bool, bool) {
+    (c.ssh || c.netconf, c.restconf, c.gnmi)
 }
 
-fn serve(
-    shared: &Arc<Shared>,
-    config: &Config,
-    cfg: DeviceCfg,
-    state: &std::path::Path,
-    port: Option<u16>,
-) -> Result<Device, String> {
-    let key =
-        super::keys::host_key(state, &config.lab, cfg.node).map_err(|e| format!("{}: {e:#}", cfg.name))?;
-    let path = super::socket_path(config.uid, &cfg.name);
-    let unix = unix_listener(config.uid, &path)?;
-    let tcp = local_listener(port).ok_or_else(|| tr("Ingen ledig port på 127.0.0.1.").to_string())?;
+/// En port på 127.0.0.1: den förra om den är ledig, annars den första lediga
+/// från `first`.
+fn local_listener(preferred: Option<u16>, first: u16) -> Result<(tokio::net::TcpListener, u16), String> {
+    let none = || tr("Ingen ledig port på 127.0.0.1.").to_string();
+    let tcp = preferred
+        .into_iter()
+        .chain(first..first.saturating_add(200))
+        .find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok())
+        .ok_or_else(none)?;
+    tcp.set_nonblocking(true).map_err(|e| e.to_string())?;
     let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
-    let (current, watched) = watch::channel(Some(Arc::new(cfg.clone())));
-    let door = Arc::new(Door {
-        shared: shared.clone(),
-        node: cfg.node,
-        key: Arc::new(ssh_config(key)),
-        cfg: watched,
-    });
-    let unix = tokio::net::UnixListener::from_std(unix).map_err(|e| e.to_string())?;
     let tcp = tokio::net::TcpListener::from_std(tcp).map_err(|e| e.to_string())?;
-    let uid = config.uid;
-    let d = door.clone();
+    Ok((tcp, port))
+}
+
+/// Vad som görs med en mottagen förbindelse.
+type Accept = Arc<dyn Fn(Incoming, IpAddr) + Send + Sync>;
+
+pub(crate) enum Incoming {
+    Relay(BufReader<tokio::net::UnixStream>),
+    Local(tokio::net::TcpStream),
+}
+
+/// Lyssnar på enhetens uttag (från reläet) och på 127.0.0.1.
+fn listen(
+    uid: u32,
+    path: &str,
+    local: tokio::net::TcpListener,
+    accept: Accept,
+) -> Result<[tokio::task::JoinHandle<()>; 2], String> {
+    let unix = unix_listener(uid, path)?;
+    let unix = tokio::net::UnixListener::from_std(unix).map_err(|e| e.to_string())?;
+    let a = accept.clone();
     let from_relay = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = unix.accept().await else {
@@ -852,7 +1035,7 @@ fn serve(
             if !stream.peer_cred().is_ok_and(|c| [uid, me, 0].contains(&c.uid())) {
                 continue;
             }
-            let door = d.clone();
+            let accept = a.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -861,27 +1044,116 @@ fn serve(
                 if tokio::time::timeout(Duration::from_secs(5), read).await.is_ok()
                     && let Ok(from) = line.trim().parse::<IpAddr>()
                 {
-                    connection(door, stream, from).await;
+                    accept(Incoming::Relay(stream), from);
                 }
             });
         }
     });
-    let local = tokio::spawn(async move {
+    let from_host = tokio::spawn(async move {
         loop {
-            let Ok((stream, from)) = tcp.accept().await else {
+            let Ok((stream, from)) = local.accept().await else {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             };
-            tokio::spawn(connection(door.clone(), stream, from.ip()));
+            accept(Incoming::Local(stream), from.ip());
         }
     });
-    Ok(Device {
-        name: cfg.name,
-        port,
-        socket: path.into(),
-        tasks: vec![from_relay, local],
+    Ok([from_relay, from_host])
+}
+
+/// Förra portarna för enheten, om den serveras igen.
+type Ports = (Option<u16>, Option<u16>, Option<u16>);
+
+fn serve(
+    shared: &Arc<Shared>,
+    config: &Config,
+    cfg: DeviceCfg,
+    state: &std::path::Path,
+    previous: Ports,
+    index: u16,
+) -> Result<Device, String> {
+    let (current, watched) = watch::channel(Some(Arc::new(cfg.clone())));
+    let mut device = Device {
+        name: cfg.name.clone(),
+        port: None,
+        rest: None,
+        gnmi: None,
+        kinds: kinds(&cfg),
+        sockets: Vec::new(),
+        tasks: Vec::new(),
         cfg: current,
-    })
+    };
+    let uid = config.uid;
+    let open_on = |device: &mut Device, socket: String, preferred, first, accept| -> Result<u16, String> {
+        let (tcp, port) = local_listener(preferred, first)?;
+        device.tasks.extend(listen(uid, &socket, tcp, accept)?);
+        device.sockets.push(socket.into());
+        Ok(port)
+    };
+    if device.kinds.0 {
+        let key = super::keys::host_key(state, &config.lab, cfg.node)
+            .map_err(|e| format!("{}: {e:#}", cfg.name))?;
+        let door = Arc::new(Door {
+            shared: shared.clone(),
+            node: cfg.node,
+            key: Arc::new(ssh_config(key)),
+            cfg: watched.clone(),
+        });
+        let accept: Accept = Arc::new(move |stream, from| {
+            let door = door.clone();
+            match stream {
+                Incoming::Relay(s) => drop(tokio::spawn(connection(door, s, from))),
+                Incoming::Local(s) => drop(tokio::spawn(connection(door, s, from))),
+            }
+        });
+        let socket = super::port_path(uid, &cfg.name, 22);
+        device.port = Some(open_on(
+            &mut device,
+            socket,
+            previous.0,
+            super::FIRST_PORT,
+            accept,
+        )?);
+    }
+    if cfg.restconf || cfg.gnmi {
+        let tls = crate::prognat::tls::server_config(state, &config.lab, &cfg)?;
+        for (on, port, first, previous) in [
+            (
+                cfg.restconf,
+                super::RESTCONF_PORT,
+                super::FIRST_REST_PORT,
+                previous.1,
+            ),
+            (cfg.gnmi, super::GNMI_PORT, super::FIRST_GNMI_PORT, previous.2),
+        ] {
+            if !on {
+                continue;
+            }
+            let service = crate::prognat::serve::Service::new(
+                shared.broker.clone(),
+                cfg.node,
+                watched.clone(),
+                tls.clone(),
+                port == super::GNMI_PORT,
+            );
+            let accept: Accept = Arc::new(move |stream, from| service.accept(stream, from));
+            let socket = super::port_path(uid, &cfg.name, port);
+            // Samma port varje gång, så att exporterade filer stämmer.
+            let got = open_on(
+                &mut device,
+                socket,
+                previous.or(Some(first.saturating_add(index))),
+                first,
+                accept,
+            )?;
+            if port == super::GNMI_PORT {
+                device.gnmi = Some(got);
+            } else {
+                device.rest = Some(got);
+            }
+        }
+    }
+    Ok(device)
 }
 
 async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, state: PathBuf) {
@@ -890,7 +1162,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, stat
         open: Mutex::default(),
     });
     let mut served: BTreeMap<NodeId, Device> = BTreeMap::new();
-    let mut ports: BTreeMap<NodeId, u16> = BTreeMap::new();
+    let mut ports: BTreeMap<NodeId, Ports> = BTreeMap::new();
     let mut lab = String::new();
     let mut uid = 0;
     while let Some(Command::Set(config, reply)) = rx.recv().await {
@@ -903,12 +1175,17 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, stat
             uid = config.uid;
         }
         // Det som tagits bort eller bytt namn stängs först.
-        served.retain(|id, d| config.devices.iter().any(|c| c.node == *id && c.name == d.name));
+        served.retain(|id, d| {
+            config
+                .devices
+                .iter()
+                .any(|c| c.node == *id && c.name == d.name && kinds(c) == d.kinds)
+        });
         // Uppgiften som avbröts har kvar sin port tills den har körts.
         tokio::task::yield_now().await;
         let mut errors = Vec::new();
         *lock(&shared.broker.devices) = (config.uid, config.devices.clone());
-        for cfg in &config.devices {
+        for (index, cfg) in config.devices.iter().enumerate() {
             if let Some(d) = served.get(&cfg.node) {
                 d.cfg.send_if_modified(|c| {
                     let changed = c.as_deref() != Some(cfg);
@@ -920,9 +1197,13 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, stat
                 continue;
             }
             let id = cfg.node;
-            match serve(&shared, &config, cfg.clone(), &state, ports.get(&id).copied()) {
+            // Platsen bland enheterna med samma protokoll.
+            let before = &config.devices[..index];
+            let index = before.iter().filter(|c| c.restconf || c.gnmi).count();
+            let previous = ports.get(&id).copied().unwrap_or_default();
+            match serve(&shared, &config, cfg.clone(), &state, previous, index as u16) {
                 Ok(d) => {
-                    ports.insert(id, d.port);
+                    ports.insert(id, (d.port, d.rest, d.gnmi));
                     served.insert(id, d);
                 }
                 Err(e) => errors.push(e),
@@ -930,8 +1211,12 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, broker: Arc<Broker>, stat
         }
         // Innan svaret: den som frågar vet sedan att återkallade sessioner är slut.
         shared.broker.prune(&config.devices);
+        let pick =
+            |f: fn(&Device) -> Option<u16>| served.iter().filter_map(|(id, d)| Some((*id, f(d)?))).collect();
         let _ = reply.send(Served {
-            ports: served.iter().map(|(id, d)| (*id, d.port)).collect(),
+            ports: pick(|d| d.port),
+            rest_ports: pick(|d| d.rest),
+            gnmi_ports: pick(|d| d.gnmi),
             errors,
         });
     }
@@ -1066,6 +1351,7 @@ enum Job {
     /// `scp -f` eller `-t` (klienten skickar).
     Scp(bool, scp::Name),
     Sftp,
+    Netconf,
     /// Ett fel att skriva ut och avsluta med.
     Refuse(String),
 }
@@ -1093,7 +1379,11 @@ impl Connection {
         let mut cli = Cli::new(broker.clone(), by.clone(), privilege, enable_secret.clone());
         cli.set_rows(self.rows);
         let alive = broker.clone();
-        let forward = matches!(job, Job::Shell | Job::Scp(..) | Job::Sftp);
+        let forward = matches!(job, Job::Shell | Job::Scp(..) | Job::Sftp | Job::Netconf);
+        let kill = match job {
+            Job::Netconf => broker.netconf_session(session),
+            _ => Arc::default(),
+        };
         let files = CliFiles {
             broker: broker.clone(),
             by,
@@ -1147,19 +1437,45 @@ impl Connection {
                 }
                 0
             }),
+            Job::Netconf => {
+                let client = (broker.clone(), files.by, privilege);
+                Box::new(move |input, out| {
+                    let (broker, by, privilege) = client;
+                    let mut netconf = netconf::Session::new(Client {
+                        host: broker.as_ref(),
+                        by,
+                        privilege,
+                        protocol: "netconf",
+                    });
+                    out(netconf.greeting());
+                    while let Some(data) = input() {
+                        if !broker.alive(session) || !netconf.feed(&data, out) {
+                            break;
+                        }
+                    }
+                    0
+                })
+            }
             Job::Refuse(message) => Box::new(move |_, out| {
                 out(format!("\u{1}{message}\n").into_bytes());
                 1
             }),
         };
-        tokio::spawn(pipe(channel, work, forward, broker, session));
+        tokio::spawn(pipe(channel, work, forward, broker, session, kill));
         true
     }
 }
 
 /// Kopplar kanalen till [`Work`]. Arbetet görs i en egen tråd, eftersom
 /// avläsningar och ändringar får ta tid.
-async fn pipe(channel: Channel<Msg>, work: Work, forward: bool, broker: Arc<Broker>, session: u64) {
+async fn pipe(
+    channel: Channel<Msg>,
+    work: Work,
+    forward: bool,
+    broker: Arc<Broker>,
+    session: u64,
+    kill: Arc<tokio::sync::Notify>,
+) {
     let (mut read, write) = channel.split();
     let (input, mut lines) = mpsc::channel::<Vec<u8>>(8);
     let (output, mut printed) = mpsc::channel::<Vec<u8>>(8);
@@ -1188,7 +1504,12 @@ async fn pipe(channel: Channel<Msg>, work: Work, forward: bool, broker: Arc<Brok
     };
     let receive = async {
         let input = input;
-        while let Some(msg) = read.wait().await {
+        loop {
+            let msg = tokio::select! {
+                msg = read.wait() => msg,
+                () = kill.notified() => None,
+            };
+            let Some(msg) = msg else { break };
             match msg {
                 ChannelMsg::Data { data } if forward => {
                     broker.touch(session);
@@ -1333,9 +1654,16 @@ fn key_user<'a>(users: &'a [SshUser], name: &str, key: &PublicKey) -> Option<&'a
 }
 
 impl Connection {
+    /// `transport input ssh`: en enhet med bara NETCONF har inget skal.
+    fn shell_allowed(&self) -> bool {
+        self.door.cfg.borrow().as_deref().is_some_and(|c| c.ssh)
+    }
+
     /// `ip scp server enable` och nivå 15.
     fn scp_allowed(&self) -> bool {
-        self.privilege >= 15 && self.door.cfg.borrow().as_deref().is_some_and(|c| c.scp)
+        self.shell_allowed()
+            && self.privilege >= 15
+            && self.door.cfg.borrow().as_deref().is_some_and(|c| c.scp)
     }
 
     /// Prövar inloggningen. Frågor till en server får ta tid utan att hålla
@@ -1498,7 +1826,7 @@ impl Handler for Connection {
         channel: ChannelId,
         session: &mut SshSession,
     ) -> Result<(), Self::Error> {
-        if self.run(Job::Shell) {
+        if self.shell_allowed() && self.run(Job::Shell) {
             session.channel_success(channel)
         } else {
             session.channel_failure(channel)
@@ -1512,6 +1840,9 @@ impl Handler for Connection {
         session: &mut SshSession,
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(&data[..data.len().min(4096)]).into_owned();
+        if !self.shell_allowed() {
+            return session.channel_failure(channel);
+        }
         let job = match scp::command(&command) {
             None => Job::Exec(command),
             Some(_) if !self.scp_allowed() => {
@@ -1543,7 +1874,13 @@ impl Handler for Connection {
         name: &str,
         session: &mut SshSession,
     ) -> Result<(), Self::Error> {
-        if name == "sftp" && self.scp_allowed() && self.run(Job::Sftp) {
+        let netconf = self.door.cfg.borrow().as_deref().is_some_and(|c| c.netconf);
+        let job = match name {
+            "netconf" if netconf => Some(Job::Netconf),
+            "sftp" if self.scp_allowed() => Some(Job::Sftp),
+            _ => None,
+        };
+        if job.is_some_and(|j| self.run(j)) {
             session.channel_success(channel)
         } else {
             session.channel_failure(channel)

@@ -738,7 +738,7 @@
 "gästens adresser": "guest addresses",
 "gästens gateway": "guest gateway",
 "gått ner": "gone down",
-"gör RADIUS-serverns och IPsec-gatewayernas certifikat": "creates the certificates of the RADIUS server and IPsec gateways",
+"gör certifikat för RADIUS, IPsec, RESTCONF och gNMI": "creates certificates for RADIUS, IPsec, RESTCONF and gNMI",
 "hastighetstestet mellan två enheter (version 3.12 eller nyare)": "the speed test between two devices (version 3.12 or later)",
 "hoppade över: {m}": "skipped: {m}",
 "hälsokontroll {}": "health check {}",

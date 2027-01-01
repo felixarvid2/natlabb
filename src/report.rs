@@ -1629,8 +1629,15 @@ fn routing(o: &mut String, t: &Topology) {
             if n.ssh.aaa.remote_login() {
                 users.push(format!("AAA: {}", n.ssh.aaa.login.join(" ")));
             }
-            if n.ssh.scp {
-                users.push("scp".into());
+            for (on, name) in [
+                (n.ssh.scp, "scp"),
+                (n.ssh.netconf, "NETCONF"),
+                (n.ssh.restconf, "RESTCONF"),
+                (n.ssh.gnmi, "gNMI"),
+            ] {
+                if on {
+                    users.push(name.into());
+                }
             }
             vec![n.name.clone(), users.join(", ")]
         })

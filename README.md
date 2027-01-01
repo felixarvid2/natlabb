@@ -2239,6 +2239,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | natatkomst | Nätåtkomst efter användare: två datorer med 802.1X i var sitt VLAN, en skrivare med MAC-inloggning och en okänd dator i gäst-VLAN, se [Nätåtkomst efter användare](#nätåtkomst-efter-användare) |
 | aaa | Administratörsinloggning med TACACS+: två routrar, en administratörsdator och en TACACS+-server med grupperna admin och drift (drift får bara `show`), se [Inloggning mot TACACS+ och RADIUS](#inloggning-mot-tacacs-och-radius) |
+| automation | Automation med NETCONF och RESTCONF: två routrar och en switch med `netconf-yang`, `restconf` och `gnxi`, se [NETCONF, RESTCONF och gNMI](#netconf-restconf-och-gnmi) |
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
@@ -2603,6 +2604,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no key-string` | ssh-pubkey-user | båda | Ta bort användarens nycklar |
 | `ip scp server enable` | config | båda | scp av running-config |
 | `no ip scp server enable` | config | båda | Ingen scp |
+| `netconf-yang` | config | båda | NETCONF över SSH |
+| `no netconf-yang` | config | båda | Ingen NETCONF |
+| `restconf` | config | båda | RESTCONF över HTTPS |
+| `no restconf` | config | båda | Ingen RESTCONF |
+| `gnxi` | config | båda | gNMI med TLS |
+| `no gnxi` | config | båda | Ingen gNMI |
 | `aaa new-model` | config | båda | Slå på AAA |
 | `no aaa new-model` | config | båda | Stäng av AAA och ta bort dess inställningar |
 | `tacacs server <name>` | config | båda | En TACACS+-server |
@@ -2884,11 +2891,57 @@ Mallen **Administratörsinloggning med TACACS+** (`aaa`) visar allt: två routra
 
 Varje kommando i en SSH-session loggas med tid, enhet, användare, adress, kommando, om det tilläts och hur det gick. Lösenord och nycklar maskeras (`username anna secret ***`), också i rader som inte gick att tolka. Loggen visas i fönstret **Kommandologg** (knappen i SSH-delen av inspektorn, med sökning) och med `show accounting` i sessionen, sparas per labb i Nätlabbs tillståndskatalog (0600, högst 2000 poster och 1 MiB) och skickas till enhetens loggserver och, med `aaa accounting`, till TACACS+-servern (`accounting.log`). Loggen förs av Nätlabb: den gäller SSH, inte kommandoraden i fönstret, och skyddar inte mot den som själv sköter datorn.
 
+### NETCONF, RESTCONF och gNMI
+
+Routrar och switchar kan också styras med maskinläsbara protokoll. Alla tre är avstängda tills du slår på dem, per enhet, i inspektorns SSH-del eller på kommandoraden:
+
+```
+username admin privilege 15 secret ETT-BRA-LOSENORD
+netconf-yang
+restconf
+gnxi
+```
+
+| Protokoll | I labbet | Från den egna datorn | Klienter som provats |
+| --- | --- | --- | --- |
+| NETCONF (RFC 6241/6242) | port 830, och SSH-port 22 med subsystemet `netconf` | samma port som SSH (från 2201) | ncclient |
+| RESTCONF (RFC 8040, JSON) | HTTPS på port 443 | från 8443 | curl, Terraform |
+| gNMI 0.10 (gRPC, TLS) | port 9339 | från 9339 | pygnmi |
+
+Inspektorn visar portarna, och `sudo natlabb ssh-server FIL` skriver ut dem. Mallen **Automation med NETCONF och RESTCONF** (`automation`) har allt påslaget.
+
+**Datamodellen** är densamma för alla tre, en liten del av IETF:s modeller med två egna för det som saknas: `ietf-system` (värdnamn), `ietf-interfaces` med `ietf-ip` (beskrivning, uppe/nere, IPv4 och IPv6, räknare), `natlabb-vlans` (VLAN och switchportar, på switchar) och `natlabb-routing` (statiska rutter). Det är inte hela modellerna: gränssnitt skapas genom att dra en kabel, och inga SVI:er eller delgränssnitt kan ändras den här vägen.
+
+```
+curl -k -u admin:LOSENORD https://10.80.0.1/restconf/data/ietf-interfaces:interfaces
+curl -k -u admin:LOSENORD -X PATCH -H 'Content-Type: application/yang-data+json' \
+  -d '{"ietf-interfaces:interface":[{"name":"eth1","enabled":false}]}' \
+  'https://10.80.0.1/restconf/data/ietf-interfaces:interfaces/interface=eth1'
+```
+
+NETCONF har bara datalagret `running` (inget `candidate`), `edit-config` med `merge`, `replace`, `create`, `delete` och `remove`, `lock`, `validate`, `close-session` och `kill-session`, och subträdsfilter. gNMI har `Capabilities`, `Get`, `Set` och `Subscribe` (ONCE och SAMPLE/STREAM, minst en sekund mellan mätningarna); ON_CHANGE och POLL saknas, liksom kodningen PROTO.
+
+**Ändringar** går samma väg som i SSH-sessionen: in i ritningen och ut i det byggda nätet, med samma behörighet (skrivning kräver nivå 15), samma AAA (TACACS+ och RADIUS, även kommandoauktorisation), samma godkännanden och samma kommandologg, där varje ändring står som den kommandorad den motsvarar. Hemligheter lämnas aldrig ut: modellen har inga.
+
+**Certifikat.** Varje enhet får ett eget egensignerat certifikat för 127.0.0.1 och sina adresser, i Nätlabbs tillståndskatalog. Labbets CA används inte, eftersom dess privata nyckel aldrig sparas. Certifikatet behålls mellan starter, så det som exporterats till Terraform fortsätter gälla.
+
+**Skydd.** Samma relä och samma tak som för SSH: protokollen tolkas i Nätlabbs vanliga process, aldrig som root. Meddelanden är högst 256 KiB, XML tas utan DTD och entiteter, och antalet sessioner, anrop, noder och prenumerationer har tak.
+
+**Terraform och OpenTofu.** **Arkiv, Exportera Terraform…** (eller `natlabb terraform LABB KATALOG`) skriver en `main.tf` för enheterna med RESTCONF, med deras certifikat i `certs/`. Den använder providern [`magodo/restful`](https://registry.terraform.io/providers/magodo/restful) 0.26.0, som är allmän: de providrar som är byggda för Ciscos YANG-modeller passar inte här, och den här jämför bara fälten som står i filen och prövar certifikatet. Lösenordet står aldrig i filen:
+
+```
+export TF_VAR_password=...
+terraform init && terraform apply
+```
+
+Nätet ska vara byggt och servern igång. `destroy` tar bara bort resurserna ur Terraform; enheterna behåller adresser och rutter. Nätlabb installerar inte Terraform. Byter en enhet port (de delas ut i ordning) går det att ändra med variablerna `port_NAMN`.
+
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat, automation)
 natlabb check FIL                    # kontrollerar en topologifil
+natlabb terraform FIL KATALOG        # main.tf för enheterna med restconf på
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
 sudo natlabb test FIL [--ritning]    # kör labbtesterna (utgångskod 0, 1 eller 2)
 sudo natlabb faulttest FIL --fel F --mellan A,B   # inför ett fel, mät avbrottet, återställ

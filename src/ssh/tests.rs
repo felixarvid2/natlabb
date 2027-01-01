@@ -516,6 +516,11 @@ fn servern_tar_emot_losenord_och_nekar_resten() {
         enable_secret: String::new(),
         scp: true,
         aaa: Default::default(),
+        ssh: true,
+        netconf: false,
+        restconf: false,
+        gnmi: false,
+        addresses: Vec::new(),
     };
     let config = Config {
         lab: "test".into(),
@@ -1052,6 +1057,11 @@ fn nyckel_scp_och_logg_mot_servern() {
         enable_secret: String::new(),
         scp: true,
         aaa: Default::default(),
+        ssh: true,
+        netconf: false,
+        restconf: false,
+        gnmi: false,
+        addresses: Vec::new(),
     };
     let config = Config {
         lab: "test".into(),
@@ -1347,4 +1357,60 @@ fn aaa_och_nycklar_pa_kommandoraden_och_runt_running_config() {
         built: None,
     };
     assert!(s.execute(ctx, "-----BEGIN OPENSSH PRIVATE KEY-----").is_err());
+}
+
+#[test]
+fn relaet_for_netconf_restconf_och_gnmi() {
+    let mut t = (crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "automation")
+        .unwrap()
+        .build)();
+    let up = plan::diff_plan(&Topology::default(), &t, &opts());
+    for c in up.cmds() {
+        crate::allow::check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+    }
+    let v = lines(&up);
+    assert!(
+        v.iter()
+            .any(|l| l.contains(RELAY_COMMAND) && l.ends_with("r1 1000 22,443,830,9339")),
+        "{v:?}"
+    );
+
+    // Bara SSH: samma argument som förut, så att gamla filer planeras likadant.
+    for n in &mut t.nodes {
+        (n.ssh.netconf, n.ssh.restconf, n.ssh.gnmi) = (false, false, false);
+    }
+    let old = lines(&plan::diff_plan(&Topology::default(), &t, &opts()));
+    assert!(
+        old.iter()
+            .any(|l| l.contains(RELAY_COMMAND) && l.ends_with("r1 1000")),
+        "{old:?}"
+    );
+
+    let dir = relay_dir("r1");
+    let relay = |ports: &str| {
+        let argv: Vec<String> = [
+            "ip",
+            "netns",
+            "exec",
+            "r1",
+            &crate::rstpd::exe(),
+            RELAY_COMMAND,
+            &dir,
+            "r1",
+            "1000",
+            ports,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        crate::allow::check(&argv).is_ok()
+    };
+    for good in ["443", "22,830", "22,443,830,9339"] {
+        assert!(relay(good), "{good}");
+    }
+    for bad in ["", "22", "80", "443,443", "443,", "443 830", "0443", "1-65535"] {
+        assert!(!relay(bad), "{bad}");
+    }
 }

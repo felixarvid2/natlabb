@@ -47,6 +47,15 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc", "zero
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1"
 
+# TLS för RESTCONF och gNMI (se src/prognat).
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+# gRPC (HTTP/2) för gNMI; protobuf-kodningen är handskriven (src/prognat/proto.rs).
+h2 = "0.4"
+http = "1"
+bytes = "1"
+# HTTP/1.1-huvudet i RESTCONF. Finns redan i trädet genom ureq.
+httparse = "1"
+
 [dev-dependencies]
 
 # Nyckelhärledningen är orimligt långsam utan optimering.

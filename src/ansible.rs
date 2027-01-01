@@ -842,8 +842,11 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
-        if std::mem::take(&mut n.ssh).enabled {
-            skipped.push(format!("{}: SSH-servern (körs bara i Nätlabb)", n.name));
+        if crate::ssh::wanted(&std::mem::take(&mut n.ssh)) {
+            skipped.push(format!(
+                "{}: SSH, NETCONF, RESTCONF och gNMI (körs bara i Nätlabb)",
+                n.name
+            ));
         }
         if n.flow_export.take().is_some() {
             skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));

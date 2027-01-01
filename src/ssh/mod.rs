@@ -73,9 +73,60 @@ pub fn supported(kind: NodeKind) -> bool {
     crate::ios::has_cli(kind)
 }
 
-/// Är SSH på, med någon som får logga in (här eller på en AAA-server)?
+/// Porten för NETCONF, RESTCONF och gNMI på enhetens adresser.
+pub const NETCONF_PORT: u16 = 830;
+pub const RESTCONF_PORT: u16 = 443;
+pub const GNMI_PORT: u16 = 9339;
+/// Första porten på 127.0.0.1 för RESTCONF och gNMI.
+pub const FIRST_REST_PORT: u16 = 8443;
+pub const FIRST_GNMI_PORT: u16 = 9339;
+
+/// Är någon tjänst på: SSH, NETCONF, RESTCONF eller gNMI?
+pub fn wanted(s: &Ssh) -> bool {
+    s.enabled || s.netconf || s.restconf || s.gnmi
+}
+
+/// Är något på, med någon som får logga in (här eller på en AAA-server)?
 pub fn active(n: &Node) -> bool {
-    supported(n.kind) && n.ssh.enabled && (!n.ssh.users.is_empty() || n.ssh.aaa.remote_login())
+    supported(n.kind) && wanted(&n.ssh) && (!n.ssh.users.is_empty() || n.ssh.aaa.remote_login())
+}
+
+/// Portarna i enhetens namnrymd.
+pub fn ports(s: &Ssh) -> Vec<u16> {
+    [
+        (s.enabled, 22),
+        (s.restconf, RESTCONF_PORT),
+        (s.netconf, NETCONF_PORT),
+        (s.gnmi, GNMI_PORT),
+    ]
+    .into_iter()
+    .filter_map(|(on, p)| on.then_some(p))
+    .collect()
+}
+
+/// Uttagets ändelse för det protokoll porten har. NETCONF går genom SSH.
+pub fn port_socket(port: u16) -> &'static str {
+    match port {
+        RESTCONF_PORT => "rest",
+        GNMI_PORT => "gnmi",
+        _ => "sock",
+    }
+}
+
+/// Portlistan i reläets argument (`22,443`). `None` är bara port 22.
+fn port_argument(s: &str) -> Option<Vec<u16>> {
+    let ports = s
+        .split(',')
+        .map(|p| {
+            [22, RESTCONF_PORT, NETCONF_PORT, GNMI_PORT]
+                .into_iter()
+                .find(|k| k.to_string() == p)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut unique = ports.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    (unique.len() == ports.len() && ports != [22]).then_some(ports)
 }
 
 /// Vem reläet körs som: användaren bakom programmet, aldrig root.
@@ -88,7 +139,12 @@ pub fn socket_dir(uid: u32) -> String {
 }
 
 pub fn socket_path(uid: u32, device: &str) -> String {
-    format!("{}/{device}.sock", socket_dir(uid))
+    port_path(uid, device, 22)
+}
+
+/// Uttaget för det reläet tar emot på `port`.
+pub fn port_path(uid: u32, device: &str, port: u16) -> String {
+    format!("{}/{device}.{}", socket_dir(uid), port_socket(port))
 }
 
 pub fn relay_dir(node: &str) -> String {
@@ -155,32 +211,43 @@ pub fn setups(t: &Topology, owner: Option<u32>) -> Vec<Setup> {
         .filter(|n| name_ok(&n.name))
         .filter_map(|n| {
             let device = t.node(target_of(t, n.id)?)?;
-            name_ok(&device.name).then(|| Setup {
+            if !name_ok(&device.name) {
+                return None;
+            }
+            let mut start = vec![
+                crate::rstpd::exe(),
+                RELAY_COMMAND.into(),
+                relay_dir(&n.name),
+                device.name.clone(),
+                uid.to_string(),
+            ];
+            let listen = ports(&device.ssh);
+            if listen != [22] {
+                let list: Vec<String> = listen.iter().map(u16::to_string).collect();
+                start.push(list.join(","));
+            }
+            Some(Setup {
                 node: n.id,
                 name: n.name.clone(),
-                start: vec![
-                    crate::rstpd::exe(),
-                    RELAY_COMMAND.into(),
-                    relay_dir(&n.name),
-                    device.name.clone(),
-                    uid.to_string(),
-                ],
+                start,
             })
         })
         .collect()
 }
 
-/// Katalogen, enheten och uid i reläets argument.
-pub fn relay_args(args: &[String]) -> Option<(&str, &str, u32)> {
-    let [dir, device, uid] = args else {
-        return None;
+/// Katalogen, enheten, uid och portarna i reläets argument.
+pub fn relay_args(args: &[String]) -> Option<(&str, &str, u32, Vec<u16>)> {
+    let (dir, device, uid, ports) = match args {
+        [dir, device, uid] => (dir, device, uid, vec![22]),
+        [dir, device, uid, ports] => (dir, device, uid, port_argument(ports)?),
+        _ => return None,
     };
     let node = dir
         .strip_prefix(crate::services::RUN_DIR)?
         .strip_prefix('/')?
         .strip_suffix("/ssh")?;
     let uid: u32 = uid.parse().ok()?;
-    (name_ok(node) && name_ok(device) && uid != 0 && uid != u32::MAX).then_some((dir, device, uid))
+    (name_ok(node) && name_ok(device) && uid != 0 && uid != u32::MAX).then_some((dir, device, uid, ports))
 }
 
 pub fn aaa_relay_dir(node: &str) -> String {
@@ -396,7 +463,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
     for n in t.nodes.iter().filter(|n| !n.ssh.is_empty()) {
         let mut found = Vec::new();
         check_config(n, &n.ssh, &mut found);
-        if n.ssh.enabled {
+        if wanted(&n.ssh) {
             let mut warn = |m: String| found.push((Severity::Warning, m));
             if !supported(n.kind) {
                 warn(format!(
