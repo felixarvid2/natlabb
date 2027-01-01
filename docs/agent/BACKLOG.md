@@ -1501,8 +1501,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
       kommandona skydda, oppna-skydd, utan-hemligheter och --losenordsfil. Ögonblicksbilder och det
       byggda nätets sparade tillstånd krypteras. Gränser: skyddet gäller inte det byggda nätet,
       processernas argument, loggen, exporterade skript, uppdragsfiler eller cloud-init.
-- [ ] (claimed: claude) SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
+- [x] SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
   över vem som körde vad.
+  Klart: publika nycklar per användare, `ip scp server enable` (bara running-config och startup-config),
+  egen TACACS+-server (RFC 8907) och RADIUS för administratörer, `aaa`-kommandon, kommandologg och mallen `aaa`.
+  Riktigt test i `tests/real_aaa.rs`.
 - [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
 - [x] Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
   Klart: adress, VLAN/trunk och rutt läses av i det byggda nätet, UDP mäts (DNS- och NTP-svar, syslograd i loggen, annars märkt

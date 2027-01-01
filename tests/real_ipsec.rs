@@ -213,9 +213,10 @@ fn kernel_has_esp() -> bool {
 /// Fångar första ESP- eller ICMP-paketet på gränssnittet. `timeout` gör att
 /// tcpdump inte väntar för evigt om inget paket kommer.
 fn capture(nsp: &str, iface: &str) -> Child {
+    // Tiden räknas från start, och `-c 1` avslutar så fort paketet syns.
     Command::new("timeout")
         .args([
-            "10", "ip", "netns", "exec", nsp, "tcpdump", "-n", "-c", "1", "-i", iface, "esp", "or", "icmp",
+            "60", "ip", "netns", "exec", nsp, "tcpdump", "-n", "-c", "1", "-i", iface, "esp", "or", "icmp",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

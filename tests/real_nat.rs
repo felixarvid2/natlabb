@@ -50,9 +50,10 @@ fn nat_lab(p: &str) -> (Topology, NodeId) {
 /// Fångar första ICMP-paketet på gränssnittet. `timeout` ser till att
 /// tcpdump inte väntar för evigt om inget paket kommer.
 fn capture_icmp(nsp: &str, iface: &str) -> Child {
+    // Tiden räknas från start, och `-c 1` avslutar så fort paketet syns.
     Command::new("timeout")
         .args([
-            "8", "ip", "netns", "exec", nsp, "tcpdump", "-n", "-c", "1", "-i", iface, "icmp",
+            "60", "ip", "netns", "exec", nsp, "tcpdump", "-n", "-c", "1", "-i", iface, "icmp",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

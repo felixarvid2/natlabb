@@ -136,6 +136,7 @@ catalog![
     "raguard",
     "vmsys",
     "styrning",
+    "aaa",
     "hjalp",
     "gui",
     "ord-a",

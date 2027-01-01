@@ -25,6 +25,7 @@ fn ldap_lab() -> Topology {
     s.base_dn = BASE.into();
     s.accounts = ["anna", "bo"]
         .map(|u| Account {
+            level: None,
             name: u.into(),
             full_name: if u == "anna" {
                 "Anna Öberg".into()

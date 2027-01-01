@@ -8,6 +8,7 @@
 - **Import från GNS3 och EVE-NG:** öppna projekt och exporterade arkiv i Arkiv-menyn eller med `natlabb import`. Importen hämtar och startar inget.
 - **Adressplanerare:** dela upp ett nät efter antal enheter, se allt som ändras och lägg in det med ett ångra-steg. Med kalkylator och `natlabb adressplan`.
 - **Vad händer om?:** se utan att bygga vad som slutar fungera om kablar eller enheter försvinner, och hitta enda felpunkter. Även `natlabb vad-hander-om`.
+- **Administratörsinloggning:** SSH med publika nycklar, `scp` av konfigurationen, inloggning mot TACACS+ eller RADIUS med kommandoregler, logg över vem som körde vad och mallen Administratörsinloggning med TACACS+.
 - **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 

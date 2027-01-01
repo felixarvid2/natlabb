@@ -361,6 +361,7 @@ mod tests {
             base_dn: "dc=skolan,dc=lab".into(),
             accounts: (0..20)
                 .map(|i| Account {
+                    level: None,
                     name: format!("u{i}"),
                     full_name: format!("Åsa Öberg {i}"),
                     password: "hemligt ord".into(),
