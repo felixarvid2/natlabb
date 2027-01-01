@@ -34,6 +34,7 @@ pub mod discover;
 pub mod dmvpn;
 pub mod dns;
 pub mod dnssec;
+pub mod dolda;
 pub mod dot1x;
 pub mod evpn;
 pub mod evpn_gw;
