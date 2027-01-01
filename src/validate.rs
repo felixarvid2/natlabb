@@ -163,6 +163,12 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     {
         push(&mut out, severity, Some(node), None, message);
     }
+    for (node, message) in crate::waf::problems(t) {
+        push(&mut out, Severity::Warning, Some(node), None, message);
+    }
+    for (node, message) in crate::kryptdns::problems(t) {
+        push(&mut out, Severity::Warning, Some(node), None, message);
+    }
     for (node, message) in crate::zerotrust::problems(t) {
         push(&mut out, Severity::Warning, Some(node), None, message);
     }
@@ -311,6 +317,7 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
         crate::frr::problems(t)
             .into_iter()
             .chain(crate::vrrp::problems(t))
+            .chain(crate::hsrp::problems(t))
             .chain(crate::pppoe::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,

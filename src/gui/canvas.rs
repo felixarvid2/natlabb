@@ -1746,6 +1746,26 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             let grip = vec2(r * 0.72, r * 0.72);
             painter.line_segment([c + grip, c + grip * 1.9], st);
         }
+        Appliance::Webbrandvagg => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En sköld på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let (w, h) = (s * 0.11, s * 0.13);
+            let points = [
+                c + vec2(-w, -h * 0.8),
+                c + vec2(0.0, -h),
+                c + vec2(w, -h * 0.8),
+                c + vec2(w * 0.8, h * 0.4),
+                c + vec2(0.0, h),
+                c + vec2(-w * 0.8, h * 0.4),
+                c + vec2(-w, -h * 0.8),
+            ];
+            for p in points.windows(2) {
+                painter.line_segment([p[0], p[1]], st);
+            }
+        }
         Appliance::Lastbalanserare => {
             paint_icon(painter, rect, NodeKind::Pc, color);
             let s = rect.width().min(rect.height());

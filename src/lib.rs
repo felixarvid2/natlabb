@@ -23,6 +23,8 @@ pub mod bond;
 pub mod bondwatch;
 pub mod capture;
 pub mod import;
+pub mod kryptdns;
+pub mod waf;
 /// Det gamla namnet på [`import`].
 pub use import as cisco_import;
 pub mod clab;
@@ -51,6 +53,7 @@ pub mod frr;
 pub mod gastportal;
 pub mod gre;
 pub mod helper;
+pub mod hsrp;
 pub mod i18n;
 pub mod ids;
 pub mod inspect;

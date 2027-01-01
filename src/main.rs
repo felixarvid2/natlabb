@@ -420,7 +420,7 @@ enum Command {
     ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
     ///
     /// Fel: `kabel ENHET:PORT`, `kabel A-B`, `switch NAMN`, `router NAMN` eller
-    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). keepalived kraschar
+    /// `tjanst ENHET:TJÄNST` (vrrp, hsrp, ospfd, bgpd, nginx ...). keepalived kraschar
     /// (SIGKILL) om inte `stoppa ENHET:vrrp` anges; `krascha ENHET:ospfd` kraschar
     /// en routingdemon. Felet återställs efter feltiden, även om kommandot avbryts.
     #[command(verbatim_doc_comment)]
@@ -538,6 +538,12 @@ enum Command {
     /// Intern: RSTP-tjänsten för en Linuxbrygga.
     #[command(hide = true)]
     Rstpd {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: HSRP-tjänsten för en router.
+    #[command(hide = true, name = "hsrp-vakt")]
+    HsrpVakt {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -700,6 +706,31 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Webbrandväggen: händelser och regler i det byggda nätet (kräver root).
+    Waf {
+        file: PathBuf,
+        /// Kör den fasta provlistan mot webbrandväggen.
+        #[arg(long = "prova")]
+        probe: bool,
+        /// Datorn att prova från.
+        #[arg(long = "fran", requires = "probe")]
+        from: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Krypterad DNS: valen i ritningen och vem som försökt gå förbi reglerna.
+    Kryptdns {
+        file: PathBuf,
+        /// Läs försöken på routrarna i det byggda nätet (kräver root).
+        #[arg(long = "forsok")]
+        attempts: bool,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true, name = "waf-logg")]
+    WafLogg { args: Vec<String> },
     /// Zero trust: vem får öppna vad genom åtkomstgatewayen, och vad den har
     /// beslutat i det byggda nätet (kräver root).
     Zerotrust {
@@ -2277,6 +2308,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
+            Command::HsrpVakt { args } => natlabb::hsrp::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::UdpProv { args } => natlabb::labbtest::udp::main(&args),
@@ -2337,6 +2369,14 @@ mod natlabb_cli {
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
             Command::TelefonLjud { dir, number } => natlabb::voip::phone::write_sound(&dir, &number),
+            Command::Waf {
+                file,
+                probe,
+                from,
+                json,
+            } => waf(&file, probe, from.as_deref(), json),
+            Command::Kryptdns { file, attempts, json } => kryptdns(&file, attempts, json),
+            Command::WafLogg { args } => natlabb::waf::main(&args),
             Command::Zerotrust {
                 file,
                 probe,
@@ -2590,6 +2630,89 @@ mod natlabb_cli {
         }
         Ok(())
     }
+    fn kryptdns(file: &std::path::Path, attempts: bool, json: bool) -> anyhow::Result<()> {
+        use natlabb::kryptdns;
+        let t = load_checked(file)?;
+        only_here(&t, "Krypterad DNS")?;
+        if !attempts {
+            let rows: Vec<(&str, String)> = t
+                .nodes
+                .iter()
+                .flat_map(|n| kryptdns::describe(n).into_iter().map(|d| (n.name.as_str(), d)))
+                .collect();
+            if json {
+                say!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            for (node, d) in &rows {
+                say!("{node}: {}", trl(d));
+            }
+            return Ok(());
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb kryptdns FIL --forsok");
+        }
+        let found =
+            kryptdns::read_attempts(&t, &natlabb::speedtest::run_local).map_err(anyhow::Error::msg)?;
+        if json {
+            let rows: Vec<_> = found.iter().map(|(r, a)| (r, a)).collect();
+            say!("{}", serde_json::to_string_pretty(&rows)?);
+            return Ok(());
+        }
+        if found.is_empty() {
+            say!("{}", trl("Ingen har försökt än."));
+        }
+        for (router, a) in &found {
+            say!("{router}: {}", trl(&a.line()));
+        }
+        Ok(())
+    }
+
+    fn waf(file: &std::path::Path, probe: bool, from: Option<&str>, json: bool) -> anyhow::Result<()> {
+        use natlabb::waf;
+        let t = load_checked(file)?;
+        only_here(&t, "Webbrandväggen")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb waf FIL");
+        }
+        let run = &natlabb::speedtest::run_local;
+        if probe {
+            let all = waf::probe(&t, None, from, run).map_err(anyhow::Error::msg)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&all)?);
+            } else {
+                for p in &all {
+                    say!("{}", trl(&p.line()));
+                }
+            }
+            if all.iter().any(|p| !p.ok()) {
+                bail!("Resultatet stämmer inte med inställningarna.");
+            }
+            return Ok(());
+        }
+        let events = waf::read_events(&t, 200, run).map_err(anyhow::Error::msg)?;
+        if json {
+            say!("{}", serde_json::to_string_pretty(&events)?);
+            return Ok(());
+        }
+        if events.is_empty() {
+            say!("{}", trl("Inga händelser än."));
+        }
+        for e in &events {
+            say!("{}", trl(&e.line()));
+        }
+        for (id, what, hits, stopped) in waf::stats(&events) {
+            say!(
+                "{}",
+                trf(format!(
+                    "Regel {id}: {hits} träffar, {stopped} stoppade. {}",
+                    trl(&what)
+                ))
+            );
+        }
+        Ok(())
+    }
+
     fn zerotrust(
         file: &std::path::Path,
         probe: &[String],

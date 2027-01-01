@@ -171,6 +171,15 @@ fn blocked_protocols(n: &Node, a: &Acl, iface: &str, ifaces: &[(String, Vec<Stri
     if n.ns.vrrp.iter().any(|v| v.iface == iface) && denied(Packet::proto(112, peer, multi(18))) {
         out.push("VRRP");
     }
+    // HSRP: UDP 1985 till 224.0.0.2 eller 224.0.0.102.
+    if n.ns.hsrp.iter().any(|g| {
+        g.iface == iface && {
+            let to = if g.v2 { 102 } else { 2 };
+            denied(Packet::ports(17, peer, 1985, multi(to), 1985))
+        }
+    }) {
+        out.push("HSRP");
+    }
     if n.ns.dhcp_servers.iter().any(|d| d.iface == iface)
         || n.ns
             .dhcp_relay

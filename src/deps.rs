@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 71] = [
+static TOOLS: [Tool; 74] = [
     tool(
         "ip",
         "iproute2",
@@ -271,6 +271,24 @@ static TOOLS: [Tool; 71] = [
         false,
     ),
     tool(
+        "ngx_http_modsecurity_module.so",
+        "libnginx-mod-http-modsecurity",
+        "webbrandväggen (ModSecurity i Nginx)",
+        false,
+    ),
+    tool(
+        "REQUEST-901-INITIALIZATION.conf",
+        "modsecurity-crs",
+        "webbrandväggens regler",
+        false,
+    ),
+    tool(
+        "dnsdist",
+        "dnsdist",
+        "krypterad DNS (DoT och DoH) från labbets datorer",
+        false,
+    ),
+    tool(
         "apache2",
         "apache2",
         "kör webbserver-tjänster med Apache i labben",
@@ -480,6 +498,11 @@ pub fn missing() -> Vec<&'static Tool> {
         .filter(|t| find_in_path(t.cmd).is_none())
         // FRR:s RPKI-modul är en fil i FRR:s modulkatalog, inget program.
         .filter(|t| t.cmd != crate::rpki::MODULE || !crate::rpki::module_installed())
+        // Webbrandväggens modul och regler är filer, inga program.
+        .filter(|t| !(t.cmd.starts_with("ngx_http_") && std::path::Path::new(crate::waf::MODULE).is_file()))
+        .filter(|t| {
+            !(t.cmd.starts_with("REQUEST-901") && std::path::Path::new(crate::waf::RULES_DIR).is_dir())
+        })
         // wireguard-go behövs bara om kärnan saknar WireGuard.
         .filter(|t| t.cmd != "wireguard-go" || !kernel_wg)
         .filter(|t| !engine || crate::model::Engine::from_program(t.cmd).is_none())

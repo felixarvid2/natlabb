@@ -137,6 +137,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("tjänster", !ns.services.is_empty()),
         ("dynamisk routing", !ns.routing.is_empty()),
         ("VRRP", !ns.vrrp.is_empty()),
+        ("HSRP", !ns.hsrp.is_empty()),
         ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
         ("trådlös accesspunkt", ns.ap.is_some()),
         ("GRE-tunnlar", !ns.gre.is_empty()),
@@ -166,6 +167,12 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DHCP", !ns.dhcp_servers.is_empty() || ns.dhcp_relay.is_some()),
         ("router advertisements", !ns.ra.is_empty()),
         ("namnservrar", !ns.nameservers.is_empty()),
+        (
+            "krypterad DNS",
+            !ns.dns_via.is_plain()
+                || ns.dns_policy.is_some()
+                || ns.services.iter().any(|s| s.dns_tls.is_some()),
+        ),
         (
             "tidsservrar och loggserver",
             !ns.ntp_servers.is_empty() || !ns.syslog_server.is_empty(),

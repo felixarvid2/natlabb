@@ -194,6 +194,8 @@ pub enum Appliance {
     Dns,
     /// En dator med en lastbalanserare (HAProxy som standard).
     Lastbalanserare,
+    /// En dator med en webbrandvägg (nginx med ModSecurity).
+    Webbrandvagg,
     /// En dator med en databasserver (PostgreSQL).
     Databasserver,
     /// En dator med en proxyserver (Squid som standard).
@@ -246,10 +248,11 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 27] = [
+    pub const ALL: [Appliance; 28] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
+        Appliance::Webbrandvagg,
         Appliance::Databasserver,
         Appliance::Proxyserver,
         Appliance::Epostserver,
@@ -283,6 +286,7 @@ impl Appliance {
             Appliance::Webbserver => "Webbserver",
             Appliance::Dns => "DNS-server",
             Appliance::Lastbalanserare => "Lastbalanserare",
+            Appliance::Webbrandvagg => "Webbrandvägg",
             Appliance::Databasserver => "Databasserver",
             Appliance::Proxyserver => "Proxyserver",
             Appliance::Epostserver => "E-postserver",
@@ -328,6 +332,11 @@ impl Appliance {
                 "dator som delar trafiken",
                 "En dator med en lastbalanserare (HAProxy eller Nginx) som delar trafiken mellan \
                  webbservrarna i labbet. Välj backends i egenskapspanelen",
+            ),
+            Appliance::Webbrandvagg => (
+                "dator som skyddar webben",
+                "En dator med en webbrandvägg (nginx med ModSecurity) framför webbservrarna i labbet. \
+                 Välj servrarna i egenskapspanelen och prova med fönstret Webbrandvägg",
             ),
             Appliance::Databasserver => (
                 "dator med databas",
@@ -462,6 +471,7 @@ impl Appliance {
             | Appliance::Webbserver
             | Appliance::Dns
             | Appliance::Lastbalanserare
+            | Appliance::Webbrandvagg
             | Appliance::Databasserver
             | Appliance::Proxyserver
             | Appliance::Overvakning
@@ -542,6 +552,12 @@ impl Appliance {
             Appliance::Dns => n.ns.services.push(Service {
                 kind: ServiceKind::Dns,
                 engine: ServiceEngine::Bind9,
+                ..Service::default()
+            }),
+            Appliance::Webbrandvagg => n.ns.services.push(Service {
+                kind: ServiceKind::Waf,
+                engine: ServiceEngine::Nginx,
+                waf: Some(Default::default()),
                 ..Service::default()
             }),
             Appliance::Lastbalanserare => n.ns.services.push(Service {
@@ -756,10 +772,12 @@ pub enum ServiceKind {
     Mqtt,
     /// Nätlabbs TACACS+-server (se `crate::aaa`).
     Tacacs,
+    /// En webbrandvägg (nginx med ModSecurity, se `crate::waf`).
+    Waf,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 23] = [
+    pub const ALL: [ServiceKind; 24] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -783,6 +801,7 @@ impl ServiceKind {
         ServiceKind::Prometheus,
         ServiceKind::Mqtt,
         ServiceKind::Tacacs,
+        ServiceKind::Waf,
     ];
 
     pub fn label(self) -> &'static str {
@@ -810,6 +829,7 @@ impl ServiceKind {
             ServiceKind::Prometheus => "Prometheus-servern",
             ServiceKind::Mqtt => "MQTT-mäklaren",
             ServiceKind::Tacacs => "TACACS+-servern",
+            ServiceKind::Waf => "webbrandväggen",
         }
     }
 
@@ -817,7 +837,7 @@ impl ServiceKind {
     /// standardmotorn för en VPN-gateway och lyssnar på 51820.
     pub fn port(self) -> u16 {
         match self {
-            ServiceKind::Web | ServiceKind::Balancer => 80,
+            ServiceKind::Web | ServiceKind::Balancer | ServiceKind::Waf => 80,
             ServiceKind::Dns => 53,
             ServiceKind::Database => 5432,
             ServiceKind::Proxy => 3128,
@@ -1167,7 +1187,7 @@ impl ServiceEngine {
         match self {
             ServiceEngine::Nginx => matches!(
                 kind,
-                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::AccessGateway
+                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::AccessGateway | ServiceKind::Waf
             ),
             ServiceEngine::Apache => kind == ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
@@ -1730,6 +1750,12 @@ pub struct Service {
     /// Åtkomstgatewayens användare och program, se `crate::zerotrust`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zt: Option<Box<crate::zerotrust::ZtConfig>>,
+    /// Webbrandväggens inställningar (se `crate::waf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waf: Option<Box<crate::waf::WafConfig>>,
+    /// DNS-serverns DoT, DoH och kanariedomän (se `crate::kryptdns`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_tls: Option<Box<crate::kryptdns::DnsTls>>,
     /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_rules: Vec<crate::siem::Rule>,
@@ -1791,6 +1817,8 @@ impl Default for Service {
             dnssec_broken: false,
             dnssec_validate: false,
             zt: None,
+            waf: None,
+            dns_tls: None,
             siem_rules: Vec::new(),
             prometheus: Default::default(),
         }
@@ -2161,6 +2189,12 @@ pub struct NsConfig {
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nameservers: Vec<String>,
+    /// Hur namnservrarna frågas: vanlig DNS, DoT eller DoH (se `crate::kryptdns`).
+    #[serde(default, skip_serializing_if = "crate::kryptdns::DnsVia::is_plain")]
+    pub dns_via: crate::kryptdns::DnsVia,
+    /// Routerns regler för DNS: spärr och omstyrning (se `crate::kryptdns`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_policy: Option<Box<crate::kryptdns::DnsPolicy>>,
     /// Tidsservrar (IPv4) noden synkar mot med en egen `chronyd`, som aldrig
     /// ändrar klockan. Se `crate::ntp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2182,6 +2216,9 @@ pub struct NsConfig {
     /// Virtuella gatewayadresser med VRRP (keepalived), se `crate::vrrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrrp: Vec<crate::vrrp::VrrpInstance>,
+    /// Virtuella gatewayadresser med HSRP, se `crate::hsrp`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hsrp: Vec<crate::hsrp::HsrpGroup>,
     /// PPPoE-uppringning (kundrouter), se `crate::pppoe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pppoe: Option<crate::pppoe::PppoeClient>,
@@ -2340,12 +2377,15 @@ impl Default for NsConfig {
             ra: Vec::new(),
             portals: Vec::new(),
             nameservers: Vec::new(),
+            dns_via: Default::default(),
+            dns_policy: None,
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
             syslog_tcp: false,
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            hsrp: Vec::new(),
             vrfs: Vec::new(),
             wan: None,
             policy: Vec::new(),

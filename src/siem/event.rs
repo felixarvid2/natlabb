@@ -455,6 +455,23 @@ fn access(msg: &str, e: &mut Event) -> bool {
     true
 }
 
+/// Webbrandväggens händelser (`waf.log`, en JSON-rad var).
+fn webbrandvagg(msg: &str, e: &mut Event) -> bool {
+    let Some(w) = crate::waf::parse_events(msg).pop() else {
+        return false;
+    };
+    e.source = Source::Web;
+    e.src = address(&w.klient);
+    e.dport = 80;
+    (e.kind, e.severity) = if w.blockerad {
+        (Kind::Denied, Severity::Medium)
+    } else {
+        (Kind::Alert, Severity::Low)
+    };
+    e.text = format!("{} {} regel {}: {}", w.metod, w.sokvag, w.regel, w.vad);
+    true
+}
+
 /// dnsmasqs `DHCPACK(eth0) adress mac namn`.
 fn dhcp(msg: &str, e: &mut Event) -> bool {
     let Some((_, rest)) = msg.split_once("DHCPACK(") else {
@@ -554,6 +571,7 @@ pub fn parse(line: &str, from: IpAddr, ms: u64) -> Option<Event> {
             }
             e.source == Source::Login
         }
+        t if t.ends_with("-waf") => webbrandvagg(msg, &mut e),
         t if t.ends_with("-access") => access(msg, &mut e),
         _ => password(msg, &mut e),
     };

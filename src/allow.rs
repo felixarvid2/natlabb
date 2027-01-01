@@ -311,6 +311,7 @@ fn base64_ok(s: &str) -> R {
 /// En fil DNS-skriptet får skriva: konfigurationen eller en zonfil.
 fn dns_file_ok(name: &str) -> bool {
     name == "service.conf"
+        || name == crate::kryptdns::CANARY_FILE
         || name
             .strip_prefix("zones/")
             .and_then(|r| r.strip_suffix(".zone"))
@@ -377,7 +378,9 @@ fn pid_path_ok(p: &str) -> bool {
     (run_path_ok(p)
         || crate::dhclient::path_ok(p, ".pid")
         || crate::services::path_ok(p)
-        || crate::services::bind_path_ok(p))
+        || crate::services::bind_path_ok(p)
+        || p.strip_suffix("/service.pid")
+            .is_some_and(crate::kryptdns::dir_ok))
         && p.ends_with(".pid")
 }
 
@@ -551,6 +554,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         if argv.get(1).is_some_and(|c| c == crate::vmsys::COMMAND) {
             return vmsys(&argv[2..]);
         }
+        // Webbrandväggens logg-program (se `crate::waf`).
+        if argv.get(1).is_some_and(|c| c == crate::waf::LOG_COMMAND) {
+            return if ctx.in_ns && crate::waf::log_args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("logg-programmet tar webbrandväggens katalog".into())
+            };
+        }
         // SIEM:ets insamlare och loggkällor (se `crate::siem`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -625,6 +636,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Ok(())
             } else {
                 Err("flödesprogrammen tar bara planens argument".into())
+            };
+        }
+        if argv.get(1).is_some_and(|c| c == crate::hsrp::COMMAND) {
+            // Tjänsten startas i en nods namnrymd, aldrig på datorn själv.
+            let ok = crate::hsrp::args_ok(&argv[2..]) && (ctx.in_ns || argv[2] == "stop");
+            return if ok {
+                Ok(())
+            } else {
+                Err("HSRP-tjänsten tar bara planens argument".into())
             };
         }
         let ok = !ctx.in_ns
@@ -788,7 +808,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // Bind9:s logg ligger under /var/cache/bind/natlabb.
             [p] if run_path_ok(p)
                 || crate::services::path_ok(p)
-                || crate::services::bind_path_ok(p) =>
+                || crate::services::bind_path_ok(p)
+                || p.strip_suffix("/state.json").is_some_and(crate::hsrp::dir_ok) =>
             {
                 Ok(())
             }
@@ -1967,6 +1988,18 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
         }
+        // ARP och avsändarkontroll per gränssnitt (HSRP:s virtuella adress),
+        // bara i en namnrymd.
+        if let Some(rest) = k.strip_prefix("net/ipv4/conf/") {
+            match rest.split_once('/') {
+                Some((ifc, "arp_ignore" | "arp_announce" | "arp_notify" | "rp_filter"))
+                    if ctx.in_ns && name_ok(ifc) && !matches!(ifc, "." | "..") =>
+                {
+                    continue;
+                }
+                _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
+            }
+        }
         // MPLS: bara antalet etiketter och indata på ett kort, i en namnrymd.
         if k.starts_with("net/mpls/") || k.starts_with("net.mpls.") {
             let input = k
@@ -2538,7 +2571,8 @@ fn lab_pki(rest: &[String]) -> R {
             && crate::zerotrust::store_ok(&w[0])
             && crate::zerotrust::ident_ok(&w[2]);
         if !client
-            && (!crate::services::dir_ok(&w[0])
+            // Bind9 med DoT eller DoH har sin katalog under `BIND_DIR`.
+            && (!(crate::services::dir_ok(&w[0]) || crate::services::bind_dir_ok(&w[0]))
                 || !crate::webcert::state_ok(&w[1])
                 || !crate::webcert::sans_ok(&w[2]))
         {
@@ -2600,6 +2634,8 @@ fn rm(args: &[String]) -> R {
                     || crate::frr::dir_ok(d)
                     || d == crate::vrrp::RUN_DIR
                     || crate::vrrp::dir_ok(d)
+                    || d == crate::hsrp::RUN_DIR
+                    || crate::hsrp::dir_ok(d)
                     || d == crate::wan::RUN_DIR
                     || crate::wan::dir_ok(d)
                     || d == crate::pppoe::RUN_DIR
@@ -2611,6 +2647,7 @@ fn rm(args: &[String]) -> R {
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
+                    || crate::kryptdns::dir_ok(d)
                     || d == crate::webcert::CA_DIR
                     || d == crate::zerotrust::CLIENT_DIR
                     || crate::pxe::node_dir_ok(d)
@@ -2719,6 +2756,14 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
                 protect(ctx, dev, "tc filter add")?;
             }
             Ok(())
+        }
+        // HSRP: trafiken till den virtuella MAC-adressen in på det riktiga kortet.
+        ["filter", "add", "dev", from, middle @ .., to]
+            if middle == crate::hsrp::REDIRECT
+                && from.strip_prefix("hsrp").is_some_and(|n| n.parse::<u8>().is_ok()) =>
+        {
+            need_ns(ctx, "tc")?;
+            need_name("Gränssnittet", to)
         }
         // Portspeglingen: kopior från en ports ingång eller utgång.
         [
@@ -3040,6 +3085,9 @@ enum Script {
     NtpShow,
     ZtSetup,
     ZtStart,
+    WafSetup,
+    WafStart,
+    DnsForward,
     ZtProtect,
     SyslogSetup,
     SyslogStart,
@@ -3077,6 +3125,7 @@ enum Script {
     FrrStop,
     FrrShow,
     VrrpSetup,
+    HsrpSetup,
     VrrpStart,
     VrrpStop,
     VrrpShow,
@@ -3351,6 +3400,24 @@ fn scripts() -> &'static [(String, Script)] {
             Script::ZtStart,
         );
         add(
+            ["sh", "-c", crate::kryptdns::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::DnsForward,
+        );
+        add(
+            ["sh", "-c", crate::waf::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::WafSetup,
+        );
+        add(
+            ["sh", "-c", crate::waf::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::WafStart,
+        );
+        add(
             ["sh", "-c", crate::zerotrust::protect_script()]
                 .map(String::from)
                 .to_vec(),
@@ -3494,6 +3561,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::dmvpn::dmvpn_script(), Script::FrrShow),
             (crate::dmvpn::nhrp6_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
+            (crate::hsrp::setup_script(), Script::HsrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
             (crate::vrrp::show_script(), Script::VrrpShow),
@@ -4692,6 +4760,20 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             [n, dir] if n == crate::zerotrust::START_NAME && crate::services::dir_ok(dir) => Ok(()),
             _ => Err("åtkomstgatewayens startskript tar tjänstekatalogen".into()),
         },
+        Script::WafSetup => match rest {
+            [n, args @ ..] if n == crate::waf::SETUP_NAME && crate::waf::setup_args_ok(args) => Ok(()),
+            _ => Err("webbrandväggens skript tar tjänstekatalogen och två filer".into()),
+        },
+        Script::DnsForward => match rest {
+            [n, args @ ..] if n == crate::kryptdns::FWD_NAME && crate::kryptdns::start_args_ok(args) => {
+                Ok(())
+            }
+            _ => Err("vidarebefordrarens skript tar sin katalog och en konfiguration".into()),
+        },
+        Script::WafStart => match rest {
+            [n, dir] if n == crate::waf::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("webbrandväggens startskript tar tjänstekatalogen".into()),
+        },
         Script::ZtProtect => match rest {
             [n, args @ ..]
                 if n == crate::zerotrust::PROTECT_NAME && crate::zerotrust::protect_args_ok(args) =>
@@ -4798,6 +4880,10 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 base64_ok(conf)
             }
             _ => Err("keepalived-skriptet tar nodens katalog och konfigurationen".into()),
+        },
+        Script::HsrpSetup => match rest {
+            [n, dir, conf] if n == crate::hsrp::SETUP_NAME && crate::hsrp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("HSRP-skriptet tar nodens katalog och konfigurationen".into()),
         },
         Script::VrrpStart => {
             // Startar en demon i en namnrymd, aldrig på datorn själv.
@@ -6055,6 +6141,70 @@ mod tests {
                     check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hsrp_kommandona_tillats_bara_i_sina_former() {
+        let mut t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "hsrp")
+            .unwrap()
+            .build)();
+        // Ett VLAN-namn med punkt går också (sysctl med snedstreck).
+        let r1 = t.nodes.iter_mut().find(|n| n.name == "r1").unwrap();
+        r1.ns.hsrp[0].iface = "eth0.10".into();
+        let n = t.nodes.iter().find(|n| n.name == "r1").unwrap();
+        let in_r1 = |a: Vec<String>| {
+            let mut x: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+            x.extend(a);
+            x
+        };
+        let mut good = vec![
+            crate::hsrp::setup_argv(n),
+            in_r1(crate::hsrp::start_argv("r1")),
+            in_r1(crate::hsrp::stop_argv("r1")),
+            in_r1(crate::hsrp::crash_argv("r1")),
+            crate::hsrp::stop_argv("r1"),
+            crate::hsrp::show_argv("r1"),
+            v("rm -rf /run/natlabb/hsrp/r1"),
+            v("rm -rf /run/natlabb/hsrp"),
+        ];
+        good.extend(crate::hsrp::link_argv(n).into_iter().map(in_r1));
+        for ok in good {
+            assert!(check(&ok).is_ok(), "{ok:?}: {:?}", check(&ok));
+        }
+        let filter = |from: &str, to: &str| {
+            let mut a = vec!["tc", "filter", "add", "dev", from];
+            a.extend(crate::hsrp::REDIRECT);
+            a.push(to);
+            a.into_iter().map(String::from).collect::<Vec<_>>()
+        };
+        assert!(check(&filter("hsrp0", "eth0")).is_err(), "bara i en namnrymd");
+        assert!(check(&in_r1(filter("eth1", "eth0"))).is_err());
+        assert!(check(&in_r1(filter("hsrp0", "-x"))).is_err());
+        let exe = crate::rstpd::exe();
+        let daemon =
+            |action: &str, dir: &str| vec![exe.clone(), "hsrp-vakt".to_string(), action.into(), dir.into()];
+        for bad in [
+            // Aldrig i datorns egen namnrymd.
+            daemon("start", "/run/natlabb/hsrp/r1"),
+            daemon("crash", "/run/natlabb/hsrp/r1"),
+            in_r1(daemon("run", "/run/natlabb/hsrp/r1")),
+            in_r1(daemon("start", "/tmp/r1")),
+            in_r1(daemon("start", "/run/natlabb/hsrp/..")),
+            in_r1(daemon("start", "/run/natlabb/hsrp/r1/x")),
+            v("sysctl -w net/ipv4/conf/eth0/arp_ignore=1"),
+            v("ip netns exec r1 sysctl -w net/ipv4/conf/eth0/forwarding=1"),
+            v("ip netns exec r1 sysctl -w net/ipv4/conf/../arp_ignore=1"),
+            v("cat /run/natlabb/hsrp/r1/config.json"),
+            v("tc filter add dev hsrp0 ingress protocol ip matchall action mirred ingress redirect dev eth0"),
+            v(
+                "ip netns exec r1 tc filter add dev eth0 ingress protocol ip matchall action mirred ingress redirect dev eth1",
+            ),
+            v("cat /run/natlabb/hsrp/../state.json"),
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
         }
     }
 

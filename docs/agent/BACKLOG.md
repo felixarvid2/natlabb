@@ -1512,14 +1512,19 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   datagram som räknas i målet), och "når inte" kräver att tjänsten lyssnar. Gränser: andra UDP-tjänster än DNS och NTP svarar inte
   i mätningen, kommandon går inte att köra i VM, det finns inget testslag för "samma VLAN". Riktigt test i `tests/real_labbtest.rs`
   kört på 6.8 och 7.0.
-- [ ] (claimed: claude) EIGRP med FRR.
-- [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
+- [ ] (claimed: claude) EIGRP. FRR:s eigrpd klarar inte omkoppling (provat med 8.4 och 10.7), så Nätlabb får en egen tjänst (RFC 7868).
+- [x] HSRP: redundant gateway som på Cisco.
+  Klart: egen tjänst (`natlabb hsrp-vakt`, HSRP v1 och v2, IPv4, klartextlösenord) med macvlan för den virtuella MAC-adressen,
+  `standby` i kommandoraden och Cisco-importen, inspektor med status, feltest, vägspårning, mallen `hsrp`.
+  Riktigt test `tests/real_hsrp.rs` kört på 6.8 och 7.0. Gränser: ingen MD5, ingen IPv6, visas inte på ritningen.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
 - [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
 - [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
 - [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
-- [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
-- [ ] (claimed: claude) Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
+- [x] Webbrandvägg (WAF) framför en webbserver.
+  Klart: tjänsten Webbrandvägg (nginx med ModSecurity och CRS) med lägena Upptäck och Blockera, egna regler ur en fast lista, händelselogg till syslog och SIEM, Prova, mallen waf och övningen sak-4. Begränsningar: HTTP mot servrarna bakom, ändrad inställning startar om tjänsten, regel 920350 alltid av, händelselistan och provtabellen är inte sedda med data på skärm. tests/real_waf.rs körd på 6.8 och 7.0.
+- [x] Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
+  Klart: DoT och DoH på Bind9 med certifikat från labbets CA, dnsdist som vidarebefordrare i datorn, DNS-regler på routern (spärr, omstyrning, vem som försökt), kanariedomänen, mallen doh. Begränsningar: DoH spärras bara mot kända adresser, omstyrningen är IPv4, paketflödet visar inga DNS-uppslag (skillnaden syns i fångst), försöken är inte sedda med data på skärm. tests/real_kryptdns.rs körd på 6.8 och 7.0.
 - [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
 - [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
 - [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.

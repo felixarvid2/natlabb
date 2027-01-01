@@ -482,6 +482,7 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
         n.vm.addrs.iter().for_each(&mut add);
         n.azure.addrs.iter().for_each(&mut add);
         n.ns.vrrp.iter().for_each(|v| add(&v.address));
+        n.ns.hsrp.iter().for_each(|g| add(&g.address));
     }
     crate::evpn_gw::addresses(t).iter().for_each(&mut add);
     set

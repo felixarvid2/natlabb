@@ -48,6 +48,7 @@ mod anycast;
 mod ppp;
 mod sdwan;
 pub(crate) mod tunnel;
+mod waf;
 mod zt;
 pub use ppp::session_addresses;
 
@@ -627,6 +628,10 @@ fn set_device(
         ssh: Default::default(),
         service_zero_trust: None,
         service_tacacs: None,
+        service_waf: None,
+        service_dns_tls: None,
+        dns_via: None,
+        dns_policy: None,
         metrics: None,
         metrics_probes: None,
         prometheus: None,
@@ -736,6 +741,7 @@ fn set_device(
         ospf_default_originate: None,
         ospf_hello: None,
         vrrp: None,
+        hsrp: None,
         pppoe: None,
         pppoe_server: None,
         gre: None,
@@ -1201,7 +1207,51 @@ impl<'a> Ctx<'a> {
                     .or_insert(cand);
             }
         }
-        for (_, _, _, i, vip) in groups.into_values() {
+        // HSRP: samma val, men med egna grupper och prioriteten efter de
+        // bevakade gränssnitten.
+        let mut hsrp: BTreeMap<(usize, u16), Best> = BTreeMap::new();
+        for node in self.t.nodes.iter().filter(|n| crate::hsrp::enabled(n)) {
+            if self.ns_missing(node.id) {
+                continue;
+            }
+            for (_, g) in crate::hsrp::groups(node) {
+                let Some((ip, len)) = crate::hsrp::parse_address(&g.address) else {
+                    continue;
+                };
+                let vip = (IpAddr::V4(ip), len);
+                let find = |name: &str| {
+                    (0..self.ifs.len()).find(|&i| self.ifs[i].node == node.id && self.ifs[i].name == name)
+                };
+                let Some(i) = find(g.iface.trim()) else { continue };
+                if !up(&self.ifs[i]) {
+                    continue;
+                }
+                let lost: u32 = g
+                    .track
+                    .iter()
+                    .filter(|t| !find(t.iface.trim()).is_some_and(|t| up(&self.ifs[t])))
+                    .map(|t| u32::from(t.decrement))
+                    .sum();
+                let priority = u32::from(g.priority).saturating_sub(lost) as u8;
+                let Some(&seg) = self.seg_of.get(&self.ifs[i].key()) else {
+                    continue;
+                };
+                let own = self.ifs[i]
+                    .addrs
+                    .iter()
+                    .find(|a| a.0.is_ipv4())
+                    .map_or(unspecified(false), |a| a.0);
+                let cand = (live.contains(&(i, vip.0)), priority, own, i, vip);
+                hsrp.entry((seg, g.group))
+                    .and_modify(|best| {
+                        if (cand.0, cand.1, cand.2) > (best.0, best.1, best.2) {
+                            *best = cand;
+                        }
+                    })
+                    .or_insert(cand);
+            }
+        }
+        for (_, _, _, i, vip) in groups.into_values().chain(hsrp.into_values()) {
             if !self.ifs[i].addrs.iter().any(|a| a.0 == vip.0) {
                 self.ifs[i].addrs.push(vip);
             }
@@ -1231,6 +1281,19 @@ impl<'a> Ctx<'a> {
                 continue;
             };
             let mut live_addrs = parse_addrs(&li.addrs);
+            // HSRP:s adress sitter på macvlan-gränssnittet hos den aktiva.
+            if let Some(n) = self.t.node(f.node) {
+                for (vif, g) in crate::hsrp::groups(n) {
+                    if g.iface.trim() == f.name
+                        && let Some((ip, _)) = crate::hsrp::parse_address(&g.address)
+                        && ns.links.iter().any(|l| {
+                            l.name == vif && parse_addrs(&l.addrs).iter().any(|a| a.0 == IpAddr::V4(ip))
+                        })
+                    {
+                        vips.insert((i, ip.into()));
+                    }
+                }
+            }
             // En virtuell adress (VRRP) är ingen främmande adress.
             let virtual_addrs = self
                 .t
@@ -4553,6 +4616,10 @@ pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> 
     let t: &Topology = &view;
     // Ett program bakom en åtkomstgateway: klient, gateway och backend.
     if let Some(r) = zt::trace(t, from, to, live) {
+        return r;
+    }
+    // En webbrandvägg: klient, webbrandvägg och server.
+    if let Some(r) = waf::trace(t, from, to, live) {
         return r;
     }
     // `adress:port` till en NodePort: vägen till noden, och sedan tjänsten.

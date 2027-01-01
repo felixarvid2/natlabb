@@ -208,12 +208,17 @@ fn assigned(t: &Topology, s: &L2Segment) -> Vec<(NodeId, Ipv4Addr, u8)> {
     out
 }
 
-/// Virtuella adresser (VRRP och EVPN-gateway) på enheterna.
+/// Virtuella adresser (VRRP, HSRP och EVPN-gateway) på enheterna.
 fn virtual_v4(t: &Topology) -> Vec<(NodeId, Ipv4Addr)> {
     let mut out = Vec::new();
     for n in &t.nodes {
         for v in &n.ns.vrrp {
             if let Some((IpAddr::V4(ip), _)) = crate::vrrp::parse_address(&v.address) {
+                out.push((n.id, ip));
+            }
+        }
+        for g in &n.ns.hsrp {
+            if let Some((ip, _)) = crate::hsrp::parse_address(&g.address) {
                 out.push((n.id, ip));
             }
         }
@@ -1832,15 +1837,12 @@ fn pools(
                     }
                 }
             }
-            for x in &result.nodes {
-                for v in &x.ns.vrrp {
-                    if let Some((IpAddr::V4(ip), _)) = crate::vrrp::parse_address(&v.address)
-                        && net.contains(u32::from(ip))
-                    {
-                        used.push(u32::from(ip));
-                    }
-                }
-            }
+            used.extend(
+                virtual_v4(result)
+                    .into_iter()
+                    .map(|(_, ip)| u32::from(ip))
+                    .filter(|ip| net.contains(*ip)),
+            );
             let (low_used, high_used): (Vec<u32>, Vec<u32>) = used
                 .iter()
                 .partition(|a| !gateway_last || **a < lo + (hi - lo) / 2);

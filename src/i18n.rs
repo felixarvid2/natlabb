@@ -122,6 +122,7 @@ macro_rules! catalog {
 catalog![
     "hemlig",
     "fonster",
+    "hsrp",
     "klassrum",
     "telefoni",
     "iot",
@@ -163,7 +164,9 @@ catalog![
     "ssh",
     "labbtest",
     "labbtest2",
-    "gns3"
+    "gns3",
+    "waf",
+    "kryptdns"
 ];
 
 fn files() -> Vec<(String, String)> {

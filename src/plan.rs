@@ -21,6 +21,7 @@ use crate::evpn_gw;
 use crate::fileserver;
 use crate::frr;
 use crate::gre;
+use crate::hsrp;
 use crate::ids;
 use crate::ipsec;
 use crate::k8s;
@@ -821,10 +822,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // över /etc/resolv.conf i namnrymden; datorns egen fil rörs aldrig.
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        if let Some(a) = dns::resolv_argv(&n.name, &n.ns.nameservers) {
+        let servers = crate::kryptdns::resolv_servers(n);
+        if let Some(a) = dns::resolv_argv(&n.name, &servers) {
             c.push(cmd_v(a));
         }
-        if let Some(a) = dns::search_argv(&n.name, &n.ns.nameservers, &n.ns.domain_name) {
+        if let Some(a) = dns::search_argv(&n.name, &servers, &n.ns.domain_name) {
             c.push(cmd_v(a));
         }
     }
@@ -1801,6 +1803,17 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.push(cmd_v(vrrp::setup_argv(n)));
         c.push(in_ns_v(n.netns(), vrrp::start_argv(&n.name)));
     }
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| hsrp::enabled(n) && (sel.node(n.id) || sel.hsrp.contains(&n.id)))
+    {
+        c.push(cmd_v(hsrp::setup_argv(n)));
+        for a in hsrp::link_argv(n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+        c.push(in_ns_v(n.netns(), hsrp::start_argv(&n.name)));
+    }
     steps.extend(step("Redundant gateway", c));
 
     // Brandvägg och NAT (aldrig på datorn själv)
@@ -2181,6 +2194,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Webbrandväggen behöver ritningen, och ett eget program för loggen.
+            if crate::waf::is_waf(&n.ns.services[i]) {
+                if can_run(crate::waf::installed()) {
+                    c.push(cmd_v(crate::waf::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), crate::waf::start_argv(n, i)));
+                    c.push(in_ns_v(n.netns(), crate::waf::log_argv(n, i)));
+                }
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -2248,6 +2270,28 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Skydd bakom gatewayen", c));
+
+    // Datorer som frågar över DoT eller DoH får en egen vidarebefordrare.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.netns().is_some()) {
+        if (sel.node(n.id) || sel.dns_fwd.contains(&n.id))
+            && can_run(crate::kryptdns::installed())
+            && let Some(a) = crate::kryptdns::start_argv(t, n)
+        {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("Krypterad DNS", c));
+
+    // Routerns spärr och omstyrning av DNS.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.netns().is_some()) {
+        let wanted = sel.node(n.id) && crate::kryptdns::policy_script(t, n).is_some();
+        if wanted || sel.dns_policy.contains(&n.id) {
+            c.push(in_ns_v(n.netns(), crate::kryptdns::policy_argv(t, n)));
+        }
+    }
+    steps.extend(step("DNS-regler", c));
 
     // En ändrad policy läses om utan att gatewayen startas om.
     let mut c = Vec::new();
@@ -2994,6 +3038,10 @@ struct Sel {
     zt_policy: HashSet<NodeId>,
     /// Noder vars skydd bakom en gateway ska skrivas om.
     zt_protect: HashSet<NodeId>,
+    /// Orörda datorer vars DNS-vidarebefordrare ska startas om.
+    dns_fwd: HashSet<NodeId>,
+    /// Orörda routrar vars DNS-regler ska skrivas om.
+    dns_policy: HashSet<NodeId>,
     /// Noder vars loggkälla till SIEM ska startas om.
     siem: HashSet<NodeId>,
     /// Orörda noder vars brandvägg ska skrivas om (loggen till SIEM).
@@ -3021,6 +3069,7 @@ struct Sel {
     span: Option<HashSet<NodeId>>,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
+    hsrp: HashSet<NodeId>,
     /// Orörda noder vars PPPoE ska startas om.
     pppoe: HashSet<NodeId>,
     /// Orörda noder vars access-listor eller NAT-lista ska läsas in igen.
@@ -3052,6 +3101,8 @@ impl Sel {
             flow: HashSet::new(),
             zt_policy: HashSet::new(),
             zt_protect: HashSet::new(),
+            dns_fwd: HashSet::new(),
+            dns_policy: HashSet::new(),
             siem: HashSet::new(),
             fw: HashSet::new(),
             metrics: HashSet::new(),
@@ -3063,6 +3114,7 @@ impl Sel {
             snoop: None,
             span: None,
             vrrp: HashSet::new(),
+            hsrp: HashSet::new(),
             pppoe: HashSet::new(),
             acl: HashSet::new(),
             wifi: true,
@@ -3115,6 +3167,8 @@ impl Sel {
             flow: nodes(&self.flow),
             zt_policy: nodes(&self.zt_policy),
             zt_protect: nodes(&self.zt_protect),
+            dns_fwd: nodes(&self.dns_fwd),
+            dns_policy: nodes(&self.dns_policy),
             siem: nodes(&self.siem),
             fw: nodes(&self.fw),
             metrics: nodes(&self.metrics),
@@ -3123,6 +3177,7 @@ impl Sel {
             aaa: nodes(&self.aaa),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
+            hsrp: nodes(&self.hsrp),
             apps: self.apps.clone(),
             apps_prune: self.apps_prune.clone(),
             pppoe: nodes(&self.pppoe),
@@ -3244,6 +3299,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut roas_changed: Vec<NodeId> = Vec::new();
     let mut rerouted: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
+    let mut hsrp_changed: HashSet<NodeId> = HashSet::new();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
@@ -3292,6 +3348,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 {
                     dhcp_changed.insert(o.id);
                 }
+                // DNS-reglerna skrivs om för sig, inte routern.
+                o2.ns.dns_policy = n.ns.dns_policy.clone();
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
                 o2.ns.phone = n.ns.phone.clone();
@@ -3349,6 +3407,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.vrrp = n.ns.vrrp.clone();
                 if o.ns.vrrp != n.ns.vrrp {
                     vrrp_changed.insert(o.id);
+                }
+                o2.ns.hsrp = n.ns.hsrp.clone();
+                if o.ns.hsrp != n.ns.hsrp {
+                    hsrp_changed.insert(o.id);
                 }
                 // PPPoE startas också om för sig.
                 o2.ns.ap = n.ns.ap.clone();
@@ -3413,6 +3475,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                         v.extend(crate::iot::broker::setup_argv(t, n, i));
                         v.extend(crate::iot::broker::start_argv(n, i));
                     }
+                }
+            }
+            for (i, s) in n.ns.services.iter().enumerate() {
+                if crate::waf::is_waf(s) {
+                    v.extend(crate::waf::setup_argv(t, n, i));
                 }
             }
             if n.ns.iot.is_some() {
@@ -3724,6 +3791,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 svc_changed.insert(id);
                 // keepalived följer inte med när kortet byts, och inte pppd.
                 vrrp_changed.insert(id);
+                // Macvlan-gränssnitten försvinner med kortet.
+                hsrp_changed.insert(id);
                 pppoe_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
@@ -3981,6 +4050,28 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
+    let untouched = || {
+        new.nodes
+            .iter()
+            .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+    };
+    // Vidarebefordraren läser om ingenting: en ny server eller CA startar om den.
+    let new_ca = webcert::used(old) && webcert::signature(old) != webcert::signature(new);
+    let dns_fwd: HashSet<NodeId> = untouched()
+        .filter(|n| {
+            let old_argv = old.node(n.id).and_then(|o| crate::kryptdns::start_argv(old, o));
+            old_argv != crate::kryptdns::start_argv(new, n) || (new_ca && crate::kryptdns::forwards(n))
+        })
+        .map(|n| n.id)
+        .collect();
+    let dns_policy: HashSet<NodeId> = untouched()
+        .filter(|n| {
+            old.node(n.id)
+                .is_some_and(|o| crate::kryptdns::policy_argv(old, o) != crate::kryptdns::policy_argv(new, n))
+        })
+        .map(|n| n.id)
+        .collect();
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3997,6 +4088,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             flow: flow.clone(),
             zt_policy: zt_policy.clone(),
             zt_protect: zt_protect.clone(),
+            dns_fwd: dns_fwd.clone(),
+            dns_policy: dns_policy.clone(),
             siem: siem.clone(),
             fw: fw.clone(),
             metrics: metrics.clone(),
@@ -4008,6 +4101,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             snoop: Some(snooped.clone()),
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
+            hsrp: hsrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
@@ -4076,6 +4170,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             flow: flow.clone(),
             zt_policy: zt_policy.clone(),
             zt_protect: zt_protect.clone(),
+            dns_fwd: dns_fwd.clone(),
+            dns_policy: dns_policy.clone(),
             siem: siem.clone(),
             fw: fw.clone(),
             metrics: metrics.clone(),
@@ -4087,6 +4183,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             snoop: Some(snooped.clone()),
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
+            hsrp: hsrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
@@ -4149,6 +4246,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             flow,
             zt_policy,
             zt_protect,
+            dns_fwd,
+            dns_policy,
             siem,
             fw,
             metrics,
@@ -4160,6 +4259,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             snoop: Some(snooped),
             span: Some(mirrored),
             vrrp: vrrp_changed,
+            hsrp: hsrp_changed,
             pppoe: pppoe_changed,
             acl: acl_changed,
             wifi: wifi_changed,
@@ -4656,6 +4756,24 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rm", "-rf", vrrp::RUN_DIR])));
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| hsrp::enabled(n) && t.is_here(n.id)) {
+        any = true;
+        if !(dirty(n.id) || sel.hsrp.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(hsrp::stop_argv(&n.name))));
+        for (vif, _) in hsrp::groups(n) {
+            c.push(ign(in_ns(n.netns(), &["ip", "link", "del", &vif])));
+        }
+        c.push(ign(cmd(&["rm", "-rf", &hsrp::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", hsrp::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
     steps.extend(step("Redundant gateway", c));
 
     // SD-WAN: agenten stoppas och tunnlarna tas bort före namnrymden.
@@ -4878,6 +4996,18 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Containrarnas kablar", c));
+
+    // Vidarebefordrarna för krypterad DNS stoppas och deras filer tas bort.
+    let mut c = Vec::new();
+    for n in phys
+        .nodes
+        .iter()
+        .filter(|n| crate::kryptdns::forwards(n) && (sel.node(n.id) || sel.dns_fwd.contains(&n.id)))
+    {
+        c.push(ign(cmd_v(crate::kryptdns::stop_argv(&n.name))));
+        c.push(ign(cmd_v(crate::kryptdns::rm_argv(&n.name))));
+    }
+    steps.extend(step("Krypterad DNS", c));
 
     // Nodens egen resolv.conf ligger i datorns filsystem (inte i namnrymden),
     // så den tas bort innan namnrymden försvinner.
@@ -6552,6 +6682,44 @@ mod tests {
 
     fn dp(old: &Topology, new: &Topology) -> Vec<String> {
         lines(&diff_plan(old, new, &PlanOptions::default()))
+    }
+
+    #[test]
+    fn hsrp_startas_efter_rutterna_och_har_angra() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "hsrp")
+            .unwrap()
+            .build)();
+        let opts = PlanOptions::default();
+        let lines = |p: &Plan| -> Vec<String> { p.cmds().map(|c| c.argv.join(" ")).collect() };
+        let plan = build_plan(&t, &opts);
+        let up = lines(&plan);
+        let pos = |v: &[String], x: &str| v.iter().position(|l| l.contains(x)).unwrap();
+        let start = "hsrp-vakt start /run/natlabb/hsrp/r1";
+        assert!(pos(&up, "ip route add default via 100.64.1.1") < pos(&up, start));
+        assert!(pos(&up, "natlabb-hsrp-hemlig") < pos(&up, start));
+        assert!(pos(&up, "name hsrp0 address 00:00:0c:9f:f0:01 type macvlan") < pos(&up, start));
+        // Lösenordet visas inte i förhandsgranskningen, och starten går att ångra.
+        let daemon = plan.cmds().find(|c| c.argv.join(" ").contains(start)).unwrap();
+        let undo = daemon.undo.as_ref().unwrap().join(" ");
+        assert!(undo.contains("hsrp-vakt stop /run/natlabb/hsrp/r1"), "{undo}");
+        let down = lines(&teardown_plan(&t));
+        assert!(pos(&down, "hsrp-vakt stop /run/natlabb/hsrp/r1") < pos(&down, "ip netns del r1"));
+        assert!(pos(&down, "rm -rf /run/natlabb/hsrp") < pos(&down, "ip netns del r1"));
+
+        // En ändrad prioritet startar bara om r2:s tjänst.
+        let mut new = t.clone();
+        let r2 = new.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.hsrp[0].priority = 200;
+        let d = lines(&diff_plan(&t, &new, &opts));
+        assert!(
+            pos(&d, "hsrp-vakt stop /run/natlabb/hsrp/r2") < pos(&d, "hsrp-vakt start /run/natlabb/hsrp/r2")
+        );
+        assert!(
+            !d.iter().any(|l| l.contains("hsrp/r1") || l.contains("netns del")),
+            "{d:?}"
+        );
     }
 
     #[test]

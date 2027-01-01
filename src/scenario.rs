@@ -747,10 +747,15 @@ pub fn resolve_name(t: &Topology, from: NodeId, name: &str) -> Option<Ipv4Addr> 
         return None;
     }
     let addrs = all_addrs(t);
-    for ns in &t.node(from)?.ns.nameservers {
+    let asker = t.node(from)?;
+    for ns in &asker.ns.nameservers {
         let Ok(ip) = ns.trim().parse::<Ipv4Addr>() else {
             continue;
         };
+        // Krypterade frågor går bara till en server som svarar på det sättet.
+        if !asker.ns.dns_via.is_plain() && !crate::kryptdns::answers(t, ip.into(), asker.ns.dns_via) {
+            continue;
+        }
         let Some(server) = addrs.iter().find(|a| a.2 == ip).and_then(|a| t.node(a.0)) else {
             continue;
         };

@@ -1323,6 +1323,7 @@ pub(super) fn services_section(
             }
             match s.kind {
                 ServiceKind::Dns => {
+                    super::dns_section::service_fields(ui, s, id, i);
                     dnssec_fields(ui, s);
                     dns_fields(ui, s, id, i)
                 }
@@ -1367,6 +1368,7 @@ pub(super) fn services_section(
                 ServiceKind::Prometheus => super::mat_ui::prom_fields(ui, &mut s.prometheus, actions),
                 // Mäklarens fält har en egen sektion (se `inspector_iot`).
                 ServiceKind::Mqtt => {}
+                ServiceKind::Waf => super::waf_section::fields(ui, s, id, i, candidates, actions),
             }
 
             if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
@@ -1693,6 +1695,19 @@ pub(super) fn services_section(
                     kind: ServiceKind::AccessGateway,
                     engine: ServiceEngine::Nginx,
                     zt: Some(Default::default()),
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button(tr("Webbrandvägg"))
+                .on_hover_text(tr("nginx med ModSecurity framför webbservrarna"))
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Waf,
+                    engine: ServiceEngine::Nginx,
+                    waf: Some(Default::default()),
                     ..Service::default()
                 });
             }

@@ -717,6 +717,9 @@ pub enum Edit {
         /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
         /// tom lista = av. När den sätts slås vidarebefordran på.
         vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// Virtuella gatewayadresser med HSRP. Ersätter listan; tom lista = av.
+        /// När den sätts slås vidarebefordran på.
+        hsrp: Option<Vec<crate::hsrp::HsrpGroup>>,
         /// PPPoE-uppringning (kundrouter). Tomt `iface` = av.
         pppoe: Option<crate::pppoe::PppoeClient>,
         /// PPPoE-leverantör. Tomt `iface` = av.
@@ -779,6 +782,19 @@ pub enum Edit {
         /// ett lösenord behåller det gamla.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         service_tacacs: Option<Box<crate::aaa::TacacsConfig>>,
+        /// Gör nodens första tjänst till en webbrandvägg och ersätter dess
+        /// inställningar. Servrarna bakom anges med `service_backends`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_waf: Option<Box<crate::waf::WafConfig>>,
+        /// DNS-serverns DoT, DoH och kanariedomän; ersätter valen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_dns_tls: Option<Box<crate::kryptdns::DnsTls>>,
+        /// Hur noden frågar sina namnservrar: plain, dot eller doh.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dns_via: Option<crate::kryptdns::DnsVia>,
+        /// Routerns regler för DNS (spärr och omstyrning). Tomt tar bort dem.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dns_policy: Option<Box<crate::kryptdns::DnsPolicy>>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -1178,6 +1194,15 @@ pub enum Request {
     },
     /// Åtkomstgatewayens matris, beslut och statistik (`data`).
     ZeroTrust {},
+    /// Webbrandväggens händelser och statistik per regel (`data`).
+    Waf {},
+    /// Vem som försökt gå förbi DNS-reglerna i det byggda nätet (`data`).
+    DnsAttempts {},
+    /// Kör den fasta provlistan mot webbrandväggen i det byggda nätet.
+    WafProbe {
+        #[serde(default)]
+        from: Option<String>,
+    },
     /// Prova en användares åtkomst till ett program i det byggda nätet
     /// (`data` = `zerotrust::Probe`).
     ZeroTrustProbe {
@@ -2713,6 +2738,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_default_originate,
             ospf_hello,
             vrrp,
+            hsrp,
             pppoe,
             pppoe_server,
             gre,
@@ -2738,6 +2764,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ssh,
             service_zero_trust,
             service_tacacs,
+            service_waf,
+            service_dns_tls,
+            dns_via,
+            dns_policy,
             service_community,
             service_targets,
             service_siem_rules,
@@ -2800,8 +2830,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_vpn_address.is_some()
                 || service_vpn_networks.is_some()
                 || service_vpn_gateway.is_some();
-            let balancer_fields =
-                service_backends.is_some() || service_algorithm.is_some() || service_health_check.is_some();
+            // En webbrandvägg har också servrar bakom sig.
+            let waf_target = service_waf.is_some()
+                || t.node(id)
+                    .and_then(|n| n.ns.services.first())
+                    .is_some_and(crate::waf::is_waf);
+            let balancer_fields = (service_backends.is_some() && !waf_target)
+                || service_algorithm.is_some()
+                || service_health_check.is_some();
             // `service_allowed_networks` gäller både databasservrar och
             // proxyservrar. Motorn eller den befintliga tjänsten avgör vilket,
             // och de blockerade domänerna hör alltid till proxyn.
@@ -3287,6 +3323,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Arean \"{}\" går inte att tolka (t.ex. 0 eller 0.0.0.1).",
                         i.area.trim()
                     );
+                }
+            }
+            if let Some(list) = &hsrp {
+                if !list.is_empty() && !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "HSRP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if list.len() > crate::hsrp::MAX_GROUPS {
+                    bail!("För många HSRP-grupper.");
+                }
+                for g in list {
+                    if let Err(e) = crate::hsrp::check(g) {
+                        bail!("{e}");
+                    }
                 }
             }
             if let Some(list) = &vrrp {
@@ -4373,6 +4425,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("OSPF:s hello-tid {h} s"));
                 }
             }
+            if let Some(list) = hsrp {
+                n.ns.hsrp = list.clone();
+                for g in &mut n.ns.hsrp {
+                    g.iface = g.iface.trim().to_string();
+                    g.address = g.address.trim().to_string();
+                    for t in &mut g.track {
+                        t.iface = t.iface.trim().to_string();
+                    }
+                }
+                if n.ns.hsrp.is_empty() {
+                    parts.push("HSRP av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    parts.push("HSRP".into());
+                }
+            }
             if let Some(list) = vrrp {
                 n.ns.vrrp = list
                     .iter()
@@ -4698,6 +4766,27 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "namnservrar".into()
                 });
             }
+            if let Some(v) = dns_via {
+                if !n.creates_netns() {
+                    bail!("dns_via gäller en nod med egen namnrymd.");
+                }
+                n.ns.dns_via = *v;
+                parts.push("sättet att fråga DNS".into());
+            }
+            if let Some(p) = dns_policy {
+                if !n.creates_netns() {
+                    bail!("dns_policy gäller en nod med egen namnrymd.");
+                }
+                n.ns.dns_policy = (**p != Default::default()).then(|| p.clone());
+                parts.push("DNS-regler".into());
+            }
+            if let Some(c) = service_dns_tls {
+                let Some(s) = n.ns.services.iter_mut().find(|s| s.kind == ServiceKind::Dns) else {
+                    bail!("service_dns_tls kräver en DNS-server på noden.");
+                };
+                s.dns_tls = (**c != Default::default()).then(|| c.clone());
+                parts.push("krypterad DNS".into());
+            }
             if let Some(list) = ntp_servers {
                 n.ns.ntp_servers = list
                     .iter()
@@ -4773,6 +4862,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_siem_rules.is_some()
                 || service_engine.is_some()
                 || zero_trust.is_some()
+                || waf_target && (service_waf.is_some() || service_backends.is_some())
                 || service_port.is_some()
                 || service_page.is_some()
                 || service_https.is_some()
@@ -4994,6 +5084,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     s.engine = ServiceEngine::Nginx;
                     s.zt = Some(Box::new(z));
                     parts.push("åtkomstgateway".into());
+                }
+                if waf_target {
+                    if let Some(w) = service_waf {
+                        s.kind = ServiceKind::Waf;
+                        s.engine = ServiceEngine::Nginx;
+                        s.waf = Some(w.clone());
+                        parts.push("webbrandvägg".into());
+                    }
+                    if let Some(b) = service_backends {
+                        s.backends = b
+                            .iter()
+                            .map(|x| Backend {
+                                address: x.address.trim().to_string(),
+                                port: x.port,
+                            })
+                            .collect();
+                        parts.push("servrarna bakom webbrandväggen".into());
+                    }
                 }
                 if balancer_fields {
                     if s.kind != ServiceKind::Balancer {

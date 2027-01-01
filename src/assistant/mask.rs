@@ -91,6 +91,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(i) = &mut n.ns.routing.isis {
             f(&mut i.password);
         }
+        for g in &mut n.ns.hsrp {
+            f(&mut g.password);
+        }
         if let Some(m) = &mut n.ns.routing.mpls {
             f(&mut m.password);
         }
@@ -329,6 +332,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             vrf_routing,
             isis,
             mpls,
+            hsrp,
             dot1x_secret,
             pppoe,
             pppoe_server,
@@ -417,6 +421,13 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             if let Some(m) = mpls {
                 let old = n.ns.routing.mpls.as_ref().map(|m| m.password.as_str());
                 back(&mut m.password, old);
+            }
+            for g in hsrp.iter_mut().flatten() {
+                let old =
+                    n.ns.hsrp
+                        .iter()
+                        .find(|o| o.iface == g.iface.trim() && o.group == g.group);
+                back(&mut g.password, old.map(|o| o.password.as_str()));
             }
             if let Some(control::IsisSet::Config(c)) = isis {
                 let old = n.ns.routing.isis.as_ref().map(|i| i.password.as_str());
@@ -520,6 +531,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             ap,
             isis,
             mpls,
+            hsrp,
             ssh,
             service_tacacs,
             ..
@@ -615,6 +627,15 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         {
             if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
                 x.password = o.password.clone();
+            }
+        }
+        for g in hsrp.iter_mut().flatten().filter(|g| g.password.is_empty()) {
+            let old =
+                n.ns.hsrp
+                    .iter()
+                    .find(|o| o.iface == g.iface.trim() && o.group == g.group);
+            if let Some(o) = old {
+                g.password = o.password.clone();
             }
         }
         if let Some(control::IsisSet::Config(c)) = isis
@@ -730,6 +751,9 @@ pub(crate) mod tests {
         let mut isis = crate::isis::Isis::default();
         plant(&mut isis.password);
         t.node_mut(gw).unwrap().ns.routing.isis = Some(isis);
+        let mut hsrp = crate::hsrp::HsrpGroup::default();
+        plant(&mut hsrp.password);
+        t.node_mut(gw).unwrap().ns.hsrp = vec![hsrp];
         let mut mpls = crate::mpls::Mpls::default();
         plant(&mut mpls.password);
         t.node_mut(gw).unwrap().ns.routing.mpls = Some(mpls);
@@ -821,7 +845,7 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 27] = [
+        const MASKED: [(&str, &str); 28] = [
             ("Ssh", "enable_secret"),
             ("SshUser", "password"),
             ("Server", "key"),
@@ -842,6 +866,7 @@ pub(crate) mod tests {
             ("BgpNeighbor", "password"),
             ("Dot1x", "secret"),
             ("EapLogin", "password"),
+            ("HsrpGroup", "password"),
             ("Isis", "password"),
             ("Mpls", "password"),
             ("Service", "community"),
@@ -988,6 +1013,9 @@ pub(crate) mod tests {
             }
             if let Some(b) = &m.ns.routing.bgp {
                 e["bgp_neighbors"] = serde_json::to_value(&b.neighbors).unwrap();
+            }
+            if !m.ns.hsrp.is_empty() {
+                e["hsrp"] = serde_json::to_value(&m.ns.hsrp).unwrap();
             }
             if let Some(i) = &m.ns.routing.isis {
                 e["isis"] = serde_json::to_value(i).unwrap();

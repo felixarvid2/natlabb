@@ -860,6 +860,28 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per HSRP-grupp, utan lösenord.
+fn hsrp(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .flat_map(|n| {
+            n.ns.hsrp.iter().map(|g| {
+                let track: Vec<String> = g.track.iter().filter_map(|t| name(&t.iface)).collect();
+                vec![
+                    n.name.clone(),
+                    name(&g.iface).unwrap_or_default(),
+                    format!("{} (v{})", g.group, if g.v2 { 2 } else { 1 }),
+                    g.priority.to_string(),
+                    addr(&g.address).unwrap_or_default(),
+                    if g.preempt { tr("ja") } else { tr("nej") }.into(),
+                    track.join(", "),
+                ]
+            })
+        })
+        .collect()
+}
+
 /// PPPoE: kunder och leverantörer, utan lösenord.
 fn pppoe(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -1525,6 +1547,16 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Namnservrar")], &resolvers);
+    let dns: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            crate::kryptdns::describe(n)
+                .into_iter()
+                .map(|d| vec![n.name.clone(), esc(&trl(&d))])
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("Krypterad DNS")], &dns);
     let clocks: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -1656,6 +1688,19 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Bevakar"),
         ],
         &vrrp(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Gränssnitt"),
+            tr("HSRP-grupp"),
+            tr("Prioritet"),
+            tr("Virtuell adress"),
+            tr("Preempt"),
+            tr("Bevakar"),
+        ],
+        &hsrp(t),
     );
     table(
         &mut b,
@@ -2087,7 +2132,7 @@ fn service_details(s: &Service) -> Vec<String> {
             d.push(format!("{label}: {value}"));
         }
     };
-    if crate::webcert::enabled(s) {
+    if crate::webcert::enabled(s) && !crate::kryptdns::serves_tls(s) {
         push("HTTPS", trf(format!("certifikat {}", s.web_cert.label())));
     }
     if crate::dnssec::signs(s) {
@@ -2138,6 +2183,20 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push(tr("backends"), backends.join(", "));
             push(tr("metod"), tr(s.algorithm.label()).to_string());
+        }
+        ServiceKind::Waf => {
+            let c = crate::waf::config_of(s);
+            let backends: Vec<String> = s
+                .backends
+                .iter()
+                .filter_map(|b| Some(format!("{} port {}", addr(&b.address)?, b.port())))
+                .collect();
+            push(tr("servrar"), backends.join(", "));
+            push(tr("läge"), tr(c.mode.label()).to_string());
+            push(tr("paranoia"), c.paranoia().to_string());
+            push(tr("tröskel"), c.threshold().to_string());
+            let off: Vec<String> = c.disabled.iter().map(|i| i.to_string()).collect();
+            push(tr("avstängda regler"), off.join(", "));
         }
         ServiceKind::AccessGateway => {
             let c = crate::zerotrust::config_of(s);
@@ -2819,6 +2878,9 @@ mod tests {
             accounts: vec![account],
             ..Default::default()
         }];
+        let mut hsrp = crate::hsrp::HsrpGroup::default();
+        plant(&mut hsrp.password, secret());
+        t.node_mut(gw).unwrap().ns.hsrp = vec![hsrp];
         let mut neighbor = crate::frr::BgpNeighbor::default();
         plant(&mut neighbor.password, secret());
         t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {

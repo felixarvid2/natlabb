@@ -1362,6 +1362,9 @@ impl App {
             | Request::Troubleshoot { .. }
             | Request::Flows { .. }
             | Request::ZeroTrust {}
+            | Request::Waf {}
+            | Request::DnsAttempts {}
+            | Request::WafProbe { .. }
             | Request::ZeroTrustProbe { .. } => self.ai_read(p),
             Request::Siem { .. } | Request::Test { .. } => self.ai_read(p),
             Request::Metrics { .. } => self.ai_read(p),

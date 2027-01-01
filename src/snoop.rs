@@ -243,6 +243,11 @@ fn static_addrs(t: &Topology, n: &Node, iface: &str) -> Vec<Ipv4Addr> {
             out.extend(v4(&v.address));
         }
     }
+    for g in &n.ns.hsrp {
+        if g.iface == iface || g.iface.starts_with(&format!("{iface}.")) {
+            out.extend(v4(&g.address));
+        }
+    }
     out
 }
 
@@ -254,8 +259,11 @@ fn trusted_addrs(t: &Topology, n: &Node) -> BTreeSet<Ipv4Addr> {
     let shared: BTreeSet<Ipv4Addr> = t
         .nodes
         .iter()
-        .flat_map(|x| &x.ns.vrrp)
-        .filter_map(|v| v4(&v.address))
+        .flat_map(|x| {
+            let vrrp = x.ns.vrrp.iter().map(|v| &v.address);
+            vrrp.chain(x.ns.hsrp.iter().map(|g| &g.address))
+        })
+        .filter_map(|a| v4(a))
         .collect();
     let mut out = BTreeSet::new();
     for p in ports(t, n).iter().filter(|p| p.trusted) {

@@ -560,6 +560,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, _] if *script == crate::hsrp::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        [
+            exe,
+            crate::hsrp::COMMAND,
+            action @ ("start" | "stop" | "crash"),
+            dir,
+        ] => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("hsrp {}", base(dir)),
+                None,
+            ));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                i.undo = Some(s(&[exe, crate::hsrp::COMMAND, "stop", dir]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         [_, crate::nac::COMMAND, "start", dir, ..] => {
             i.res = Some(Resource::new(ResKind::Process, dir, None));
             i.effect = Effect::Create;
@@ -592,7 +615,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             | crate::siem::SWITCH_COMMAND
             | crate::matvarden::EXPORTER_COMMAND
             | crate::aaa::service::COMMAND
-            | crate::ssh::AAA_COMMAND,
+            | crate::ssh::AAA_COMMAND
+            | crate::waf::LOG_COMMAND,
             dir,
             ..,
         ] => {
@@ -943,7 +967,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 || *script == crate::syslog::setup_script()
                 || *script == crate::monitor::setup_script()
                 || *script == crate::monitor::agent_setup_script()
-                || *script == crate::zerotrust::setup_script() =>
+                || *script == crate::zerotrust::setup_script()
+                || *script == crate::waf::setup_script() =>
         {
             // Skriptet skriver chronyds eller rsyslogs konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -956,7 +981,9 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 || *script == crate::syslog::start_script()
                 || *script == crate::monitor::start_script()
                 || *script == crate::monitor::agent_start_script()
-                || *script == crate::zerotrust::start_script() =>
+                || *script == crate::zerotrust::start_script()
+                || *script == crate::waf::start_script()
+                || *script == crate::kryptdns::start_script() =>
         {
             // Startskriptet startar chronyd eller rsyslogd och skriver pid-filen.
             let pid = a

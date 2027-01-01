@@ -20,6 +20,8 @@ use crate::bond::{self, BondMode};
 mod evpn_ui;
 #[path = "inspector_flode.rs"]
 mod flode_ui;
+#[path = "inspector_hsrp.rs"]
+mod hsrp_section;
 #[path = "inspector_iot.rs"]
 mod iot_section;
 #[path = "inspector_isis.rs"]
@@ -138,6 +140,8 @@ pub enum InspectorAction {
     OpenZeroTrust,
     /// Öppna kommandologgen (vem körde vad över SSH).
     OpenAudit,
+    /// Öppna fönstret Webbrandvägg.
+    OpenWaf,
     /// Markera länken på ritytan.
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.
@@ -227,6 +231,8 @@ pub enum InspectorAction {
     },
 }
 
+#[path = "inspector_kryptdns.rs"]
+mod dns_section;
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
 #[path = "inspector_portal.rs"]
@@ -235,6 +241,8 @@ mod portal_section;
 mod sdwan_section;
 #[path = "inspector_siem.rs"]
 mod siem_section;
+#[path = "inspector_waf.rs"]
+mod waf_section;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -980,6 +988,7 @@ fn node_view(
         iot_section::broker_section(ui, n, id, &sensors, &actuators);
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
+            dns_section::node_section(ui, n, info, actions);
         }
 
         if !n.ns.firewall_zones.is_empty()
@@ -1142,6 +1151,7 @@ fn node_view(
                 &rpki_servers,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            hsrp_section::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             acl_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
@@ -1339,6 +1349,7 @@ fn node_view(
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    hsrp_section::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
     tunnel::live_section(ui, topo, id, info, actions);

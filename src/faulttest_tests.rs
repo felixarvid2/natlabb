@@ -35,7 +35,16 @@ fn v(s: &str) -> Vec<String> {
 
 #[test]
 fn felen_gar_att_skriva_och_lasa() {
-    for id in ["vrrp", "stp", "ospf", "mlag", "lastbalanserare", "bond", "bgp"] {
+    for id in [
+        "vrrp",
+        "hsrp",
+        "stp",
+        "ospf",
+        "mlag",
+        "lastbalanserare",
+        "bond",
+        "bgp",
+    ] {
         let t = template(id);
         let all = choices(&t);
         assert!(!all.is_empty(), "{id}");
@@ -125,6 +134,16 @@ fn kommandona_for_varje_slags_fel() {
     assert_eq!(c.restore[0].last().unwrap(), "eth0");
     assert!(c.restore[0].contains(&"10.50.0.254/24".to_string()));
     assert_eq!(c.restore[1], in_ns("r1", vrrp::start_argv("r1")));
+
+    let t = template("hsrp");
+    for (spec, action) in [("stoppa r1:hsrp", "stop"), ("krascha r1:hsrp", "crash")] {
+        let f = parse_fault(&t, spec).unwrap();
+        let c = commands(&t, &opts(), &[f], &all_up(&t)).unwrap();
+        assert_eq!(c.fault[0][6], action, "{:?}", c.fault);
+        assert_eq!(c.restore, [in_ns("r1", crate::hsrp::start_argv("r1"))]);
+        assert!(guard_cmd_ok(false, &c.fault[0]) && guard_cmd_ok(true, &c.restore[0]));
+        assert!(!guard_cmd_ok(true, &c.fault[0]));
+    }
 
     let t = template("ospf");
     let f = parse_fault(&t, "tjanst r1:ospfd").unwrap();

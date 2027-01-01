@@ -182,6 +182,12 @@ pub enum Goal {
         port: u16,
         allow: bool,
     },
+    /// Webbrandväggen i `node` stoppar fortfarande (läget Blockera) och har
+    /// stängt av just regeln `rule`, ingen annan.
+    WafRule {
+        node: String,
+        rule: u32,
+    },
     /// Lastbalanseraren i `node` delar trafiken mellan alla `backends`.
     Balances {
         node: String,
@@ -469,6 +475,26 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                     "{port} har {}, men ska ligga i {in_subnet}.",
                     have.join(", ")
                 ))
+            }
+        }
+        Goal::WafRule { node, rule } => {
+            let waf = env
+                .topo
+                .nodes
+                .iter()
+                .find(|n| n.name == *node)
+                .and_then(|n| n.ns.services.iter().find(|s| crate::waf::is_waf(s)))
+                .map(crate::waf::config_of);
+            match waf {
+                None => GoalStatus::NotYet(format!("{node} har ingen webbrandvägg.")),
+                Some(c) if c.mode != crate::waf::WafMode::Block => {
+                    GoalStatus::NotYet("Webbrandväggen ska fortsätta att blockera.".into())
+                }
+                Some(c) if c.disabled == [*rule] => GoalStatus::Done,
+                Some(c) if c.disabled.contains(rule) => {
+                    GoalStatus::NotYet("Stäng bara av den regel som gav falsklarmet.".into())
+                }
+                Some(_) => GoalStatus::NotYet("Regeln som ger falsklarmet är fortfarande på.".into()),
             }
         }
         Goal::HasGateway { node, gateway } => {
