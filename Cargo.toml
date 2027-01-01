@@ -36,5 +36,10 @@ ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+# Deflate-backend för zip. Finns redan i trädet genom egui (png).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+roxmltree = "0.21.3"
+base64 = "0.23"
 
 [dev-dependencies]

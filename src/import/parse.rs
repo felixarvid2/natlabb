@@ -62,6 +62,10 @@ pub struct Parsed {
     pub secrets: BTreeMap<(String, &'static str), usize>,
     /// Det som inte gick att läsa alls.
     pub skipped: Vec<String>,
+    /// Kablarna (grannarna) är alla som finns: ingenting annat gissas (se `super::project`).
+    pub exact: bool,
+    /// Enheter vars slag är givet, efter namn.
+    pub kinds: BTreeMap<String, crate::model::NodeKind>,
 }
 
 /// Gränssnittets typ i full form och numret: `Gi0/1`, `GigabitEthernet 0/1`

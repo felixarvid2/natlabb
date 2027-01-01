@@ -120,6 +120,7 @@ impl App {
             Cmd::ExporteraRapport => self.open_report_export(),
             Cmd::ImporteraClab => self.open_interop(interop::Kind::Import),
             Cmd::ImporteraCisco => self.open_interop(interop::Kind::Config),
+            Cmd::ImporteraProjekt => self.open_interop(interop::Kind::Project),
             Cmd::ExporteraClab => self.open_interop(interop::Kind::Clab),
             Cmd::ExporteraAnsible => self.open_interop(interop::Kind::Ansible),
             Cmd::Netbox => self.open_netbox(),

@@ -1519,4 +1519,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Paket för arm64, till exempel för Raspberry Pi.
 - [ ] (claimed: claude) Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
 - [ ] (claimed: claude) "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
-- [ ] (claimed: claude) Import från GNS3 och EVE-NG.
+- [x] Import från GNS3 och EVE-NG.
+  Klart: `.gns3`, `.gns3project`, `.unl` och EVE-NG:s zip i fönstret och `natlabb import`, med inställningarna genom de befintliga
+  importörerna, VLAN, adresser, placering och rapport; opålitliga filer med gränser, XML utan DTD. Gränser: provad mot ett
+  projekt från GNS3-server 2.2 med VPCS, switch och hubb, inte med routrar och inte mot en riktig EVE-NG; ingen dra-och-släpp
+  (finns inte för andra importer heller).

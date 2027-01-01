@@ -1970,6 +1970,28 @@ AI-verktyget `natlabb_import_config` gör detsamma med texterna och frågar dig 
 
 **Gränser:** bara IPv4-delen av BGP, ingen route reflector och inga ruttfilter för BGP, inga fasta adresser i DHCP, inga spärrar av typen svart hål, bara en brygga per MikroTik, inget WireGuard, EoIP eller trådlöst, och SNMP sätts upp för hand. Från Cisco: inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går och inga VRF:er utöver det kommandoraden själv förstår; HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
+## Importera från GNS3 och EVE-NG
+
+**Arkiv → Importera GNS3 eller EVE-NG…** (eller `natlabb import FIL`) gör en ritning av ett projekt:
+
+- **GNS3:** `.gns3` (projektfilen i sin mapp, format 2.x och 3.x) eller ett portabelt projekt, `.gns3project`.
+- **EVE-NG:** `.unl`, flera `.unl` på en gång, eller en exporterad `.zip`.
+
+```sh
+natlabb import projekt.gns3 -o lab.json          # skriver inte över; rapporten på stderr
+natlabb import ett.unl tva.unl -o lab.json       # läggs bredvid varandra
+```
+
+**Så översätts enheterna.** VPCS blir datorer med adress och gateway ur `startup.vpc`. Dynamips-, IOL- och QEMU-enheter blir routrar, switchar eller datorer efter avbildens namn. GNS3:s switch behåller portarnas VLAN. Hubbar, och EVE-NG-nät med fler än två portar, blir switchar. Ett EVE-NG-nät med två portar blir en kabel, liksom en seriell länk. Docker blir en container med bara avbildens namn: importen hämtar och startar inget, men **ett bygge gör det**, så kontrollera avbilden först. Startinställningar som känns igen (Cisco, Junos, RouterOS) läses med samma tolkar som [konfigurationsimporten](#importera-konfiguration-cisco-junos-routeros). Heter portarna olika i projektet och i inställningen matchas de i ordning, och rapporten säger det. Placeringen följer projektet. Kablarna är projektets egna: inga gissas.
+
+**Moln, NAT och management** (`pnet`) kopplas aldrig till datorns riktiga nät. I deras ställe står en fristående switch, och rapporten säger det.
+
+**Rapporten** listar allt som inte gick att ta med och allt som antogs, som för Cisco. Lösenord och nycklar tas aldrig med.
+
+**Filerna räknas som opålitliga.** Arkiv läses i minnet och inga sökvägar ur dem skrivs. Gränser: 200 enheter, 500 kablar, 4 MB per fil, 32 MB uppackat, 5 000 filer i ett arkiv och högst 200 gångers uppackning. XML med DTD nekas, så inga entiteter expanderas. Startskript och startkommandon tas aldrig med.
+
+**Gränser:** VirtualBox, VMware och okända typer blir datorer eller utelämnas; avbilder och diskar följer aldrig med. QinQ blir en trunk. Inställningar för QEMU-enheter finns bara med om projektet har dem som textfil. Importen är provad med påhittade projekt och med ett portabelt projekt skapat av GNS3-server 2.2 (VPCS, switch och hubb). Den är **inte provad med GNS3-routrar eller mot en riktig EVE-NG-installation**.
+
 ## NetBox: hämta och lämna adressplanen
 
 Har du ett eget NetBox (3.7 eller 4.x) kan **Arkiv, NetBox…** (eller kommandopaletten) rita ditt nät efter det och lämna labbets adressplan dit. Allt går genom NetBox REST-API, som din vanliga användare.
@@ -2650,6 +2672,7 @@ sudo natlabb teardown FIL [--force] [--dry-run]
 natlabb snapshot save|list|diff|restore|delete FIL …  # ögonblicksbilder
 natlabb export clab|ansible FIL [-o UT]   # containerlab-fil eller Ansible-playbook
 natlabb import clab FIL.clab.yml [-o UT]  # ritning ur en containerlab-fil
+natlabb import PROJEKT... [-o UT]          # ritning ur GNS3 eller EVE-NG
 natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell

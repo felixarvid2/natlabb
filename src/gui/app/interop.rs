@@ -1,4 +1,5 @@
-//! Arkiv: importera containerlab och exportera till containerlab och Ansible.
+//! Arkiv: importera containerlab, GNS3, EVE-NG och inställningar, och exportera till
+//! containerlab och Ansible.
 
 use super::*;
 use crate::import::{self, Vendor};
@@ -10,6 +11,8 @@ pub(super) enum Kind {
     Clab,
     Ansible,
     Config,
+    /// GNS3 eller EVE-NG.
+    Project,
 }
 
 #[derive(Default)]
@@ -74,6 +77,7 @@ impl App {
         let path = match kind {
             Kind::Import => format!("{}/", dir.display()),
             Kind::Config => String::new(),
+            Kind::Project => format!("{}/", dir.display()),
             Kind::Clab => dir.join(format!("{base}.clab.yml")).display().to_string(),
             Kind::Ansible => dir.join(format!("{base}-ansible")).display().to_string(),
         };
@@ -166,6 +170,15 @@ impl App {
                 ),
                 tr("Importera"),
             ),
+            Kind::Project => (
+                tr("Importera GNS3 eller EVE-NG"),
+                tr(
+                    "En sökväg per rad: ett GNS3-projekt (.gns3 eller .gns3project), EVE-NG:s \
+                 .unl-filer eller en exporterad zip. Inget i filerna körs eller hämtas, och det \
+                 som inte gick att ta med listas.",
+                ),
+                tr("Importera"),
+            ),
             Kind::Import => (
                 tr("Importera containerlab"),
                 tr(
@@ -193,7 +206,7 @@ impl App {
                 ui.set_min_width(460.0);
                 ui.label(help);
                 ui.label(tr("Sökväg"));
-                let field = if kind == Kind::Config {
+                let field = if matches!(kind, Kind::Config | Kind::Project) {
                     egui::TextEdit::multiline(&mut path).desired_rows(4)
                 } else {
                     egui::TextEdit::singleline(&mut path)
@@ -222,6 +235,13 @@ impl App {
             Kind::Config => {
                 let r = self.import_config(&path);
                 // Fönstret står kvar med texten om något var fel.
+                if r.is_err() {
+                    self.interop.dialog = Some((kind, path.clone()));
+                }
+                r
+            }
+            Kind::Project => {
+                let r = import::load_project(&import_paths(&path)).map(|i| self.queue_import(i));
                 if r.is_err() {
                     self.interop.dialog = Some((kind, path.clone()));
                 }
@@ -265,6 +285,12 @@ impl App {
             }
         };
         if let Err(e) = result {
+            // Dialogen kan stå kvar: samma rubrik på två fönster ger samma id i egui.
+            let title = if self.interop.dialog.is_some() {
+                tr("Importen misslyckades")
+            } else {
+                title
+            };
             self.message(title, format!("{e:#}"));
         }
     }
