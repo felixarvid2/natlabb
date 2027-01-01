@@ -181,10 +181,6 @@
 "router advertisements och DHCPv6 importeras inte": "router advertisements and DHCPv6 are not imported",
 "MSTP-instanserna importeras inte": "the MSTP instances are not imported",
 "bara den första virtuella adressen importeras": "only the first virtual address is imported",
-"Gör en ritning av en fil från ett annat verktyg, eller av inställningar från Cisco, Junos och RouterOS. Lösenord och nycklar tas aldrig med": "Make a drawing from another tool's file, or from Cisco, Junos and RouterOS configurations. Passwords and keys are never included",
-"Gör en ritning av en fil från ett annat verktyg, eller av inställningar från Cisco, Junos och RouterOS. Lösenord och nycklar tas aldrig med.": "Make a drawing from another tool's file, or from Cisco, Junos and RouterOS configurations. Passwords and keys are never included.",
-"Filer eller mappar med inställningar": "Files or folders with configurations",
-"Filer eller mappar med inställningar.": "Files or folders with configurations.",
 "Format för filerna. Utan (`auto`) känns varje fils format igen": "Format of the files. Without (`auto`) each file's format is detected",
 "Format för filerna. Utan (`auto`) känns varje fils format igen.": "Format of the files. Without (`auto`) each file's format is detected."
 }

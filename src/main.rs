@@ -265,13 +265,15 @@ enum Command {
         #[command(subcommand)]
         cmd: ExportCmd,
     },
-    /// Gör en ritning av en fil från ett annat verktyg, eller av inställningar
-    /// från Cisco, Junos och RouterOS. Lösenord och nycklar tas aldrig med.
+    /// Gör en ritning av en fil från ett annat verktyg (containerlab, GNS3, EVE-NG),
+    /// eller av inställningar från Cisco, Junos och RouterOS. Lösenord och nycklar tas
+    /// aldrig med.
     #[command(args_conflicts_with_subcommands = true)]
     Import {
         #[command(subcommand)]
         cmd: Option<ImportCmd>,
-        /// Filer eller mappar med inställningar.
+        /// Filer eller mappar med inställningar, eller projekt (.gns3, .gns3project,
+        /// .unl eller zip från EVE-NG).
         files: Vec<PathBuf>,
         /// Format för filerna. Utan (`auto`) känns varje fils format igen.
         #[arg(long = "fran", value_name = "FORMAT", default_value = "auto",
@@ -572,6 +574,12 @@ enum Command {
     /// Intern: startar och stoppar `lldpd` och läser grannarna.
     #[command(hide = true)]
     Lldp {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skickar ett märkt UDP-datagram åt labbtesterna.
+    #[command(hide = true)]
+    UdpProv {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -2267,6 +2275,7 @@ mod natlabb_cli {
             Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
+            Command::UdpProv { args } => natlabb::labbtest::udp::main(&args),
             Command::SiemSamlare { args } => natlabb::siem::collector::main(&args),
             Command::SiemKalla { args } => natlabb::siem::source::main(&args),
             Command::SiemSwitch { args } => natlabb::siem::source::switch_main(&args),
@@ -3732,8 +3741,14 @@ mod natlabb_cli {
         } else {
             print!("{}", ap::text(&plan));
         }
-        if out.is_some() {
-            write_drawing(&plan.result, out)?;
+        if let Some(out) = out {
+            natlabb::skydd::create_like(file, &out, &plan.result)?;
+            say!(
+                "Sparade {} ({} enheter, {} kablar).",
+                out.display(),
+                plan.result.nodes.len(),
+                plan.result.links.len()
+            );
         }
         Ok(())
     }
@@ -3747,7 +3762,11 @@ mod natlabb_cli {
         if files.is_empty() {
             bail!("Ingen fil att läsa.");
         }
-        let i = import::import_as(&import::read_files(files)?, Vendor::from_name(from))?;
+        let i = if files.iter().any(|f| import::is_project(f)) {
+            import::load_project(files)?
+        } else {
+            import::import_as(&import::read_files(files)?, Vendor::from_name(from))?
+        };
         write_drawing(&i.topo, out)?;
         for line in i.report.lines() {
             say_err!("{line}");

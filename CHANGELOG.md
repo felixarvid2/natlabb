@@ -4,6 +4,11 @@
 
 - **Skyddade labbfiler:** kryptera labbet med ett lösenord (Arkiv, Skydda med lösenord), eller spara en kopia utan hemligheter att dela med andra. Även ögonblicksbilder och det sparade byggda nätet krypteras. `natlabb skydda`, `oppna-skydd`, `utan-hemligheter` och `--losenordsfil`. Nya labbfiler med lösenord kan bara läsas av ägaren.
 - **Lösenord i processlistan:** tjänsternas konfiguration skickas inte längre på kommandoraden när nätet byggs, så andra användare på datorn kan inte läsa den. Journalen sparar den inte heller.
+- **Labbtester mot det byggda nätet:** adresser, VLAN, rutter och UDP-portar mäts nu på riktigt, och "når inte" godkänns inte när tjänsten bara är avstängd.
+- **Import från GNS3 och EVE-NG:** öppna projekt och exporterade arkiv i Arkiv-menyn eller med `natlabb import`. Importen hämtar och startar inget.
+- **Adressplanerare:** dela upp ett nät efter antal enheter, se allt som ändras och lägg in det med ett ångra-steg. Med kalkylator och `natlabb adressplan`.
+- **Vad händer om?:** se utan att bygga vad som slutar fungera om kablar eller enheter försvinner, och hitta enda felpunkter. Även `natlabb vad-hander-om`.
+- **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 
 ## 0.14.0

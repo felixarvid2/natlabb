@@ -21,8 +21,10 @@ use crate::model::{NodeKind, ServiceKind, Topology};
 use crate::uppdrag::{self, Check, Proto};
 
 pub mod output;
+mod real;
 pub mod state;
 mod suggest;
+pub mod udp;
 pub use suggest::suggest;
 
 /// Flest tester i en labbfil.
@@ -174,6 +176,14 @@ impl Part {
         }
     }
 
+    /// Godkänt, med vad som faktiskt mättes.
+    fn note(why: impl Into<String>) -> Part {
+        Part {
+            why: why.into(),
+            ..Part::ok()
+        }
+    }
+
     fn unknown(why: impl Into<String>) -> Part {
         Part {
             status: Status::Oprovat,
@@ -260,12 +270,16 @@ pub enum Net<'a> {
 /// Går testet att prova i ett byggt nät? Övriga gäller bara ritningen.
 pub fn tests_the_net(t: &Topology, c: &Check) -> bool {
     match c {
-        Check::Nar { port, proto, .. } => !(port.is_some() && *proto == Proto::Udp),
-        Check::Namn { .. }
+        Check::Nar { .. }
+        | Check::Namn { .. }
         | Check::Vag { .. }
         | Check::Granne { .. }
         | Check::Lan { .. }
-        | Check::Https { .. } => true,
+        | Check::Https { .. }
+        | Check::Adress { .. }
+        | Check::Vlan { .. }
+        | Check::Trunk { .. }
+        | Check::Rutt { .. } => true,
         Check::Tjanst { enhet, tjanst } => {
             *tjanst != ServiceKind::Vpn
                 && (tjanst.port() != 0
@@ -350,7 +364,11 @@ fn run_one(t: &Topology, test: &LabTest, net: &Net, opts: Options) -> Outcome {
         Err(e) => (Part::unknown(e), None),
         Ok(()) => (drawing_part(t, &test.check), net_part(t, &test.check, net, opts)),
     };
-    let status = combine(&drawing, net.as_ref());
+    // Vet ritningen inte svaret (DHCP, inloggning, routingprotokoll) avgör nätet ensamt.
+    let status = match &net {
+        Some(n) if valid(test).is_ok() && drawing_cannot_tell(t, &test.check).is_some() => n.status,
+        _ => combine(&drawing, net.as_ref()),
+    };
     Outcome {
         id: test.id,
         name: test.name.trim().to_string(),
@@ -397,7 +415,60 @@ fn drawing_part(t: &Topology, c: &Check) -> Part {
     }
     match uppdrag::check_drawing(t, c) {
         Ok(()) => Part::ok(),
-        Err(why) => Part::fail(why),
+        Err(why) => match drawing_cannot_tell(t, c) {
+            Some(unknown) => Part::unknown(unknown),
+            None if learned_route(t, c) => Part::ok(),
+            None => Part::fail(why),
+        },
+    }
+}
+
+/// Rutten finns i den tabell som ritningen räknar fram (t.ex. lärd med OSPF).
+fn learned_route(t: &Topology, c: &Check) -> bool {
+    let Check::Rutt { enhet, mal, via } = c else {
+        return false;
+    };
+    let Some(n) = t.nodes.iter().find(|n| n.name == *enhet) else {
+        return false;
+    };
+    let vrf = real::vrf_of(t, n, mal, via);
+    let table = if vrf.is_empty() { "main" } else { vrf.as_str() };
+    crate::pathtrace::model_routes(t, n.id)
+        .iter()
+        .any(|r| r.table == table && r.dst == *mal && r.via == *via)
+}
+
+/// Det som bara det byggda nätet vet, när ritningen inte själv uppfyller målet.
+fn drawing_cannot_tell(t: &Topology, c: &Check) -> Option<&'static str> {
+    if uppdrag::check_drawing(t, c).is_ok() || learned_route(t, c) {
+        return None;
+    }
+    let node = |name: &str| t.nodes.iter().find(|n| n.name == name);
+    match c {
+        Check::Adress {
+            enhet, granssnitt, ..
+        } => {
+            let n = node(enhet)?;
+            t.links_of(n.id)
+                .filter_map(|l| l.ends_for(n.id))
+                .any(|(e, _)| e.iface.dhcp && (granssnitt == "*" || e.iface.name == *granssnitt))
+                .then_some("Adressen kommer av DHCP och syns bara i det byggda nätet.")
+        }
+        Check::Vlan { enhet, port, vlan } => {
+            let n = node(enhet)?;
+            let assigned = crate::nac::applies(t, n)
+                && crate::nac::known_vlans(t, n).contains(vlan)
+                && t.links_of(n.id)
+                    .filter_map(|l| l.ends_for(n.id))
+                    .any(|(e, _)| e.iface.name == *port);
+            assigned.then_some("VLAN:et delas ut vid inloggningen och syns bara i det byggda nätet.")
+        }
+        Check::Rutt { enhet, .. } => {
+            let n = node(enhet)?;
+            crate::frr::enabled(n)
+                .then_some("Rutten kan komma från ett routingprotokoll och syns då bara i det byggda nätet.")
+        }
+        _ => None,
     }
 }
 
@@ -509,30 +580,48 @@ fn read_ns(ns: &str, run: &Runner) -> Result<Built, String> {
     Ok(Built { addrs, up })
 }
 
-/// "Når inte" på en port där inget lyssnar stämmer, men säger inget om brandväggar och listor.
-fn silent_port(applied: &Topology, c: &Check, ip: &str, run: &Runner) -> Option<String> {
-    let Check::Nar {
-        port: Some(port),
-        ska: false,
-        ..
-    } = c
-    else {
-        return None;
+/// "Når inte" på en TCP-port bevisar något bara när tjänsten kör: annars är tystnaden
+/// väntad också utan spärr.
+fn service_runs(applied: &Topology, to: &str, ip: &str, port: u16, run: &Runner) -> Result<String, String> {
+    let owner = applied.nodes.iter().find(|n| n.name == to).or_else(|| {
+        crate::pathtrace::resolve_target(applied, ip)
+            .ok()
+            .and_then(|r| r.1)
+            .and_then(|id| applied.node(id))
+    });
+    let Some(mut n) = owner else {
+        return Err(format!(
+            "{ip} är ingen enhet i labbet, så det går inte att se om något lyssnar på port {port}."
+        ));
     };
-    let (_, owner) = crate::pathtrace::resolve_target(applied, ip).ok()?;
-    let n = applied.node(owner?)?;
-    let ns = applied.node_ns(n.id)?;
-    let argv = ["ip", "netns", "exec", &ns, "ss", "-Hlnt"].map(String::from);
-    let o = run(&argv, timeout(&argv));
-    let end = format!(":{port}");
-    let listens = o
-        .stdout
-        .lines()
-        .any(|l| l.split_whitespace().nth(3).is_some_and(|a| a.ends_with(&end)));
-    (o.code == Some(0) && !listens).then(|| {
-        let name = &n.name;
-        format!("Inget lyssnar på port {port} på {name}, så testet säger inget om vad som spärras på vägen.")
-    })
+    let mut port = port;
+    // En vidarebefordrad port: tjänsten ska köra hos den som får trafiken.
+    for _ in 0..3 {
+        let Some(f) =
+            n.ns.forwards
+                .iter()
+                .find(|f| f.proto == crate::model::ForwardProto::Tcp && f.external == port)
+        else {
+            break;
+        };
+        let next = crate::pathtrace::resolve_target(applied, f.to.trim())
+            .ok()
+            .and_then(|r| r.1)
+            .and_then(|id| applied.node(id));
+        let Some(next) = next else { break };
+        port = f.port();
+        n = next;
+    }
+    let name = &n.name;
+    match udp::listens(n, false, port, run) {
+        Some(true) => Ok(name.clone()),
+        Some(false) => Err(format!(
+            "Inget lyssnar på port {port} på {name}: tjänsten kör inte, så testet säger inget om vad som spärras på vägen."
+        )),
+        None => Err(format!(
+            "Det går inte att se om något lyssnar på port {port} på {name}."
+        )),
+    }
 }
 
 /// Innan "når inte" räknas: finns båda ändarna på riktigt? Annars bevisar tystnaden ingenting.
@@ -615,7 +704,11 @@ fn probe_once(applied: &Topology, c: &Check, run: &Runner) -> Part {
         | Check::Vag { fran, .. }
         | Check::Namn { fran, .. }
         | Check::Https { fran, .. } => Some(fran),
-        Check::Tjanst { enhet, .. } | Check::Lan { enhet, .. } | Check::Granne { enhet, .. } => Some(enhet),
+        Check::Tjanst { enhet, .. }
+        | Check::Lan { enhet, .. }
+        | Check::Granne { enhet, .. }
+        | Check::Adress { enhet, .. }
+        | Check::Rutt { enhet, .. } => Some(enhet),
         _ => None,
     };
     if let Some(s) = source
@@ -624,16 +717,47 @@ fn probe_once(applied: &Topology, c: &Check, run: &Runner) -> Part {
             .iter()
             .any(|n| n.name == *s && matches!(n.kind, NodeKind::Vm | NodeKind::Azure | NodeKind::External))
     {
-        return Part::unknown(format!("Det går inte att köra kommandon inne i {s}."));
+        return Part::unknown(format!(
+            "Det går inte att köra kommandon inne i {s} (virtuella maskiner, Azure-VM och befintliga gränssnitt). Testet provas bara mot ritningen."
+        ));
+    }
+    match c {
+        Check::Adress {
+            enhet,
+            granssnitt,
+            nat,
+        } => return real::address(applied, enhet, granssnitt, nat, run),
+        Check::Vlan { enhet, port, vlan } => {
+            return real::vlan(applied, enhet, port, real::Want::Access(*vlan), run);
+        }
+        Check::Trunk { enhet, port, vlan } => {
+            return real::vlan(applied, enhet, port, real::Want::Trunk(vlan), run);
+        }
+        Check::Rutt { enhet, mal, via } => return real::route(applied, enhet, mal, via, run),
+        _ => {}
     }
     let asked = c;
     let c = match with_lease(applied, c, run) {
         Ok(c) => c,
         Err(e) => return Part::unknown(e),
     };
-    let Some(probe) = uppdrag::probe(applied, &c) else {
-        return Part::unknown("Det går inte att prova i det byggda nätet.");
+    let udp_port = match (&c, asked) {
+        (
+            Check::Nar {
+                port: Some(port),
+                proto: Proto::Udp,
+                till: ip,
+                ska,
+                ..
+            },
+            Check::Nar { fran, till, .. },
+        ) => Some((fran, till, ip, *port, *ska)),
+        _ => None,
     };
+    let probe = uppdrag::probe(applied, &c);
+    if probe.is_none() && udp_port.is_none() {
+        return Part::unknown("Det går inte att prova i det byggda nätet.");
+    }
     // "Når inte" bevisar något bara när båda ändarna finns på riktigt.
     if let (
         Check::Nar { ska: false, till, .. },
@@ -649,18 +773,43 @@ fn probe_once(applied: &Topology, c: &Check, run: &Runner) -> Part {
             return Part::unknown(e);
         }
     }
+    if let Some((fran, till, ip, port, ska)) = udp_port {
+        return match crate::pathtrace::resolve_target(applied, ip) {
+            Ok((ip, _)) => udp::probe(applied, fran, till, &ip, port, ska, run),
+            Err(_) => Part::unknown(format!("Det går inte att hitta adressen till {till}.")),
+        };
+    }
+    let Some(probe) = probe else {
+        return Part::unknown("Det går inte att prova i det byggda nätet.");
+    };
+    // "Når inte" på en port räknas bara när tjänsten kör.
+    let mut listener = None;
+    if let (
+        Check::Nar {
+            ska: false,
+            port: Some(port),
+            till: ip,
+            ..
+        },
+        Check::Nar { till, .. },
+    ) = (&c, asked)
+    {
+        let ip = crate::pathtrace::resolve_target(applied, ip).map_or_else(|_| ip.clone(), |r| r.0);
+        match service_runs(applied, till, &ip, *port, run) {
+            Ok(name) => listener = Some((name, *port)),
+            Err(e) => return Part::unknown(e),
+        }
+    }
     let o = run(&probe.argv, timeout(&probe.argv));
     if let Some(why) = could_not_run(&probe.argv, &o) {
         return Part::unknown(why);
     }
     if probe.passed((o.code == Some(0)).then_some(o.stdout.as_str())) {
-        let note = match &c {
-            Check::Nar { till, .. } => silent_port(applied, &c, till, run),
-            _ => None,
-        };
-        Part {
-            why: note.unwrap_or_default(),
-            ..Part::ok()
+        match listener {
+            Some((name, port)) => Part::note(format!(
+                "Mätt: blockerad. En tjänst lyssnar på port {port} på {name}, men anslutningen kom inte fram."
+            )),
+            None => Part::ok(),
         }
     } else {
         Part::fail(failed_why(asked))
@@ -720,3 +869,6 @@ pub fn is_built(t: &Topology, run: &Runner) -> bool {
 #[cfg(test)]
 #[path = "labbtest/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "labbtest/tests_net.rs"]
+mod tests_net;

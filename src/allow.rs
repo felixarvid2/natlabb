@@ -470,6 +470,17 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
             };
         }
+        // Labbtesternas UDP-prov: högst två datagram till en adress och port.
+        if let [_, c, rest @ ..] = argv
+            && c == crate::labbtest::udp::COMMAND
+        {
+            need_ns(ctx, "UDP-provet")?;
+            return if crate::labbtest::udp::args_ok(rest) {
+                Ok(())
+            } else {
+                Err("udp-prov tar en adress, en port, dns, ntp, syslog eller data och ett märke".into())
+            };
+        }
         // Gästportalen (se `crate::gastportal`): servern, listan över de
         // inloggade och frånkoppling. Allt i routerns namnrymd.
         if let [_, c, rest @ ..] = argv
@@ -8701,6 +8712,30 @@ mod tests {
         deny("ip netns exec r1 dnsmasq --tftp-root=/run/natlabb/dhcp/tftp/r1/n0");
         deny("ip netns exec r1 dnsmasq --dhcp-boot=tag:n0,/etc/passwd");
         deny("rm -rf /run/natlabb/dhcp/tftp/..");
+    }
+
+    #[test]
+    fn labbtesternas_udp_prov_bara_i_en_namnrymd_och_i_sin_form() {
+        let exe = crate::rstpd::exe();
+        let prov = |args: &str| {
+            let mut v = vec![exe.clone(), "udp-prov".to_string()];
+            v.extend(args.split(' ').map(String::from));
+            v
+        };
+        let good = "10.0.0.1 53 dns 0123abcd";
+        assert_eq!(check_with(&in_ns("pc1", prov(good)), &fake()), Ok(()));
+        // Aldrig i datorns egen namnrymd.
+        assert!(check_with(&prov(good), &fake()).is_err());
+        for bad in [
+            "10.0.0.1 53 dns",
+            "10.0.0.1 1-1024 data 0123abcd",
+            "10.0.0.0/24 53 data 0123abcd",
+            "255.255.255.255 67 data 0123abcd",
+            "10.0.0.1 53 data ;reboot;",
+            "10.0.0.1 53 data 0123abcd --fil",
+        ] {
+            assert!(check_with(&in_ns("pc1", prov(bad)), &fake()).is_err(), "{bad}");
+        }
     }
 
     #[test]

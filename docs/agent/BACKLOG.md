@@ -1504,7 +1504,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
   över vem som körde vad.
 - [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
-- [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
+- [x] Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
+  Klart: adress, VLAN/trunk och rutt läses av i det byggda nätet, UDP mäts (DNS- och NTP-svar, syslograd i loggen, annars märkt
+  datagram som räknas i målet), och "når inte" kräver att tjänsten lyssnar. Gränser: andra UDP-tjänster än DNS och NTP svarar inte
+  i mätningen, kommandon går inte att köra i VM, det finns inget testslag för "samma VLAN". Riktigt test i `tests/real_labbtest.rs`
+  kört på 6.8 och 7.0.
 - [ ] (claimed: claude) EIGRP med FRR.
 - [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
@@ -1521,7 +1525,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   `arm64` kör enhetstester, installerar paketet och kör ett urval av nättesterna. Gränser: virtuella maskiner är x86 och emuleras;
   inte provat på en riktig Raspberry Pi.
 - [x] Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
-  Klart: fönstret, `natlabb adressplan`, MCP-förslag, CSV och rapportavsnitt. Fri text och det som inte säkert går att översätta listas som "Se över själv". IPv6 får adresser men inga rutter. Publika och påhittade internetnät planeras om om de inte låses. Testat mot alla mallar i vägspårningen, inte i ett byggt nät.
+  Klart: fönstret, `natlabb adressplan`, MCP-förslag, CSV och rapportavsnitt. Fri text och det som inte säkert går att översätta listas som "Se över själv". IPv6 får adresser men inga rutter. Publika nät är låsta från början. Testat mot alla mallar i vägspårningen, inte i ett byggt nät.
 - [x] "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
   Klart: fönstret med högerklick och svaga punkter, `natlabb vad-hander-om`, MCP, rapportavsnitt. Räknar inte spanning trees portval, omställningstid, hälsokontroll mot leverantören, SD-WAN-mätningar eller multicast (sägs i resultatet). `tests/real_vadhanderom.rs` (OSPF och VRRP) körd i VM och stämmer med feltestet.
-- [ ] (claimed: claude) Import från GNS3 och EVE-NG.
+- [x] Import från GNS3 och EVE-NG.
+  Klart: `.gns3`, `.gns3project`, `.unl` och EVE-NG:s zip i fönstret och `natlabb import`, med inställningarna genom de befintliga
+  importörerna, VLAN, adresser, placering och rapport; opålitliga filer med gränser, XML utan DTD. Gränser: provad mot ett
+  projekt från GNS3-server 2.2 med VPCS, switch och hubb, inte med routrar och inte mot en riktig EVE-NG; ingen dra-och-släpp
+  (finns inte för andra importer heller).

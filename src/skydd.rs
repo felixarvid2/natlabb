@@ -437,6 +437,17 @@ pub fn create(path: &Path, t: &Topology) -> Result<()> {
         .with_context(|| format!("kunde inte skapa {}", path.display()))
 }
 
+/// Som [`create`], men en ritning ur en skyddad fil får samma skydd i den nya.
+pub fn create_like(source: &Path, path: &Path, t: &Topology) -> Result<()> {
+    let Some(pw) = key_for(source) else {
+        return create(path, t);
+    };
+    create_new(path, encode(t, Some(&pw))?.as_bytes(), true)
+        .with_context(|| format!("kunde inte skapa {}", path.display()))?;
+    remember(path, &pw);
+    Ok(())
+}
+
 // ---------------------------------------------------------------- filer
 
 /// Körs vi med sudo får en ny fil den som körde sudo som ägare, så att en fil

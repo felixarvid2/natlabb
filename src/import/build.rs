@@ -172,6 +172,8 @@ struct Builder<'a> {
     stubs: HashMap<String, NodeId>,
     stub_count: usize,
     several_files: bool,
+    exact: bool,
+    kinds: std::collections::BTreeMap<String, NodeKind>,
 }
 
 type Port = (usize, usize);
@@ -450,6 +452,12 @@ impl<'a> Builder<'a> {
                     || d.global("vlan ")
                     || d.global("spanning-tree ")
             };
+            let given = self.kinds.get(&d.src.name).copied();
+            let is_switch = match given {
+                Some(k) if k.is_switch() => true,
+                Some(NodeKind::Pc | NodeKind::Container) => false,
+                _ => is_switch,
+            };
             let protocols = d.global("router ");
             let routing = !d.global("no ip routing")
                 && (d.global("ip routing")
@@ -484,7 +492,10 @@ impl<'a> Builder<'a> {
                 } else {
                     wanted.clone()
                 };
-                Some(self.add_node(NodeKind::Router, &name))
+                let kind = given
+                    .filter(|k| matches!(k, NodeKind::Pc | NodeKind::Container))
+                    .unwrap_or(NodeKind::Router);
+                Some(self.add_node(kind, &name))
             } else {
                 None
             };
@@ -625,6 +636,10 @@ impl<'a> Builder<'a> {
             return;
         };
         if self.cable(x, y).is_none() {
+            return;
+        }
+        // Med projektets egna kablar paras inga fler portar ihop.
+        if self.exact {
             return;
         }
         if let Some(why) = why {
@@ -1006,6 +1021,18 @@ impl<'a> Builder<'a> {
                 }
             }
             self.skip(p.0, no, &text, "inget känt i andra änden");
+        }
+    }
+
+    /// Inställda portar utan kabel i projektet sägs bort.
+    fn unconnected(&mut self) {
+        for p in self.all_ports() {
+            if self.cabled(p) {
+                continue;
+            }
+            let i = &self.devs[p.0].ifs[p.1];
+            let (text, no) = (format!("interface {}", i.shown), i.no);
+            self.skip(p.0, no, &text, "inget är kopplat till porten i projektet");
         }
     }
 
@@ -1574,12 +1601,22 @@ pub(super) fn build(
         stubs: HashMap::new(),
         stub_count: 0,
         several_files,
+        exact: parsed.exact,
+        kinds: parsed.kinds.clone(),
     };
     for d in &parsed.devices {
         b.read(d);
     }
     for (d, ifs) in others.iter().zip(other_ifs) {
         b.read_neutral(d, ifs);
+    }
+    if b.exact {
+        // Varje kabels port finns, även om inställningen inte nämner den.
+        for n in &parsed.neighbors {
+            if let Some(d) = b.find_dev(&n.owner) {
+                b.devs[d].port(&n.local);
+            }
+        }
     }
     b.spread_channels();
     b.nodes();
@@ -1594,11 +1631,15 @@ pub(super) fn build(
     b.svi_trunks();
     b.cable_hints();
     b.cable_neighbors(parsed);
-    b.cable_descriptions();
-    b.cable_sticks();
-    b.cable_subnets();
-    b.cable_trunks();
-    b.leftovers();
+    if b.exact {
+        b.unconnected();
+    } else {
+        b.cable_descriptions();
+        b.cable_sticks();
+        b.cable_subnets();
+        b.cable_trunks();
+        b.leftovers();
+    }
     for dev in 0..b.devs.len() {
         if let Some(n) = b.devs[dev].neutral {
             b.apply_neutral(dev, n);

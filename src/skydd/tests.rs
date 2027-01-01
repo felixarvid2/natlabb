@@ -233,6 +233,25 @@ fn skyddad_fil_skrivs_aldrig_over_med_klartext() {
 }
 
 #[test]
+fn kopian_av_en_skyddad_fil_blir_ocksa_skyddad() {
+    let d = dir("kopia");
+    let (a, b, c) = (d.join("a.json"), d.join("b.json"), d.join("c.json"));
+    let (t, _) = lab_with_secrets();
+    save(&a, &t, Some(&pw("ett"))).unwrap();
+    create_like(&a, &b, &t).unwrap();
+    assert!(file_is_protected(&b));
+    forget(&b);
+    assert_eq!(unlock(&b, &pw("ett")).unwrap(), t);
+    // Aldrig över en befintlig fil.
+    assert!(create_like(&a, &b, &t).is_err());
+    forget(&a);
+    create_like(&a, &c, &t).unwrap();
+    assert!(!file_is_protected(&c));
+    assert_eq!(mode(&c), 0o600);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn utan_hemligheter_lamnar_inget_kvar() {
     let (mut t, mut planted) = lab_with_secrets();
     // Fri text som någon har skapat av lösenorden.
