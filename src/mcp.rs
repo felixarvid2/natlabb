@@ -614,7 +614,7 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 24] = [
+const READ_ONLY: [&str; 25] = [
     "natlabb_test",
     "natlabb_netbox",
     "natlabb_recording_list",
@@ -636,6 +636,7 @@ const READ_ONLY: [&str; 24] = [
     "natlabb_trace_path",
     "natlabb_troubleshoot",
     "natlabb_check",
+    "natlabb_address_plan",
     "natlabb_diagnose",
     "natlabb_azure_status",
     "natlabb_azure_list_vms",
@@ -750,6 +751,16 @@ fn tool_list() -> Vec<Value> {
             "Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.",
             json!({}),
             &[],
+        ),
+        tool(
+            "natlabb_address_plan",
+            "Propose a new IPv4 (and optionally IPv6) address plan for the whole drawing: one subnet per segment sized by host count, gateways, DHCP pools, and every field that would change (routes, ACLs, NAT, DNS ...) plus what must be checked by hand. Read-only; apply with natlabb_propose_edits or let the user press Apply in the address planner.",
+            json!({
+                "nets": {"type": "string", "description": "Comma separated blocks to split, e.g. \"10.10.0.0/16, 2001:db8:10::/48\""},
+                "link31": {"type": "boolean", "description": "Use /31 on router links"},
+                "gateway_last": {"type": "boolean", "description": "Put the gateway last in each subnet"}
+            }),
+            &["nets"],
         ),
         tool(
             "natlabb_build",
@@ -1152,6 +1163,14 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
     Ok(match name {
         "natlabb_get_network" => Request::GetNetwork,
         "natlabb_check" => Request::Check,
+        "natlabb_address_plan" => Request::AddressPlan {
+            nat: s("nets")?,
+            lank31: args.get("link31").and_then(|v| v.as_bool()).unwrap_or(false),
+            gateway_sist: args
+                .get("gateway_last")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        },
         "natlabb_grade" => Request::Grade,
         "natlabb_build" => Request::Build,
         "natlabb_teardown" => Request::Teardown,
@@ -1636,6 +1655,7 @@ mod tests {
                 "natlabb_troubleshoot",
                 "natlabb_reset_port",
                 "natlabb_check",
+                "natlabb_address_plan",
                 "natlabb_build",
                 "natlabb_teardown",
                 "natlabb_faulttest",

@@ -139,6 +139,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_troubleshoot" => format!("Letar efter fel kring {dev}"),
         "natlabb_reset_port" => format!("Återställer porten {} i {dev}", s("iface")),
         "natlabb_check" => "Kontrollerar ritningen".into(),
+        "natlabb_address_plan" => "Gör en adressplan".into(),
         "natlabb_grade" => "Rättar din lösning".into(),
         "natlabb_build" => "Bygger nätet".into(),
         "natlabb_teardown" => "River nätet".into(),

@@ -8,6 +8,7 @@ pub mod academy_sakerhet;
 pub mod acl;
 pub mod actions;
 pub mod addressing;
+pub mod adressplan;
 pub mod allow;
 pub mod annotate;
 pub mod ansible;

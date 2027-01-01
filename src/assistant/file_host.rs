@@ -75,6 +75,11 @@ impl Lab {
                 &Default::default(),
                 &Default::default(),
             ),
+            Request::AddressPlan {
+                nat,
+                lank31,
+                gateway_sist,
+            } => crate::adressplan::mcp_reply(&self.topo, &nat, lank31, gateway_sist),
             Request::Check => {
                 let problems = validate::validate(&self.topo);
                 let ok = !validate::has_errors(&problems);

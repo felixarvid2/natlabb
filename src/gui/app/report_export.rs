@@ -39,6 +39,7 @@ impl App {
                 ));
                 ui.label(tr("Sökväg"));
                 ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
+                ui.checkbox(&mut self.report_extra.nets, tr("Ta med adressplanen per nät"));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     go = ui.button(tr("Exportera")).clicked();
@@ -56,7 +57,7 @@ impl App {
         if let Some(dir) = out.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        match crate::report::write(&self.topo, &out, self.path.as_deref()) {
+        match crate::report::write_with(&self.topo, &out, self.path.as_deref(), None, self.report_extra) {
             Ok(()) => self.toast(trf(format!("Sparade {}.", out.display()))),
             Err(e) => self.message(
                 tr("Kunde inte spara rapporten"),

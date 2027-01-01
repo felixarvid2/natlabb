@@ -1,6 +1,7 @@
 //! Det grafiska programmet.
 
 mod academy_win;
+mod adressplan_win;
 mod app;
 mod assistant_panel;
 mod azure_win;

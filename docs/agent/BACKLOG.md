@@ -1513,6 +1513,7 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
 - [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
 - [ ] (claimed: claude) Paket för arm64, till exempel för Raspberry Pi.
-- [ ] (claimed: claude) Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
+- [x] (claimed: claude) Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
+  Klart: fönstret, `natlabb adressplan`, MCP-förslag, CSV och rapportavsnitt. Fri text och det som inte säkert går att översätta listas som "Se över själv". IPv6 får adresser men inga rutter. Publika och påhittade internetnät planeras om om de inte låses. Testat mot alla mallar i vägspårningen, inte i ett byggt nät.
 - [ ] (claimed: claude) "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
 - [ ] (claimed: claude) Import från GNS3 och EVE-NG.

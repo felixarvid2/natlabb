@@ -97,6 +97,7 @@ mod overview;
 mod palette;
 mod panel_actions;
 mod persistence;
+mod planning;
 mod report_export;
 #[path = "../samtid_feat.rs"]
 mod samtid_feat;
@@ -346,6 +347,7 @@ impl eframe::App for App {
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);
+        self.planning_windows(&ctx);
         self.academy_windows(&ctx);
         self.overview_windows(&ctx);
 

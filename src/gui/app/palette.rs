@@ -148,6 +148,7 @@ impl App {
             Cmd::Matvarden => self.matt.win.open = true,
             Cmd::Iot => self.iot_open(),
             Cmd::Feltest => self.ft.open_with(None),
+            Cmd::Adressplan => self.addrplan.open = true,
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,
             Cmd::Uppdrag => self.acad.win.select_lesson(crate::gui::academy_win::FREE),

@@ -127,6 +127,7 @@ catalog![
     "nac",
     "larande",
     "natet",
+    "adressplan",
     "tjanster",
     "rpki",
     "netbox",

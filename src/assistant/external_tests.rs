@@ -15,7 +15,7 @@ fn args() -> Value {
     json!({"device": "db", "from": "a", "to": "b", "iface": "eth0", "reason": "prov", "user": "a", "app": "bild",
         "edits": [{"op": "auto_address"}], "command": "ip -br addr", "action": "start",
         "format": "containerlab", "name": "bild", "a": "bild", "faults": ["switch sw"], "between": ["a,b"],
-        "configs": [{"config": "hostname r1\n"}]})
+        "configs": [{"config": "hostname r1\n"}], "nets": "10.10.0.0/16"})
 }
 
 #[test]

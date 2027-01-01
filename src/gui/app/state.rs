@@ -167,6 +167,8 @@ pub struct App {
     pub(super) quit_ok: bool,
     /// Dialogen Exportera rapport: sökvägen.
     pub(super) report_path: Option<String>,
+    /// Valbara avsnitt i rapporten.
+    pub(super) report_extra: crate::report::Extra,
     pub(super) script: Option<bool>,
     pub(super) help: Option<Help>,
     pub(super) ping: Option<PingDlg>,
@@ -232,6 +234,8 @@ pub struct App {
     pub(super) samtid: samtid_feat::SamtidState,
     /// Feltest med ett klick (se `faulttest.rs`).
     pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
+    /// Fönstret "Adressplanerare".
+    pub(super) addrplan: crate::gui::adressplan_win::AdressplanWindow,
 }
 
 /// Språket när programmet startar. Ett nytt program följer systemet; den som
@@ -337,6 +341,7 @@ impl App {
             ask_save: None,
             quit_ok: false,
             report_path: None,
+            report_extra: Default::default(),
             script: None,
             help: None,
             ping: None,
@@ -388,6 +393,7 @@ impl App {
             interop: interop::InteropState::default(),
             palette: Default::default(),
             ft: Default::default(),
+            addrplan: Default::default(),
         };
         if gone {
             app.bottom.push_log(
