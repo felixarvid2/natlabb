@@ -1497,8 +1497,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 ## Hemligheter, automation, industrinät och adressplan (från användaren, januari 2027)
 
 - [ ] (claimed: claude) Skyddade lösenord i labbfiler: kryptera filen med ett lösenord, och "Spara utan hemligheter".
-- [ ] (claimed: claude) SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
+- [x] SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
   över vem som körde vad.
+  Klart: publika nycklar per användare, `ip scp server enable` (bara running-config och startup-config),
+  egen TACACS+-server (RFC 8907) och RADIUS för administratörer, `aaa`-kommandon, kommandologg och mallen `aaa`.
+  Riktigt test i `tests/real_aaa.rs`.
 - [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
 - [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
 - [ ] (claimed: claude) EIGRP med FRR.
