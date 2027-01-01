@@ -1500,7 +1500,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
   över vem som körde vad.
 - [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
-- [ ] (claimed: claude) Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
+- [x] Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
+  Klart: adress, VLAN/trunk och rutt läses av i det byggda nätet, UDP mäts (DNS- och NTP-svar, syslograd i loggen, annars märkt
+  datagram som räknas i målet), och "når inte" kräver att tjänsten lyssnar. Gränser: andra UDP-tjänster än DNS och NTP svarar inte
+  i mätningen, kommandon går inte att köra i VM, det finns inget testslag för "samma VLAN". Riktigt test i `tests/real_labbtest.rs`
+  kört på 6.8 och 7.0.
 - [ ] (claimed: claude) EIGRP med FRR.
 - [ ] (claimed: claude) HSRP: redundant gateway som på Cisco.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.

@@ -461,6 +461,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: skickar ett märkt UDP-datagram åt labbtesterna.
+    #[command(hide = true)]
+    UdpProv {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: tjänsten för DHCP snooping och ARP-inspektion.
     #[command(hide = true)]
     Snoopd {
@@ -2092,6 +2098,7 @@ mod natlabb_cli {
             Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
+            Command::UdpProv { args } => natlabb::labbtest::udp::main(&args),
             Command::SiemSamlare { args } => natlabb::siem::collector::main(&args),
             Command::SiemKalla { args } => natlabb::siem::source::main(&args),
             Command::SiemSwitch { args } => natlabb::siem::source::switch_main(&args),

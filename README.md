@@ -1657,7 +1657,7 @@ Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir r
 
 Skriv vad som ska gälla i labbet och prova allt på en gång: "pc1 ska nå webben på port 443", "gästnätet ska INTE nå servern", "trafiken ska gå genom r2". Fönstret **Labbtester** öppnas från menyn eller med Ctrl+K. Där lägger du till, ändrar, stänger av och kör tester, ett i taget eller alla. **Föreslå tester** ger förslag som beskriver hur nätet är nu (dator till gateway och tjänster, det som access-listor och brandvägg stoppar, routinggrannar), och du kryssar i vilka som ska läggas till. Med **Kör efter varje bygge** (avstängt från början) körs testerna några sekunder efter att ett bygge lyckats.
 
-Testerna har samma slag av mål som [uppdragen](#egna-uppdrag-och-prov): når och når inte (ping eller TCP-port), namn, väg, grannar, tjänst, rutt, adress, VLAN, DHCP-lån och HTTPS. De sparas i labbfilen (högst 200) och påverkar aldrig bygget. Byter en enhet namn följer testerna med. Tas en enhet bort står testet kvar och går inte att prova.
+Testerna har samma slag av mål som [uppdragen](#egna-uppdrag-och-prov): når och når inte (ping, TCP- eller UDP-port), namn, väg, grannar, tjänst, rutt, adress, VLAN, DHCP-lån och HTTPS. De sparas i labbfilen (högst 200) och påverkar aldrig bygget. Byter en enhet namn följer testerna med. Tas en enhet bort står testet kvar och går inte att prova.
 
 Varje test provas mot ritningen och, när nätet är byggt, mot det byggda nätet. Utfallet är **godkänt**, **underkänt** (med en förklaring) eller **gick inte att prova**. Ritningen och nätet redovisas var för sig när något inte stämmer, eftersom skillnaden ofta är felet. Ett underkänt test provas en gång till efter tre sekunder. "Når inte" blir bara godkänt om båda ändarna finns, har sina adresser och har kortet uppe, och om kommandot gick att köra. Annars är det "gick inte att prova". Programmet visar också vad som **gick sönder sedan sist** och vad som **fungerar igen**. Senaste utfallet sparas i Nätlabbs tillståndskatalog, inte i labbfilen, och kommer med i [labbrapporten](#labbrapport). Ett underkänt test med avsändare och mål har knappen **Visa vägen**.
 
@@ -1670,7 +1670,20 @@ sudo natlabb test labb.json --junit resultat.xml
 
 `natlabb test FIL [--ritning] [--json] [--junit UTFIL] [--bara NAMN]`. Utgångskoden är 0 när allt är godkänt, 1 när något är underkänt och 2 när något inte gick att prova (till exempel att nätet inte är byggt) eller vid fel. `--ritning` provar bara mot ritningen och behöver inte sudo. `--bara` tar ett nummer, ett namn eller en del av texten. Kör du som en annan användare än den som kör programmet sparas "sedan sist" för sig.
 
-Gränser: UDP-portar, adresser, VLAN och rutter provas bara mot ritningen. Kommandon går inte att köra inne i en VM, så tester därifrån går inte att prova i nätet. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. "Når inte" på en port blir godkänt också när tjänsten inte kör; då står det vid testet att inget lyssnar på porten. Exporten till containerlab och Ansible tar inte med testerna.
+I det byggda nätet läses eller mäts det som verkligen gäller, och texten vid testet säger vad som mättes:
+
+| Test | Det byggda nätet |
+|---|---|
+| Adress | `ip -j addr` i enhetens namnrymd, också adresser som kommit av DHCP |
+| VLAN och trunk | `bridge vlan` eller `ovs-vsctl` för porten, också VLAN som delats ut vid 802.1X. Frågar testet om en dator läses porten i switchen i andra änden |
+| Rutt | `ip -j route show` i enheten, i rätt VRF, med nästa hopp och protokoll (OSPF, BGP, statisk). Bara rutten med lägst metrik räknas |
+| UDP-port | DNS (53) och NTP (123) får tjänstens egen fråga och ska svara. För andra portar skickas ett märkt datagram från källans namnrymd, och en tillfällig nftables-räknare i målet (som alltid tas bort) visar att det kom fram förbi brandväggen. För syslog (514) letas raden upp i serverns logg. ICMP port unreachable betyder att porten är stängd |
+
+Kan det inte avgöras blir utfallet "gick inte att prova" med skälet, aldrig godkänt. För SNMP, RADIUS, WireGuard och andra UDP-tjänster mäts alltså bara att datagrammet kom fram och att något lyssnar, inte att tjänsten svarar. Proven är enstaka datagram till den port testet nämner, ingen portskanning.
+
+"Når inte" på en port är bara godkänt när en tjänst i labbet lyssnar på porten och anslutningen ändå inte kom fram. Kör tjänsten inte, eller ligger målet utanför labbet, blir det "gick inte att prova", eftersom tystnaden då inte säger något om vad som spärras.
+
+Gränser: Kommandon går inte att köra inne i en VM, en Azure-VM eller ett befintligt gränssnitt, så tester därifrån provas bara mot ritningen och säger det. För ett labb på flera datorer provas nätet i programmets fönster, inte med `natlabb test`. Exporten till containerlab och Ansible tar inte med testerna.
 
 En AI-klient kör testerna med `natlabb_test` och lägger till och ändrar dem med `natlabb_edit` (`set_test`, `remove_test`), med samma godkännande som andra ändringar.
 

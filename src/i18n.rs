@@ -157,7 +157,8 @@ catalog![
     "samtid",
     "spela",
     "ssh",
-    "labbtest"
+    "labbtest",
+    "labbtest2"
 ];
 
 fn files() -> Vec<(String, String)> {
