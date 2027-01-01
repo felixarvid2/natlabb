@@ -99,6 +99,7 @@ mod overview;
 mod palette;
 mod panel_actions;
 mod persistence;
+mod planning;
 mod report_export;
 #[path = "../samtid_feat.rs"]
 mod samtid_feat;
@@ -263,7 +264,13 @@ impl eframe::App for App {
                 let groups: &[crate::overview::Group] =
                     self.ov.groups.as_ref().map_or(&[], |(_, g)| g.as_slice());
                 let problems = self.problems_and_alarms();
-                let marked = self.siem.win.marked(&self.topo);
+                let mut marked = self.siem.win.marked(&self.topo);
+                let (hurt, cut) = self.whatif.highlight(&self.topo);
+                marked.extend(hurt);
+                // Bara "Vad händer om?" skriver på kablarna i det vanliga läget.
+                if !self.rec.playing() {
+                    self.canvas.link_notes = cut.into_iter().collect();
+                }
                 let live = LiveView {
                     applied: self.applied.is_some(),
                     status: &self.status,
@@ -349,6 +356,7 @@ impl eframe::App for App {
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);
+        self.planning_windows(&ctx);
         self.academy_windows(&ctx);
         self.overview_windows(&ctx);
 

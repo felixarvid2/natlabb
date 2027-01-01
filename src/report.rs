@@ -75,12 +75,88 @@ pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()>
     write_with_recording(t, out, lab, None)
 }
 
+/// Avsnitt som bara tas med när man ber om dem.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extra {
+    /// Näten med gateway och DHCP-område (adressplanen).
+    pub nets: bool,
+    /// De enda felpunkterna (se [`crate::vadhanderom`]).
+    pub weak_points: bool,
+}
+
+fn extra_sections(t: &Topology, extra: Extra) -> String {
+    let mut o = String::new();
+    if extra.nets {
+        let rows: Vec<Vec<String>> = crate::adressplan::current(t)
+            .iter()
+            .map(|r| {
+                let c = crate::adressplan::cells(r);
+                vec![
+                    c[0].clone(),
+                    c[1].clone(),
+                    c[3].clone(),
+                    c[5].clone(),
+                    c[6].clone(),
+                    c[7].clone(),
+                ]
+            })
+            .collect();
+        let mut b = String::new();
+        table(
+            &mut b,
+            &[
+                tr("Nät"),
+                tr("Adresser"),
+                tr("Gateway"),
+                tr("Enheter"),
+                tr("Användbara"),
+                tr("DHCP-område"),
+            ],
+            &rows,
+        );
+        section(&mut o, tr("Adressplan"), b);
+    }
+    if extra.weak_points {
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let w = crate::vadhanderom::weak_points(t, &|_, _| {}, &never).unwrap_or_default();
+        let rows: Vec<Vec<String>> = w
+            .points
+            .iter()
+            .map(|p| {
+                vec![
+                    trl(&p.part).into_owned(),
+                    p.pairs.to_string(),
+                    p.services.to_string(),
+                ]
+            })
+            .collect();
+        let mut b = String::new();
+        table(&mut b, &[tr("Del"), tr("Par"), tr("Tjänster")], &rows);
+        for n in &w.notes {
+            let _ = writeln!(b, "<p class=\"muted\">{}</p>", esc(&trl(n)));
+        }
+        section(&mut o, tr("Enda felpunkter"), b);
+    }
+    o
+}
+
 /// Som [`write`], med händelserna ur inspelningen `recording` sist.
 pub fn write_with_recording(
     t: &Topology,
     out: &Path,
     lab: Option<&Path>,
     recording: Option<&str>,
+) -> anyhow::Result<()> {
+    write_with(t, out, lab, recording, Extra::default())
+}
+
+/// Som [`write_with_recording`], med de valbara avsnitten `extra`.
+pub fn write_with(
+    t: &Topology,
+    out: &Path,
+    lab: Option<&Path>,
+    recording: Option<&str>,
+    extra: Extra,
 ) -> anyhow::Result<()> {
     let same = |a: &Path, b: &Path| {
         a == b
@@ -96,6 +172,12 @@ pub fn write_with_recording(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let mut text = html(t, &crate::exam::local_time(now));
+    let more = extra_sections(t, extra);
+    if !more.is_empty()
+        && let Some(at) = text.rfind("</body>")
+    {
+        text.insert_str(at, &more);
+    }
     // Labbtesterna med det senast sparade utfallet.
     let saved = lab.map(|l| crate::labbtest::state::load(&crate::labbtest::state::path_of(l)));
     if let Some(part) = lab_tests(t, saved.as_ref())

@@ -1,6 +1,7 @@
 //! Det grafiska programmet.
 
 mod academy_win;
+mod adressplan_win;
 mod app;
 mod assistant_panel;
 mod azure_win;
@@ -29,6 +30,7 @@ mod tables;
 pub mod trafik_win;
 mod troubleshoot_win;
 mod tutorial;
+mod vadhanderom_win;
 pub mod voip_win;
 mod welcome;
 mod zt_win;

@@ -171,6 +171,8 @@ pub struct App {
     pub(super) skydd: skydd_feat::SkyddState,
     /// Dialogen Exportera rapport: sökvägen.
     pub(super) report_path: Option<String>,
+    /// Valbara avsnitt i rapporten.
+    pub(super) report_extra: crate::report::Extra,
     pub(super) script: Option<bool>,
     pub(super) help: Option<Help>,
     pub(super) ping: Option<PingDlg>,
@@ -236,6 +238,10 @@ pub struct App {
     pub(super) samtid: samtid_feat::SamtidState,
     /// Feltest med ett klick (se `faulttest.rs`).
     pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
+    /// Fönstret "Adressplanerare".
+    pub(super) addrplan: crate::gui::adressplan_win::AdressplanWindow,
+    /// Fönstret "Vad händer om?".
+    pub(super) whatif: crate::gui::vadhanderom_win::VadhanderomWindow,
 }
 
 /// Språket när programmet startar. Ett nytt program följer systemet; den som
@@ -349,6 +355,7 @@ impl App {
             quit_ok: false,
             report_path: None,
             skydd: skydd_feat::SkyddState::new(locked_state),
+            report_extra: Default::default(),
             script: None,
             help: None,
             ping: None,
@@ -400,6 +407,8 @@ impl App {
             interop: interop::InteropState::default(),
             palette: Default::default(),
             ft: Default::default(),
+            addrplan: Default::default(),
+            whatif: Default::default(),
         };
         if !app.state_is_locked()
             && let Some(p) = locked_file

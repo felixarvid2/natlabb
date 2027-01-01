@@ -13,6 +13,77 @@ struct Cli {
     losenordsfil: Option<PathBuf>,
 }
 
+#[derive(Subcommand, Debug)]
+enum AdressplanCmd {
+    /// Kalkylator: visa nätadress, broadcast, mask m.m. och dela nätet i delar.
+    Rakna {
+        /// Nätet, t.ex. 10.0.0.0/22.
+        net: String,
+        /// Dela i så många delar.
+        #[arg(long = "dela", value_name = "N")]
+        parts: Option<u32>,
+    },
+}
+
+/// Egna typer i en låda håller nere stacken när kommandoraden tolkas.
+#[derive(clap::Args, Debug)]
+struct AdressplanArgs {
+    #[command(subcommand)]
+    cmd: Option<AdressplanCmd>,
+    /// Labbfilen.
+    file: Option<PathBuf>,
+    /// Nätet att dela upp (kan anges flera gånger). Ett IPv6-block ger ett /64 per nät.
+    #[arg(long = "nat", value_name = "NÄT")]
+    nets: Vec<String>,
+    /// Gatewayen sist i varje nät i stället för först.
+    #[arg(long = "gateway-sist")]
+    gateway_last: bool,
+    /// /31 på länkarna mellan routrar i stället för /30.
+    #[arg(long = "lank31")]
+    link31: bool,
+    /// Lägg en routers nät intill varandra så att de går att slå ihop.
+    #[arg(long = "gruppera")]
+    group: bool,
+    /// Lämna ett lika stort ledigt nät efter varje.
+    #[arg(long = "reserv")]
+    gap: bool,
+    /// Segment som ska behålla sina adresser (namnet i förslaget).
+    #[arg(long = "las", value_name = "NAMN")]
+    locked: Vec<String>,
+    /// Segment som är låsta från början (publika, överlappande) men ska få nya adresser.
+    #[arg(long = "las-upp", value_name = "NAMN")]
+    unlocked: Vec<String>,
+    /// Skriv resultatet som JSON.
+    #[arg(long)]
+    json: bool,
+    /// Skriv planen som CSV hit (skriver inte över).
+    #[arg(long = "csv", value_name = "UTFIL")]
+    csv: Option<PathBuf>,
+    /// Skriv en labbrapport med de nya adresserna hit (skriver inte över).
+    #[arg(long = "rapport", value_name = "UTFIL")]
+    report: Option<PathBuf>,
+    /// Lägg in adresserna och skriv ritningen till --ut.
+    #[arg(long = "anvand", requires = "out")]
+    apply: bool,
+    /// Filen den ändrade ritningen skrivs till (skriver inte över).
+    #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+    out: Option<PathBuf>,
+}
+
+#[derive(clap::Args, Debug)]
+struct WhatIfArgs {
+    file: PathBuf,
+    /// Det som försvinner (kan anges flera gånger).
+    #[arg(long = "utan", value_name = "NAMN", required_unless_present = "weak")]
+    without: Vec<String>,
+    /// Lista de enda felpunkterna.
+    #[arg(long = "svaga-punkter")]
+    weak: bool,
+    /// Skriv resultatet som JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Subcommand)]
 enum SamtidCmd {
     /// Deltagarna i den delade ritningen och deras roller.
@@ -136,6 +207,12 @@ enum Command {
         /// Ta med händelserna i inspelningen med det här namnet.
         #[arg(long = "inspelning", value_name = "NAMN")]
         recording: Option<String>,
+        /// Ta med en tabell över näten (adressplanen).
+        #[arg(long = "adressplan")]
+        nets: bool,
+        /// Ta med de enda felpunkterna.
+        #[arg(long = "svaga-punkter")]
+        weak: bool,
     },
     /// Lista och visa inspelningar av det byggda nätet.
     Inspelning {
@@ -214,6 +291,14 @@ enum Command {
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
     },
+    /// Adressplaneraren: dela upp ett nät efter antal enheter i ritningens nät och visa
+    /// förslaget, t.ex. `natlabb adressplan FIL --nat 10.10.0.0/16`. Ingen ändring utan --anvand.
+    #[command(args_conflicts_with_subcommands = true)]
+    Adressplan(Box<AdressplanArgs>),
+    /// Vad slutar fungera om en kabel, enhet eller ett gränssnitt försvinner? Räknas i
+    /// ritningen, inget byggs. T.ex. `--utan r1`, `--utan "r1 eth0"` eller `--utan sw1-sw2`.
+    #[command(name = "vad-hander-om")]
+    WhatIf(Box<WhatIfArgs>),
     /// NetBox: hämta adressplanen till ritningen och lämna labbets dit.
     Netbox {
         #[command(subcommand)]
@@ -1093,8 +1178,8 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd, MachinesCmd,
-        RecordingCmd, SamtidCmd, SnapshotCmd, UppdragCmd,
+        AdressplanCmd, AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd,
+        MachinesCmd, RecordingCmd, SamtidCmd, SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
@@ -2004,7 +2089,21 @@ mod natlabb_cli {
                 Ok(())
             }
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
-            Command::Report { file, out, recording } => report(&file, out, recording),
+            Command::Report {
+                file,
+                out,
+                recording,
+                nets,
+                weak,
+            } => report(
+                &file,
+                out,
+                recording,
+                natlabb::report::Extra {
+                    nets,
+                    weak_points: weak,
+                },
+            ),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
             Command::Inspelning { cmd } => recording_cmd(cmd),
             Command::Record { file, seconds } => record(&file, seconds),
@@ -2031,6 +2130,32 @@ mod natlabb_cli {
             } => import_config(&files, &from, out),
             Command::ImportCisco { files, out } => import_config(&files, "cisco", out),
             Command::Netbox { cmd } => natlabb::netbox::cli::run(cmd),
+            Command::WhatIf(a) => what_if(&a.file, &a.without, a.weak, a.json),
+            Command::Adressplan(a) => {
+                let a = *a;
+                if let Some(AdressplanCmd::Rakna { net, parts }) = a.cmd {
+                    return calc_net(&net, parts);
+                }
+                let file = a.file.context("Ange labbfilen.")?;
+                let opts = natlabb::adressplan::Options {
+                    gateway_last: a.gateway_last,
+                    link31: a.link31,
+                    group: a.group,
+                    gap: a.gap,
+                    ..Default::default()
+                };
+                address_plan(
+                    &file,
+                    &a.nets.join(","),
+                    opts,
+                    &a.locked,
+                    &a.unlocked,
+                    a.json,
+                    a.csv,
+                    a.report,
+                    a.apply.then_some(a.out).flatten(),
+                )
+            }
             Command::Faulttest {
                 file,
                 fel,
@@ -2816,10 +2941,11 @@ mod natlabb_cli {
         file: &std::path::Path,
         out: Option<std::path::PathBuf>,
         recording: Option<String>,
+        extra: natlabb::report::Extra,
     ) -> anyhow::Result<()> {
         let t = Topology::load(file)?;
         let out = out.unwrap_or_else(|| file.with_extension("html"));
-        natlabb::report::write_with_recording(&t, &out, Some(file), recording.as_deref())?;
+        natlabb::report::write_with(&t, &out, Some(file), recording.as_deref(), extra)?;
         say!("Skrev {}.", out.display());
         Ok(())
     }
@@ -3504,6 +3630,114 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn what_if(file: &std::path::Path, without: &[String], weak: bool, json: bool) -> anyhow::Result<()> {
+        use natlabb::vadhanderom as wi;
+        let t = Topology::load(file)?;
+        let items: Vec<wi::Item> = without
+            .iter()
+            .map(|s| wi::parse(&t, s))
+            .collect::<Result<_, _>>()
+            .map_err(anyhow::Error::msg)?;
+        let impact = match items.is_empty() {
+            true => None,
+            false => Some(wi::analyze(&t, &items).map_err(anyhow::Error::msg)?),
+        };
+        let weak = weak
+            .then(|| wi::weak_points(&t, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)))
+            .flatten();
+        if json {
+            let out = serde_json::json!({"impact": impact, "weak_points": weak});
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        if let Some(i) = &impact {
+            print!("{}", wi::text(i));
+        }
+        if let Some(w) = &weak {
+            print!("{}", wi::weak_text(w));
+        }
+        Ok(())
+    }
+
+    fn calc_net(net: &str, parts: Option<u32>) -> anyhow::Result<()> {
+        use natlabb::adressplan as ap;
+        let net = ap::Net::parse(net).context("Ange nätet som t.ex. 10.0.0.0/22.")?;
+        let c = ap::calc(net);
+        say!("Nätadress: {}", c.network);
+        say!("Broadcast: {}", c.broadcast);
+        say!("Mask: {}", c.mask);
+        say!("Wildcardmask: {}", c.wildcard);
+        say!(
+            "Användbara: {} av {} ({} - {})",
+            c.usable,
+            c.addresses,
+            c.first,
+            c.last
+        );
+        if let Some(parts) = parts {
+            let all = ap::split(net, parts).map_err(anyhow::Error::msg)?;
+            for n in all {
+                let c = ap::calc(n);
+                say!("{}: {} - {}, {} adresser", c.network, c.first, c.last, c.usable);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn address_plan(
+        file: &std::path::Path,
+        blocks: &str,
+        mut opts: natlabb::adressplan::Options,
+        locked: &[String],
+        unlocked: &[String],
+        json: bool,
+        csv: Option<std::path::PathBuf>,
+        report: Option<std::path::PathBuf>,
+        out: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<()> {
+        use natlabb::adressplan as ap;
+        let t = Topology::load(file)?;
+        (opts.nets, opts.v6) = ap::parse_blocks(blocks).map_err(anyhow::Error::msg)?;
+        let segments = ap::segments(&t);
+        for (names, set) in [(locked, &mut opts.locked), (unlocked, &mut opts.unlocked)] {
+            for name in names {
+                let hits: Vec<_> = segments.iter().filter(|s| &s.name == name).collect();
+                if hits.is_empty() {
+                    bail!("Det finns inget nät som heter {name}.");
+                }
+                set.extend(hits.iter().map(|s| s.key.clone()));
+            }
+        }
+        let plan = ap::plan(&t, &opts).map_err(anyhow::Error::msg)?;
+        let create = |path: &std::path::Path, text: &str| {
+            use std::io::Write;
+            std::fs::File::create_new(path)
+                .and_then(|mut f| f.write_all(text.as_bytes()))
+                .with_context(|| format!("kunde inte skapa {}", path.display()))
+        };
+        if let Some(path) = &csv {
+            create(path, &ap::csv(&plan))?;
+        }
+        if let Some(path) = &report {
+            create(path, "")?;
+            let extra = natlabb::report::Extra {
+                nets: true,
+                weak_points: false,
+            };
+            natlabb::report::write_with(&plan.result, path, Some(file), None, extra)?;
+        }
+        if json {
+            println!("{}", serde_json::to_string_pretty(&ap::json(&plan))?);
+        } else {
+            print!("{}", ap::text(&plan));
+        }
+        if out.is_some() {
+            write_drawing(&plan.result, out)?;
+        }
+        Ok(())
+    }
+
     fn import_config(
         files: &[std::path::PathBuf],
         from: &str,
@@ -3747,6 +3981,26 @@ mod tests {
             }
         }
         assert!(parse(&["report"]).is_err());
+    }
+
+    #[test]
+    fn adressplan_and_vad_hander_om_args() {
+        assert!(matches!(
+            parse(&["adressplan", "lab.json", "--nat", "10.0.0.0/16"])
+                .unwrap()
+                .cmd,
+            Some(Command::Adressplan(a)) if a.cmd.is_none()
+        ));
+        assert!(matches!(
+            parse(&["adressplan", "rakna", "10.0.0.0/22", "--dela", "5"])
+                .unwrap()
+                .cmd,
+            Some(Command::Adressplan(a)) if a.cmd.is_some()
+        ));
+        assert!(parse(&["adressplan", "lab.json", "--anvand"]).is_err());
+        assert!(parse(&["vad-hander-om", "lab.json"]).is_err());
+        assert!(parse(&["vad-hander-om", "lab.json", "--utan", "r1", "--utan", "r2 eth0"]).is_ok());
+        assert!(parse(&["vad-hander-om", "lab.json", "--svaga-punkter", "--json"]).is_ok());
     }
 
     #[test]

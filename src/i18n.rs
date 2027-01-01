@@ -128,6 +128,8 @@ catalog![
     "nac",
     "larande",
     "natet",
+    "adressplan",
+    "vadhanderom",
     "tjanster",
     "rpki",
     "netbox",

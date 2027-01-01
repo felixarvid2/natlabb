@@ -1748,6 +1748,35 @@ sudo natlabb speedtest LAB.json --fran pc1 --till pc2 [--udp --mbit 20] [--riktn
 
 En AI-klient har verktyget `natlabb_speedtest`.
 
+## Adressplanerare
+
+**Nät → Adressplanerare…** (eller Ctrl+K) delar upp ett eller flera IPv4-nät efter antalet enheter i ritningens nät (switchar, VLAN och länkar), och kanske ett IPv6-block med ett /64 per nät. Varje nät får fältet **Plats för**, störst först och rätt justerat, /30 eller /31 på routerlänkar och /32 på loopbackar. Gateway ligger först eller sist, sedan servrar, sedan klienter, och ett DHCP-område räknas ut där det finns en DHCP-server. Nät kan låsas. Publika nät (till exempel leverantörens), nät som överlappar andra och nät som går till datorns gränssnitt är låsta från början.
+
+**Förhandsvisa** listar allt som ändras: gränssnitt, gateway, DHCP, statiska rutter, routingprotokollens nät, access-listor, brandvägg, NAT, DNS, VRRP och VPN-nät. Det som inte säkert går att översätta ändras inte utan står under **Se över själv**, liksom fri text. **Använd** är ett ångra-steg. Planen kan kopieras som CSV eller sparas som CSV eller labbrapport. Fliken **Kalkylator** visar nätadress, broadcast, mask och wildcardmask och delar ett nät i N delar.
+
+```
+natlabb adressplan lab.json --nat 10.10.0.0/16              # förslag, ändrar inget
+natlabb adressplan lab.json --nat 10.10.0.0/16 --anvand -o ny.json
+natlabb adressplan lab.json --nat "10.10.0.0/16, 2001:db8:10::/48" --csv
+natlabb adressplan rakna 10.0.0.0/22 --dela 5
+```
+
+Flaggorna `--gateway-sist`, `--lank31`, `--gruppera`, `--reserv`, `--las NAMN`, `--las-upp NAMN`, `--json` och `--rapport` finns också. AI:n har verktyget `natlabb_address_plan` (bara förslag).
+
+## Vad händer om?
+
+**Nät → Vad händer om?…**, eller högerklicka på en enhet eller kabel, visar utan att bygga vad som slutar fungera om kablar, enheter eller VLAN-gränssnitt försvinner: vilka par och tjänster som inte längre når varandra, vilka som byter väg (före och efter), vilka labbtester som går sönder och vad som inte räknas med. Det tappade märks på ritytan. **Hitta svaga punkter** går igenom varje kabel och enhet och listar de enda felpunkterna.
+
+Vägspårningen räknar om VRRP-master och OSPF-, IS-IS-, RIP- och BGP-rutter. Den räknar inte med hur lång tid omställningen tar, vilka portar spanning tree spärrar, hälsokontrollen mot en leverantör, SD-WAN-agentens mätningar eller multicast, och säger det i resultatet.
+
+```
+natlabb vad-hander-om lab.json --utan r1
+natlabb vad-hander-om lab.json --utan "r1 eth0" --utan sw1-sw2
+natlabb vad-hander-om lab.json --svaga-punkter --json
+```
+
+`natlabb report lab.json --adressplan --svaga-punkter` tar med båda i rapporten. AI:n har verktyget `natlabb_what_if`.
+
 ## Feltest
 
 **Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg. För spanning tree läses portarna av före och under felet, så att förklaringen säger vilken port på vilken switch som gick från spärrad till att skicka vidare.
@@ -2235,7 +2264,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 53 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 55 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

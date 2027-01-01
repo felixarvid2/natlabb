@@ -1520,6 +1520,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: releasen bygger `.deb` för amd64 och arm64 och publicerar båda samtidigt, uppdateringskontrollen väljer rätt, och CI-jobbet
   `arm64` kör enhetstester, installerar paketet och kör ett urval av nättesterna. Gränser: virtuella maskiner är x86 och emuleras;
   inte provat på en riktig Raspberry Pi.
-- [ ] (claimed: claude) Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
-- [ ] (claimed: claude) "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
+- [x] Adressplanerare: dela upp ett nät efter antal datorer och lägg ut adresserna i ritningen.
+  Klart: fönstret, `natlabb adressplan`, MCP-förslag, CSV och rapportavsnitt. Fri text och det som inte säkert går att översätta listas som "Se över själv". IPv6 får adresser men inga rutter. Publika och påhittade internetnät planeras om om de inte låses. Testat mot alla mallar i vägspårningen, inte i ett byggt nät.
+- [x] "Vad händer om?": se vad som slutar fungera om en länk eller enhet försvinner, utan att bygga.
+  Klart: fönstret med högerklick och svaga punkter, `natlabb vad-hander-om`, MCP, rapportavsnitt. Räknar inte spanning trees portval, omställningstid, hälsokontroll mot leverantören, SD-WAN-mätningar eller multicast (sägs i resultatet). `tests/real_vadhanderom.rs` (OSPF och VRRP) körd i VM och stämmer med feltestet.
 - [ ] (claimed: claude) Import från GNS3 och EVE-NG.

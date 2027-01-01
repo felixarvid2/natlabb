@@ -1366,6 +1366,8 @@ impl App {
             Request::Siem { .. } | Request::Test { .. } => self.ai_read(p),
             Request::Metrics { .. } => self.ai_read(p),
             Request::Netbox { .. } => self.ai_read(p),
+            // Räknas på en egen tråd: de enda felpunkterna kan ta några sekunder.
+            Request::AddressPlan { .. } | Request::WhatIf { .. } => self.ai_read(p),
             Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);
