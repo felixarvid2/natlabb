@@ -294,6 +294,7 @@ impl App {
             Request::Flows { .. } => tr("flödena").into(),
             Request::ZeroTrust {} => tr("åtkomstgatewayen").into(),
             Request::Waf {} | Request::WafProbe { .. } => tr("webbrandväggen").into(),
+            Request::DnsAttempts {} => tr("DNS-reglerna").into(),
             Request::ZeroTrustProbe { user, app, .. } => trf(format!("åtkomsten för {user} till {app}")),
             Request::Siem { .. } => tr("SIEM:ets händelser").into(),
             Request::Test { .. } => tr("labbtesterna").into(),
@@ -416,6 +417,7 @@ fn ai_read_blocking(
         Request::Flows { node, minutes } => flows(topo, applied, exec, node.as_deref(), *minutes),
         Request::ZeroTrust {} => zero_trust(topo, applied, exec),
         Request::Waf {} => waf(topo, applied, exec),
+        Request::DnsAttempts {} => dns_attempts(topo, applied, exec),
         Request::WafProbe { from } => {
             let (Some(_), Some(exec)) = (applied, exec) else {
                 return resp(false, tr("Nätet är inte byggt än."));
@@ -534,6 +536,33 @@ fn waf(topo: &Topology, applied: Option<&Topology>, exec: Option<&Executor>) -> 
                 .collect::<Vec<_>>()
                 .join("\n"),
             data: serde_json::json!({"events": events, "stats": crate::waf::stats(&events)}),
+        },
+        Err(e) => resp(false, trl(&e).into_owned()),
+    }
+}
+
+/// Vem som försökt gå förbi DNS-reglerna, för `natlabb_dns_attempts`.
+fn dns_attempts(topo: &Topology, applied: Option<&Topology>, exec: Option<&Executor>) -> Response {
+    let (Some(_), Some(exec)) = (applied, exec) else {
+        return resp(false, tr("Nätet är inte byggt än."));
+    };
+    let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+        exec.run_cancellable(argv.to_vec(), timeout, cancel)
+    };
+    match crate::kryptdns::read_attempts(topo, &run) {
+        Ok(found) => Response {
+            ok: true,
+            message: found
+                .iter()
+                .map(|(r, a)| format!("{r}: {}", trl(&a.line())))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            data: serde_json::json!(
+                found
+                    .iter()
+                    .map(|(r, a)| serde_json::json!({"router": r, "client": a.client, "kind": a.kind, "packets": a.packets}))
+                    .collect::<Vec<_>>()
+            ),
         },
         Err(e) => resp(false, trl(&e).into_owned()),
     }

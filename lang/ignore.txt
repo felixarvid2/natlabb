@@ -409,3 +409,8 @@ SecRule REQUEST_FILENAME "@rx ^/admin(?:/|$)" "id:1002,{deny},t:urlDecodeUni,t:n
 SecRule REQUEST_HEADERS:Content-Length "@gt {}" "id:1004,{deny},msg:'För stor begäran'"\n
 # Nätlabb: webbrandvägg på {node}.\nload_module {MODULE};\nuser nobody nogroup;\nworker_processes 1;\npid {pid};\nerror_log {error} crit;\nevents {{\n    worker_connections 256;\n}}\nhttp {{\n    charset utf-8;\n    server_tokens off;\n    client_body_temp_path {d}/tmp/body;\n    proxy_temp_path {d}/tmp/proxy;\n    fastcgi_temp_path {d}/tmp/fastcgi;\n    uwsgi_temp_path {d}/tmp/uwsgi;\n    scgi_temp_path {d}/tmp/scgi;\n    log_format nltakt escape=json '{{"id":"$request_id","kalla":"$remote_addr","metod":"$request_method","sokvag":"$uri","status":$status,"takt":"$limit_req_status"}}';\n    access_log {log};\n    access_log {d}/takt.log nltakt;\n
     upstream bakom {\n
+// Nätlabb: named.conf för {node}\noptions {{\n    directory "{dir}";\n    pid-file "{pid}";\n    session-keyfile "{dir}/session.key";\n    managed-keys-directory "{dir}";\n    dump-file "{dir}/cache_dump.db";\n    statistics-file "{dir}/named.stats";\n    memstatistics-file "{dir}/named.memstats";\n    recursing-file "{dir}/named.recursing";\n    secroots-file "{dir}/named.secroots";\n    listen-on port {port} {{ {v4}; }};\n    listen-on-v6 port {port} {{ {v6}; }};\n{encrypted}    allow-query {{ any; }};\n    recursion yes;\n    dnssec-validation {validation};\n
+-- Nätlabb: krypterad DNS för {}.\nsetLocal("127.0.0.1:53")\nsetSecurityPollSuffix("")\n
+    ip saddr != {a} ip daddr != {a} {proto} dport 53 update @vanlig {{ ip saddr counter }} log prefix "natlabb dns omstyrd " dnat ip to {a}\n
+{node}: {}
+{router}: {}

@@ -1320,6 +1320,7 @@ pub(super) fn services_section(
             }
             match s.kind {
                 ServiceKind::Dns => {
+                    super::dns_section::service_fields(ui, s, id, i);
                     dnssec_fields(ui, s);
                     dns_fields(ui, s, id, i)
                 }

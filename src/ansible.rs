@@ -778,6 +778,12 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             "namnservrar",
             !n.ns.nameservers.is_empty() || !n.ns.domain_name.is_empty(),
         ),
+        (
+            "krypterad DNS",
+            !n.ns.dns_via.is_plain()
+                || n.ns.dns_policy.is_some()
+                || n.ns.services.iter().any(|s| s.dns_tls.is_some()),
+        ),
         ("VXLAN", !n.ns.vxlans.is_empty()),
         ("GRE-tunnlar", !n.ns.gre.is_empty()),
         ("DMVPN", n.ns.dmvpn.is_some()),

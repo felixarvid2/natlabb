@@ -57,7 +57,7 @@ pub fn supported(s: &Service) -> bool {
 
 /// Svarar tjänsten på HTTPS? En åtkomstgateway gör det alltid.
 pub fn enabled(s: &Service) -> bool {
-    (s.https || crate::zerotrust::is_gateway(s)) && supported(s)
+    ((s.https || crate::zerotrust::is_gateway(s)) && supported(s)) || crate::kryptdns::serves_tls(s)
 }
 
 /// Har ritningen någon HTTPS-tjänst?

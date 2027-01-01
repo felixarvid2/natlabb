@@ -877,6 +877,13 @@ pub fn in_ns(n: &Node, argv: Vec<String>) -> Vec<String> {
 /// Pid-filen som ett start- eller stoppkommando gäller, om det är en tjänst.
 /// `annotate` använder den för att ge starten ett ångra-kommando.
 pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::kryptdns::start_script()
+        && *name == crate::kryptdns::FWD_NAME
+        && crate::kryptdns::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Databasserverns startskript skriver pid-filen i tjänstekatalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::postgres::start_script()

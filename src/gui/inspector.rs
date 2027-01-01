@@ -227,6 +227,8 @@ pub enum InspectorAction {
     },
 }
 
+#[path = "inspector_kryptdns.rs"]
+mod dns_section;
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
 #[path = "inspector_portal.rs"]
@@ -982,6 +984,7 @@ fn node_view(
         iot_section::broker_section(ui, n, id, &sensors, &actuators);
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
+            dns_section::node_section(ui, n, info, actions);
         }
 
         if !n.ns.firewall_zones.is_empty()

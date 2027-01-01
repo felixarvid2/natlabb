@@ -670,6 +670,26 @@ På en DNS-server med Bind9 finns **Signera zonerna** och **Validera DNSSEC**. G
 
 Kräver `dnssec-keygen` och `dnssec-signzone` (paketet `bind9-utils`, som följer med `bind9`). AI-fälten heter `service_dnssec_sign`, `service_dnssec_validate` och `service_dnssec_broken`.
 
+### Krypterad DNS (DoT och DoH)
+
+En DNS-server med Bind9 kan även svara på **DoT** (port 853) och **DoH** (`/dns-query`, port 443 eller egen),
+med certifikat från labbets CA. En dator väljer under **DNS-klient** hur den frågar: vanlig DNS, DoT eller DoH.
+Då startas en liten vidarebefordrare (`dnsdist`) i datorns namnrymd, som lyssnar på 127.0.0.1 och kontrollerar
+serverns certifikat mot labbets CA. Alla program i datorn går därmed krypterat, och med fel certifikat blir
+det inget svar alls (aldrig vanlig DNS i stället).
+
+På en router finns **DNS-regler**: *Spärra krypterad DNS utåt* (port 853 och DoH till kända servrar i
+ritningen), *Styr om vanlig DNS hit* (NAT av port 53 till den egna servern) och en lista över vem som försökt
+(inspektorn, `show dns policy`, `natlabb kryptdns labb.json --forsok` och `natlabb_dns_attempts`). DNS-serverns
+**Be webbläsare avstå från DoH** ger NXDOMAIN för kanariedomänen `use-application-dns.net`.
+
+Skillnaden syns i en fångst på datorns kabel: i vanlig DNS står namnet, i DoT och DoH bara TLS. Mallen `doh`
+har en företagsdator, en intern DNS-server, en extern DoH-server och routern med reglerna.
+
+Kräver paketet `dnsdist`. Begränsningar: spärren känner bara igen DoH på de adresser den får (DoH ser annars
+ut som vanlig HTTPS), omstyrningen gäller IPv4 och den egna servern ser då routerns adress, försöken nollas
+när reglerna skrivs om, och Ansible- och containerlab-exporten tar inte med DoT, DoH eller reglerna.
+
 ### Namnserver på noderna
 
 En nod med egen namnrymd kan få **namnservrar** (fältet `nameservers` i labbfilen). Nätlabb skriver dem till `/etc/netns/<nod>/resolv.conf`. `ip netns exec` monterar den filen över `/etc/resolv.conf` inuti nodens namnrymd, så programmen i noden frågar labbets DNS-server. Datorns egen `/etc/resolv.conf` rörs aldrig, och nedrivningen tar bort filen igen.
@@ -2216,7 +2236,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 55 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 56 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2300,6 +2320,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
+| `show dns policy` | >, # | router | Spärr och omstyrning av DNS, och vem som försökt |
 | `show access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
 | `show ip access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
 | `show ip interface [<if>]` | >, # | båda | Gränssnitt med access-listor |

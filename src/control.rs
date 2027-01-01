@@ -778,6 +778,15 @@ pub enum Edit {
         /// inställningar. Servrarna bakom anges med `service_backends`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         service_waf: Option<Box<crate::waf::WafConfig>>,
+        /// DNS-serverns DoT, DoH och kanariedomän; ersätter valen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_dns_tls: Option<Box<crate::kryptdns::DnsTls>>,
+        /// Hur noden frågar sina namnservrar: plain, dot eller doh.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dns_via: Option<crate::kryptdns::DnsVia>,
+        /// Routerns regler för DNS (spärr och omstyrning). Tomt tar bort dem.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dns_policy: Option<Box<crate::kryptdns::DnsPolicy>>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -1152,6 +1161,8 @@ pub enum Request {
     ZeroTrust {},
     /// Webbrandväggens händelser och statistik per regel (`data`).
     Waf {},
+    /// Vem som försökt gå förbi DNS-reglerna i det byggda nätet (`data`).
+    DnsAttempts {},
     /// Kör den fasta provlistan mot webbrandväggen i det byggda nätet.
     WafProbe {
         #[serde(default)]
@@ -2701,6 +2712,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ssh,
             service_zero_trust,
             service_waf,
+            service_dns_tls,
+            dns_via,
+            dns_policy,
             service_community,
             service_targets,
             service_siem_rules,
@@ -4643,6 +4657,27 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     "namnservrar".into()
                 });
+            }
+            if let Some(v) = dns_via {
+                if !n.creates_netns() {
+                    bail!("dns_via gäller en nod med egen namnrymd.");
+                }
+                n.ns.dns_via = *v;
+                parts.push("sättet att fråga DNS".into());
+            }
+            if let Some(p) = dns_policy {
+                if !n.creates_netns() {
+                    bail!("dns_policy gäller en nod med egen namnrymd.");
+                }
+                n.ns.dns_policy = (**p != Default::default()).then(|| p.clone());
+                parts.push("DNS-regler".into());
+            }
+            if let Some(c) = service_dns_tls {
+                let Some(s) = n.ns.services.iter_mut().find(|s| s.kind == ServiceKind::Dns) else {
+                    bail!("service_dns_tls kräver en DNS-server på noden.");
+                };
+                s.dns_tls = (**c != Default::default()).then(|| c.clone());
+                parts.push("krypterad DNS".into());
             }
             if let Some(list) = ntp_servers {
                 n.ns.ntp_servers = list

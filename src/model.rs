@@ -1709,6 +1709,9 @@ pub struct Service {
     /// Webbrandväggens inställningar (se `crate::waf`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waf: Option<Box<crate::waf::WafConfig>>,
+    /// DNS-serverns DoT, DoH och kanariedomän (se `crate::kryptdns`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_tls: Option<Box<crate::kryptdns::DnsTls>>,
     /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_rules: Vec<crate::siem::Rule>,
@@ -1770,6 +1773,7 @@ impl Default for Service {
             dnssec_validate: false,
             zt: None,
             waf: None,
+            dns_tls: None,
             siem_rules: Vec::new(),
             prometheus: Default::default(),
         }
@@ -2127,6 +2131,12 @@ pub struct NsConfig {
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nameservers: Vec<String>,
+    /// Hur namnservrarna frågas: vanlig DNS, DoT eller DoH (se `crate::kryptdns`).
+    #[serde(default, skip_serializing_if = "crate::kryptdns::DnsVia::is_plain")]
+    pub dns_via: crate::kryptdns::DnsVia,
+    /// Routerns regler för DNS: spärr och omstyrning (se `crate::kryptdns`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_policy: Option<Box<crate::kryptdns::DnsPolicy>>,
     /// Tidsservrar (IPv4) noden synkar mot med en egen `chronyd`, som aldrig
     /// ändrar klockan. Se `crate::ntp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2306,6 +2316,8 @@ impl Default for NsConfig {
             ra: Vec::new(),
             portals: Vec::new(),
             nameservers: Vec::new(),
+            dns_via: Default::default(),
+            dns_policy: None,
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
             syslog_tcp: false,

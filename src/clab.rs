@@ -167,6 +167,12 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("router advertisements", !ns.ra.is_empty()),
         ("namnservrar", !ns.nameservers.is_empty()),
         (
+            "krypterad DNS",
+            !ns.dns_via.is_plain()
+                || ns.dns_policy.is_some()
+                || ns.services.iter().any(|s| s.dns_tls.is_some()),
+        ),
+        (
             "tidsservrar och loggserver",
             !ns.ntp_servers.is_empty() || !ns.syslog_server.is_empty(),
         ),

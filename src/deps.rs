@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 73] = [
+static TOOLS: [Tool; 74] = [
     tool(
         "ip",
         "iproute2",
@@ -280,6 +280,12 @@ static TOOLS: [Tool; 73] = [
         "REQUEST-901-INITIALIZATION.conf",
         "modsecurity-crs",
         "webbrandväggens regler",
+        false,
+    ),
+    tool(
+        "dnsdist",
+        "dnsdist",
+        "krypterad DNS (DoT och DoH) från labbets datorer",
         false,
     ),
     tool(

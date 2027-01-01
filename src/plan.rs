@@ -821,10 +821,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // över /etc/resolv.conf i namnrymden; datorns egen fil rörs aldrig.
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        if let Some(a) = dns::resolv_argv(&n.name, &n.ns.nameservers) {
+        let servers = crate::kryptdns::resolv_servers(n);
+        if let Some(a) = dns::resolv_argv(&n.name, &servers) {
             c.push(cmd_v(a));
         }
-        if let Some(a) = dns::search_argv(&n.name, &n.ns.nameservers, &n.ns.domain_name) {
+        if let Some(a) = dns::search_argv(&n.name, &servers, &n.ns.domain_name) {
             c.push(cmd_v(a));
         }
     }
@@ -2258,6 +2259,28 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Skydd bakom gatewayen", c));
 
+    // Datorer som frågar över DoT eller DoH får en egen vidarebefordrare.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.netns().is_some()) {
+        if (sel.node(n.id) || sel.dns_fwd.contains(&n.id))
+            && can_run(crate::kryptdns::installed())
+            && let Some(a) = crate::kryptdns::start_argv(t, n)
+        {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("Krypterad DNS", c));
+
+    // Routerns spärr och omstyrning av DNS.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.netns().is_some()) {
+        let wanted = sel.node(n.id) && crate::kryptdns::policy_script(t, n).is_some();
+        if wanted || sel.dns_policy.contains(&n.id) {
+            c.push(in_ns_v(n.netns(), crate::kryptdns::policy_argv(t, n)));
+        }
+    }
+    steps.extend(step("DNS-regler", c));
+
     // En ändrad policy läses om utan att gatewayen startas om.
     let mut c = Vec::new();
     for (n, i) in zerotrust::gateways(t) {
@@ -2997,6 +3020,10 @@ struct Sel {
     zt_policy: HashSet<NodeId>,
     /// Noder vars skydd bakom en gateway ska skrivas om.
     zt_protect: HashSet<NodeId>,
+    /// Orörda datorer vars DNS-vidarebefordrare ska startas om.
+    dns_fwd: HashSet<NodeId>,
+    /// Orörda routrar vars DNS-regler ska skrivas om.
+    dns_policy: HashSet<NodeId>,
     /// Noder vars loggkälla till SIEM ska startas om.
     siem: HashSet<NodeId>,
     /// Orörda noder vars brandvägg ska skrivas om (loggen till SIEM).
@@ -3053,6 +3080,8 @@ impl Sel {
             flow: HashSet::new(),
             zt_policy: HashSet::new(),
             zt_protect: HashSet::new(),
+            dns_fwd: HashSet::new(),
+            dns_policy: HashSet::new(),
             siem: HashSet::new(),
             fw: HashSet::new(),
             metrics: HashSet::new(),
@@ -3115,6 +3144,8 @@ impl Sel {
             flow: nodes(&self.flow),
             zt_policy: nodes(&self.zt_policy),
             zt_protect: nodes(&self.zt_protect),
+            dns_fwd: nodes(&self.dns_fwd),
+            dns_policy: nodes(&self.dns_policy),
             siem: nodes(&self.siem),
             fw: nodes(&self.fw),
             metrics: nodes(&self.metrics),
@@ -3291,6 +3322,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 {
                     dhcp_changed.insert(o.id);
                 }
+                // DNS-reglerna skrivs om för sig, inte routern.
+                o2.ns.dns_policy = n.ns.dns_policy.clone();
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
                 o2.ns.phone = n.ns.phone.clone();
@@ -3963,6 +3996,28 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
+    let untouched = || {
+        new.nodes
+            .iter()
+            .filter(|n| !dn.contains(&n.id) && old.node(n.id).is_some())
+    };
+    // Vidarebefordraren läser om ingenting: en ny server eller CA startar om den.
+    let new_ca = webcert::used(old) && webcert::signature(old) != webcert::signature(new);
+    let dns_fwd: HashSet<NodeId> = untouched()
+        .filter(|n| {
+            let old_argv = old.node(n.id).and_then(|o| crate::kryptdns::start_argv(old, o));
+            old_argv != crate::kryptdns::start_argv(new, n) || (new_ca && crate::kryptdns::forwards(n))
+        })
+        .map(|n| n.id)
+        .collect();
+    let dns_policy: HashSet<NodeId> = untouched()
+        .filter(|n| {
+            old.node(n.id)
+                .is_some_and(|o| crate::kryptdns::policy_argv(old, o) != crate::kryptdns::policy_argv(new, n))
+        })
+        .map(|n| n.id)
+        .collect();
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3979,6 +4034,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             flow: flow.clone(),
             zt_policy: zt_policy.clone(),
             zt_protect: zt_protect.clone(),
+            dns_fwd: dns_fwd.clone(),
+            dns_policy: dns_policy.clone(),
             siem: siem.clone(),
             fw: fw.clone(),
             metrics: metrics.clone(),
@@ -4057,6 +4114,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             flow: flow.clone(),
             zt_policy: zt_policy.clone(),
             zt_protect: zt_protect.clone(),
+            dns_fwd: dns_fwd.clone(),
+            dns_policy: dns_policy.clone(),
             siem: siem.clone(),
             fw: fw.clone(),
             metrics: metrics.clone(),
@@ -4129,6 +4188,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             flow,
             zt_policy,
             zt_protect,
+            dns_fwd,
+            dns_policy,
             siem,
             fw,
             metrics,
@@ -4847,6 +4908,18 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Containrarnas kablar", c));
+
+    // Vidarebefordrarna för krypterad DNS stoppas och deras filer tas bort.
+    let mut c = Vec::new();
+    for n in phys
+        .nodes
+        .iter()
+        .filter(|n| crate::kryptdns::forwards(n) && (sel.node(n.id) || sel.dns_fwd.contains(&n.id)))
+    {
+        c.push(ign(cmd_v(crate::kryptdns::stop_argv(&n.name))));
+        c.push(ign(cmd_v(crate::kryptdns::rm_argv(&n.name))));
+    }
+    steps.extend(step("Krypterad DNS", c));
 
     // Nodens egen resolv.conf ligger i datorns filsystem (inte i namnrymden),
     // så den tas bort innan namnrymden försvinner.

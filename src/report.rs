@@ -1443,6 +1443,16 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Namnservrar")], &resolvers);
+    let dns: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            crate::kryptdns::describe(n)
+                .into_iter()
+                .map(|d| vec![n.name.clone(), esc(&trl(&d))])
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("Krypterad DNS")], &dns);
     let clocks: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -1988,7 +1998,7 @@ fn service_details(s: &Service) -> Vec<String> {
             d.push(format!("{label}: {value}"));
         }
     };
-    if crate::webcert::enabled(s) {
+    if crate::webcert::enabled(s) && !crate::kryptdns::serves_tls(s) {
         push("HTTPS", trf(format!("certifikat {}", s.web_cert.label())));
     }
     if crate::dnssec::signs(s) {

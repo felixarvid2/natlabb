@@ -158,7 +158,8 @@ catalog![
     "spela",
     "ssh",
     "labbtest",
-    "waf"
+    "waf",
+    "kryptdns"
 ];
 
 fn files() -> Vec<(String, String)> {

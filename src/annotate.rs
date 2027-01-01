@@ -957,7 +957,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 || *script == crate::monitor::start_script()
                 || *script == crate::monitor::agent_start_script()
                 || *script == crate::zerotrust::start_script()
-                || *script == crate::waf::start_script() =>
+                || *script == crate::waf::start_script()
+                || *script == crate::kryptdns::start_script() =>
         {
             // Startskriptet startar chronyd eller rsyslogd och skriver pid-filen.
             let pid = a

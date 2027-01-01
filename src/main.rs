@@ -591,6 +591,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Krypterad DNS: valen i ritningen och vem som försökt gå förbi reglerna.
+    Kryptdns {
+        file: PathBuf,
+        /// Läs försöken på routrarna i det byggda nätet (kräver root).
+        #[arg(long = "forsok")]
+        attempts: bool,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     #[command(hide = true, name = "waf-logg")]
     WafLogg { args: Vec<String> },
     /// Zero trust: vem får öppna vad genom åtkomstgatewayen, och vad den har
@@ -2168,6 +2178,7 @@ mod natlabb_cli {
                 from,
                 json,
             } => waf(&file, probe, from.as_deref(), json),
+            Command::Kryptdns { file, attempts, json } => kryptdns(&file, attempts, json),
             Command::WafLogg { args } => natlabb::waf::main(&args),
             Command::Zerotrust {
                 file,
@@ -2422,6 +2433,44 @@ mod natlabb_cli {
         }
         Ok(())
     }
+    fn kryptdns(file: &std::path::Path, attempts: bool, json: bool) -> anyhow::Result<()> {
+        use natlabb::kryptdns;
+        let t = load_checked(file)?;
+        only_here(&t, "Krypterad DNS")?;
+        if !attempts {
+            let rows: Vec<(&str, String)> = t
+                .nodes
+                .iter()
+                .flat_map(|n| kryptdns::describe(n).into_iter().map(|d| (n.name.as_str(), d)))
+                .collect();
+            if json {
+                say!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
+            for (node, d) in &rows {
+                say!("{node}: {}", trl(d));
+            }
+            return Ok(());
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb kryptdns FIL --forsok");
+        }
+        let found =
+            kryptdns::read_attempts(&t, &natlabb::speedtest::run_local).map_err(anyhow::Error::msg)?;
+        if json {
+            let rows: Vec<_> = found.iter().map(|(r, a)| (r, a)).collect();
+            say!("{}", serde_json::to_string_pretty(&rows)?);
+            return Ok(());
+        }
+        if found.is_empty() {
+            say!("{}", trl("Ingen har försökt än."));
+        }
+        for (router, a) in &found {
+            say!("{router}: {}", trl(&a.line()));
+        }
+        Ok(())
+    }
+
     fn waf(file: &std::path::Path, probe: bool, from: Option<&str>, json: bool) -> anyhow::Result<()> {
         use natlabb::waf;
         let t = load_checked(file)?;

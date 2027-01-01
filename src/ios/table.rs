@@ -151,6 +151,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
     cmd(EXEC, Any, "show etherchannel summary", "Bond och deras kablar", show::etherchannel),
     cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
+    cmd(EXEC, Router, "show dns policy", "Spärr och omstyrning av DNS, och vem som försökt", show::dns_policy),
     cmd(EXEC, Any, "show access-lists [<name>]", "Access-listorna med träffar", acl::show_lists),
     cmd(EXEC, Any, "show ip access-lists [<name>]", "Access-listorna med träffar", acl::show_lists),
     cmd(EXEC, Any, "show ip interface [<if>]", "Gränssnitt med access-listor", acl::ip_interface),
