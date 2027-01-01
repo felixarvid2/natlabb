@@ -80,6 +80,9 @@ impl Lab {
                 lank31,
                 gateway_sist,
             } => crate::adressplan::mcp_reply(&self.topo, &nat, lank31, gateway_sist),
+            Request::WhatIf { utan, svaga_punkter } => {
+                crate::vadhanderom::mcp_reply(&self.topo, &utan, svaga_punkter)
+            }
             Request::Check => {
                 let problems = validate::validate(&self.topo);
                 let ok = !validate::has_errors(&problems);

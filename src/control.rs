@@ -1182,6 +1182,13 @@ pub enum Request {
         #[serde(default)]
         gateway_sist: bool,
     },
+    /// Vad slutar fungera utan delarna `utan`, och eller de enda felpunkterna.
+    WhatIf {
+        #[serde(default)]
+        utan: Vec<String>,
+        #[serde(default)]
+        svaga_punkter: bool,
+    },
     /// Rätta övningen eller uppdraget (`assistant::tutor::grade`).
     Grade,
     /// Bygg nu (i läget Bygg med knappen; i Bygg direkt väntar den tills bygget är klart).

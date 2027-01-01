@@ -391,7 +391,10 @@ fn save(plan: &Plan, path: &str) -> Result<String, String> {
     match path.extension().and_then(|e| e.to_str()) {
         Some("csv") => std::fs::write(&path, ap::csv(plan)).map_err(fail)?,
         Some("html" | "htm") => {
-            let extra = crate::report::Extra { nets: true };
+            let extra = crate::report::Extra {
+                nets: true,
+                weak_points: false,
+            };
             crate::report::write_with(&plan.result, &path, None, None, extra)
                 .map_err(|e| trl(&format!("{e:#}")).into_owned())?;
         }

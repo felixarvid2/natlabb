@@ -40,6 +40,10 @@ impl App {
                 ui.label(tr("Sökväg"));
                 ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
                 ui.checkbox(&mut self.report_extra.nets, tr("Ta med adressplanen per nät"));
+                ui.checkbox(
+                    &mut self.report_extra.weak_points,
+                    tr("Ta med de enda felpunkterna"),
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     go = ui.button(tr("Exportera")).clicked();

@@ -148,6 +148,7 @@ impl App {
             Cmd::Matvarden => self.matt.win.open = true,
             Cmd::Iot => self.iot_open(),
             Cmd::Feltest => self.ft.open_with(None),
+            Cmd::VadHander => self.whatif.open = true,
             Cmd::Adressplan => self.addrplan.open = true,
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,

@@ -299,6 +299,7 @@ impl App {
             Request::Metrics { .. } => tr("mätvärdena").into(),
             Request::Netbox { .. } => tr("NetBox").into(),
             Request::AddressPlan { .. } => tr("adressplanen").into(),
+            Request::WhatIf { .. } => tr("vad som händer om något försvinner").into(),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -459,6 +460,7 @@ fn ai_read_blocking(
             lank31,
             gateway_sist,
         } => crate::adressplan::mcp_reply(topo, nat, *lank31, *gateway_sist),
+        Request::WhatIf { utan, svaga_punkter } => crate::vadhanderom::mcp_reply(topo, utan, *svaga_punkter),
         Request::MacTable { device } => table(device, 1),
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {

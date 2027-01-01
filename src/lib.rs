@@ -127,6 +127,7 @@ pub mod templates;
 pub mod trafik;
 pub mod update;
 pub mod uppdrag;
+pub mod vadhanderom;
 pub mod validate;
 pub mod vm;
 pub mod vmsys;

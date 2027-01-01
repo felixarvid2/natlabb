@@ -64,6 +64,20 @@ struct AdressplanArgs {
     out: Option<PathBuf>,
 }
 
+#[derive(clap::Args, Debug)]
+struct WhatIfArgs {
+    file: PathBuf,
+    /// Det som försvinner (kan anges flera gånger).
+    #[arg(long = "utan", value_name = "NAMN", required_unless_present = "weak")]
+    without: Vec<String>,
+    /// Lista de enda felpunkterna.
+    #[arg(long = "svaga-punkter")]
+    weak: bool,
+    /// Skriv resultatet som JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Subcommand)]
 enum SamtidCmd {
     /// Deltagarna i den delade ritningen och deras roller.
@@ -164,6 +178,9 @@ enum Command {
         /// Ta med en tabell över näten (adressplanen).
         #[arg(long = "adressplan")]
         nets: bool,
+        /// Ta med de enda felpunkterna.
+        #[arg(long = "svaga-punkter")]
+        weak: bool,
     },
     /// Lista och visa inspelningar av det byggda nätet.
     Inspelning {
@@ -246,6 +263,10 @@ enum Command {
     /// förslaget, t.ex. `natlabb adressplan FIL --nat 10.10.0.0/16`. Ingen ändring utan --anvand.
     #[command(args_conflicts_with_subcommands = true)]
     Adressplan(Box<AdressplanArgs>),
+    /// Vad slutar fungera om en kabel, enhet eller ett gränssnitt försvinner? Räknas i
+    /// ritningen, inget byggs. T.ex. `--utan r1`, `--utan "r1 eth0"` eller `--utan sw1-sw2`.
+    #[command(name = "vad-hander-om")]
+    WhatIf(Box<WhatIfArgs>),
     /// NetBox: hämta adressplanen till ritningen och lämna labbets dit.
     Netbox {
         #[command(subcommand)]
@@ -2019,7 +2040,16 @@ mod natlabb_cli {
                 out,
                 recording,
                 nets,
-            } => report(&file, out, recording, natlabb::report::Extra { nets }),
+                weak,
+            } => report(
+                &file,
+                out,
+                recording,
+                natlabb::report::Extra {
+                    nets,
+                    weak_points: weak,
+                },
+            ),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
             Command::Inspelning { cmd } => recording_cmd(cmd),
             Command::Record { file, seconds } => record(&file, seconds),
@@ -2046,6 +2076,7 @@ mod natlabb_cli {
             } => import_config(&files, &from, out),
             Command::ImportCisco { files, out } => import_config(&files, "cisco", out),
             Command::Netbox { cmd } => natlabb::netbox::cli::run(cmd),
+            Command::WhatIf(a) => what_if(&a.file, &a.without, a.weak, a.json),
             Command::Adressplan(a) => {
                 let a = *a;
                 if let Some(AdressplanCmd::Rakna { net, parts }) = a.cmd {
@@ -3553,6 +3584,35 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn what_if(file: &std::path::Path, without: &[String], weak: bool, json: bool) -> anyhow::Result<()> {
+        use natlabb::vadhanderom as wi;
+        let t = Topology::load(file)?;
+        let items: Vec<wi::Item> = without
+            .iter()
+            .map(|s| wi::parse(&t, s))
+            .collect::<Result<_, _>>()
+            .map_err(anyhow::Error::msg)?;
+        let impact = match items.is_empty() {
+            true => None,
+            false => Some(wi::analyze(&t, &items).map_err(anyhow::Error::msg)?),
+        };
+        let weak = weak
+            .then(|| wi::weak_points(&t, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)))
+            .flatten();
+        if json {
+            let out = serde_json::json!({"impact": impact, "weak_points": weak});
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        if let Some(i) = &impact {
+            print!("{}", wi::text(i));
+        }
+        if let Some(w) = &weak {
+            print!("{}", wi::weak_text(w));
+        }
+        Ok(())
+    }
+
     fn calc_net(net: &str, parts: Option<u32>) -> anyhow::Result<()> {
         use natlabb::adressplan as ap;
         let net = ap::Net::parse(net).context("Ange nätet som t.ex. 10.0.0.0/22.")?;
@@ -3612,7 +3672,10 @@ mod natlabb_cli {
         }
         if let Some(path) = &report {
             create(path, "")?;
-            let extra = natlabb::report::Extra { nets: true };
+            let extra = natlabb::report::Extra {
+                nets: true,
+                weak_points: false,
+            };
             natlabb::report::write_with(&plan.result, path, Some(file), None, extra)?;
         }
         if json {
@@ -3874,7 +3937,7 @@ mod tests {
     }
 
     #[test]
-    fn adressplan_args() {
+    fn adressplan_and_vad_hander_om_args() {
         assert!(matches!(
             parse(&["adressplan", "lab.json", "--nat", "10.0.0.0/16"])
                 .unwrap()
@@ -3888,6 +3951,9 @@ mod tests {
             Some(Command::Adressplan(a)) if a.cmd.is_some()
         ));
         assert!(parse(&["adressplan", "lab.json", "--anvand"]).is_err());
+        assert!(parse(&["vad-hander-om", "lab.json"]).is_err());
+        assert!(parse(&["vad-hander-om", "lab.json", "--utan", "r1", "--utan", "r2 eth0"]).is_ok());
+        assert!(parse(&["vad-hander-om", "lab.json", "--svaga-punkter", "--json"]).is_ok());
     }
 
     #[test]

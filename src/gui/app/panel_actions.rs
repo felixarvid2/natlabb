@@ -34,6 +34,7 @@ impl App {
                     }
                 }
                 CanvasAction::Faulttest(f) => self.ft.open_with(Some(f)),
+                CanvasAction::WhatIf(i) => self.whatif.open_with(&self.topo, i),
                 CanvasAction::Ping(n) => {
                     self.ping = Some(PingDlg {
                         node: n,

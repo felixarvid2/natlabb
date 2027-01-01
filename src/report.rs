@@ -80,6 +80,8 @@ pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()>
 pub struct Extra {
     /// Näten med gateway och DHCP-område (adressplanen).
     pub nets: bool,
+    /// De enda felpunkterna (se [`crate::vadhanderom`]).
+    pub weak_points: bool,
 }
 
 fn extra_sections(t: &Topology, extra: Extra) -> String {
@@ -113,6 +115,27 @@ fn extra_sections(t: &Topology, extra: Extra) -> String {
             &rows,
         );
         section(&mut o, tr("Adressplan"), b);
+    }
+    if extra.weak_points {
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let w = crate::vadhanderom::weak_points(t, &|_, _| {}, &never).unwrap_or_default();
+        let rows: Vec<Vec<String>> = w
+            .points
+            .iter()
+            .map(|p| {
+                vec![
+                    trl(&p.part).into_owned(),
+                    p.pairs.to_string(),
+                    p.services.to_string(),
+                ]
+            })
+            .collect();
+        let mut b = String::new();
+        table(&mut b, &[tr("Del"), tr("Par"), tr("Tjänster")], &rows);
+        for n in &w.notes {
+            let _ = writeln!(b, "<p class=\"muted\">{}</p>", esc(&trl(n)));
+        }
+        section(&mut o, tr("Enda felpunkter"), b);
     }
     o
 }

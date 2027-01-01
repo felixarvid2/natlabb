@@ -614,7 +614,7 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 25] = [
+const READ_ONLY: [&str; 26] = [
     "natlabb_test",
     "natlabb_netbox",
     "natlabb_recording_list",
@@ -637,6 +637,7 @@ const READ_ONLY: [&str; 25] = [
     "natlabb_troubleshoot",
     "natlabb_check",
     "natlabb_address_plan",
+    "natlabb_what_if",
     "natlabb_diagnose",
     "natlabb_azure_status",
     "natlabb_azure_list_vms",
@@ -761,6 +762,15 @@ fn tool_list() -> Vec<Value> {
                 "gateway_last": {"type": "boolean", "description": "Put the gateway last in each subnet"}
             }),
             &["nets"],
+        ),
+        tool(
+            "natlabb_what_if",
+            "What stops working if cables, devices or interfaces disappear? Computed on a copy of the drawing without building: lost pairs and services, changed paths, lab tests that would break, and what is not modelled. With weak_points, list every single point of failure. Read-only.",
+            json!({
+                "without": {"type": "array", "items": {"type": "string"}, "description": "Things to remove: a device (\"r1\"), an interface (\"r1 eth0\") or a cable (\"sw1-sw2\")"},
+                "weak_points": {"type": "boolean"}
+            }),
+            &[],
         ),
         tool(
             "natlabb_build",
@@ -1170,6 +1180,14 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .get("gateway_last")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+        },
+        "natlabb_what_if" => Request::WhatIf {
+            utan: args
+                .get("without")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+            svaga_punkter: args.get("weak_points").and_then(|v| v.as_bool()).unwrap_or(false),
         },
         "natlabb_grade" => Request::Grade,
         "natlabb_build" => Request::Build,
@@ -1656,6 +1674,7 @@ mod tests {
                 "natlabb_reset_port",
                 "natlabb_check",
                 "natlabb_address_plan",
+                "natlabb_what_if",
                 "natlabb_build",
                 "natlabb_teardown",
                 "natlabb_faulttest",

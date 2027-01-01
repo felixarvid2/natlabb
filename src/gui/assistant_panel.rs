@@ -83,6 +83,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         Request::GetNetwork
         | Request::Check
         | Request::AddressPlan { .. }
+        | Request::WhatIf { .. }
         | Request::Grade
         | Request::Routes { .. }
         | Request::MacTable { .. }

@@ -2985,7 +2985,15 @@ impl<'a> Ctx<'a> {
                 && cur != start
                 && let Some(src) = w.src_now
                 && let Some(node) = self.t.node(cur)
-                && let Some(v) = firewall::decide(node, &in_name, &ename, src, dst, FirewallProto::Icmp, 0)
+                && let Some(v) = {
+                    // Utan angiven trafik prövas en ping.
+                    let (proto, port) = match self.flow {
+                        Some(f) if f.udp => (FirewallProto::Udp, f.port),
+                        Some(f) => (FirewallProto::Tcp, f.port),
+                        None => (FirewallProto::Icmp, 0),
+                    };
+                    firewall::decide(node, &in_name, &ename, src, dst, proto, port)
+                }
             {
                 if v.action == FirewallAction::Allow {
                     fw = Some(v);
@@ -4625,6 +4633,28 @@ fn trace_with(
         dst = crate::nat64::embed(crate::nat64::lab_prefix(t), v4).into();
         to_ip = dst.to_string();
     }
+    Ok(finish(
+        &ctx,
+        from,
+        dst,
+        to_ip,
+        to_node,
+        established,
+        live.is_some(),
+    ))
+}
+
+/// Följer paketet och svaret i ett färdigt sammanhang.
+fn finish(
+    ctx: &Ctx,
+    from: NodeId,
+    dst: IpAddr,
+    to_ip: String,
+    to_node: Option<NodeId>,
+    established: bool,
+    live: bool,
+) -> Trace {
+    let t = ctx.t;
     let mut walk = ctx.walk(from, dst, to_node, established, None);
     let mut findings = std::mem::take(&mut walk.findings);
     let mut hops = std::mem::take(&mut walk.hops);
@@ -4739,15 +4769,63 @@ fn trace_with(
             tunnel: None,
         });
     }
-    Ok(Trace {
+    Trace {
         from,
         to_ip,
         to_node,
         hops,
         outcome,
         findings,
-        live: live.is_some(),
-    })
+        live,
+    }
+}
+
+/// Många spårningar i samma ritning: tabellerna och valen (VRRP, routing)
+/// räknas ut en gång. Ritningen ska vara förberedd som [`trace`] gör (röst-VLAN,
+/// nätåtkomst, bond och trådlösa datorer).
+pub struct Tracer<'a>(Ctx<'a>);
+
+impl<'a> Tracer<'a> {
+    pub fn new(t: &'a Topology) -> Tracer<'a> {
+        Tracer(Ctx::new(t, None))
+    }
+
+    /// Adresserna (utan IPv6 länklokala) på varje nod, och standardgatewayen
+    /// från DHCP.
+    pub fn addresses(&self, node: NodeId) -> Vec<IpAddr> {
+        self.0
+            .ifs
+            .iter()
+            .filter(|f| f.node == node)
+            .flat_map(|f| f.addrs.iter().map(|a| a.0))
+            .collect()
+    }
+
+    /// Lån som ritningen antar: (kabel, nod, adress med prefix, gateway).
+    pub fn leases(&self) -> Vec<(LinkId, NodeId, String, Option<Ipv4Addr>)> {
+        let c = &self.0;
+        (0..c.ifs.len())
+            .filter(|&i| c.ifs[i].dhcp && c.ifs[i].vid.is_none())
+            .filter_map(|i| {
+                let f = &c.ifs[i];
+                let a = f.addrs.iter().find(|a| a.0.is_ipv4())?;
+                Some((f.link, f.node, cidr(a.0, a.1), c.dhcp_gw.get(&i).copied()))
+            })
+            .collect()
+    }
+
+    /// Följer ett paket (med `flow`, annars en ping) från `from` till `ip`,
+    /// som hör till `to`.
+    pub fn trace(
+        &mut self,
+        from: NodeId,
+        ip: IpAddr,
+        to: Option<NodeId>,
+        flow: Option<crate::wan::policy::Flow>,
+    ) -> Trace {
+        self.0.flow = flow;
+        finish(&self.0, from, ip, ip.to_string(), to, false, false)
+    }
 }
 
 /// "1 överträdelse" eller "3 överträdelser".

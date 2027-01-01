@@ -236,6 +236,8 @@ pub struct App {
     pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
     /// Fönstret "Adressplanerare".
     pub(super) addrplan: crate::gui::adressplan_win::AdressplanWindow,
+    /// Fönstret "Vad händer om?".
+    pub(super) whatif: crate::gui::vadhanderom_win::VadhanderomWindow,
 }
 
 /// Språket när programmet startar. Ett nytt program följer systemet; den som
@@ -394,6 +396,7 @@ impl App {
             palette: Default::default(),
             ft: Default::default(),
             addrplan: Default::default(),
+            whatif: Default::default(),
         };
         if gone {
             app.bottom.push_log(
