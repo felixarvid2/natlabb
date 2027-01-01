@@ -164,7 +164,9 @@ catalog![
     "ssh",
     "labbtest",
     "labbtest2",
-    "gns3"
+    "gns3",
+    "waf",
+    "kryptdns"
 ];
 
 fn files() -> Vec<(String, String)> {

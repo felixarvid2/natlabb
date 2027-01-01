@@ -69,6 +69,7 @@ impl App {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
                 InspectorAction::OpenZeroTrust => self.zt.win.open = true,
                 InspectorAction::OpenAudit => self.ssh.audit_open = true,
+                InspectorAction::OpenWaf => self.waf.open = true,
                 InspectorAction::Kommandorad(n) => self.term.win.open(n),
                 InspectorAction::Telefoni(n) => self.voip_open(Some(n)),
                 InspectorAction::OpenIot => self.iot_open(),

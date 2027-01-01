@@ -407,8 +407,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::flode::is_collector(s) || crate::aaa::service::is_tacacs(s) {
         return String::new();
     }
-    // Gatewayens konfiguration behöver ritningen; planen anropar den.
-    if crate::zerotrust::is_gateway(s) {
+    // Gatewayens och webbrandväggens konfiguration behöver ritningen; planen
+    // anropar dem.
+    if crate::zerotrust::is_gateway(s) || crate::waf::is_waf(s) {
         return String::new();
     }
     if crate::monitor::is_agent(s) {
@@ -534,8 +535,8 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::flode::is_collector(s) || crate::siem::is_siem(s) {
         return Vec::new();
     }
-    // Gatewayen behöver ritningen; planen anropar `crate::zerotrust`.
-    if crate::zerotrust::is_gateway(s) {
+    // Gatewayen och webbrandväggen behöver ritningen; planen anropar dem.
+    if crate::zerotrust::is_gateway(s) || crate::waf::is_waf(s) {
         return Vec::new();
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
@@ -646,6 +647,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::zerotrust::is_gateway(s) {
         return crate::zerotrust::start_argv(n, index);
+    }
+    if crate::waf::is_waf(s) {
+        return crate::waf::start_argv(n, index);
     }
     if crate::siem::is_siem(s) {
         return crate::siem::start_argv(n, index);
@@ -841,6 +845,16 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             ("error.log", p.error),
         ];
     }
+    // Händelserna skickas till loggservern av loggsändaren.
+    if crate::waf::is_waf(s) {
+        return vec![
+            (
+                crate::waf::EVENT_LOG,
+                format!("{}/{}", p.dir, crate::waf::EVENT_LOG),
+            ),
+            ("error.log", p.error),
+        ];
+    }
     if crate::siem::is_siem(s) {
         return vec![("error.log", p.error)];
     }
@@ -875,6 +889,13 @@ pub fn in_ns(n: &Node, argv: Vec<String>) -> Vec<String> {
 /// Pid-filen som ett start- eller stoppkommando gäller, om det är en tjänst.
 /// `annotate` använder den för att ge starten ett ångra-kommando.
 pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::kryptdns::start_script()
+        && *name == crate::kryptdns::FWD_NAME
+        && crate::kryptdns::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Databasserverns startskript skriver pid-filen i tjänstekatalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::postgres::start_script()
@@ -994,6 +1015,20 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Webbrandväggens nginx och logg-programmet.
+    if let ["sh", "-c", script, name, dir] = argv
+        && *script == crate::waf::start_script()
+        && *name == crate::waf::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    if let [_, c, dir] = argv
+        && *c == crate::waf::LOG_COMMAND
+        && crate::waf::log_args_ok(std::slice::from_ref(&dir.to_string()))
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Flödesinsamlaren skriver pid-filen i katalogen.
     if let [_, c, dir] = argv
         && (*c == crate::flode::COLLECTOR_COMMAND || *c == crate::aaa::service::COMMAND)
@@ -1077,6 +1112,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         && *name == crate::zerotrust::START_NAME
     {
         return Some(format!("startar åtkomstgatewayen (nginx) på {ns}"));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::waf::start_script()
+        && *name == crate::waf::START_NAME
+    {
+        return Some(format!("startar webbrandväggen (nginx med ModSecurity) på {ns}"));
+    }
+    if a.get(5) == Some(&crate::waf::LOG_COMMAND) {
+        return Some(format!("startar webbrandväggens händelselogg på {ns}"));
     }
     // Flödesinsamlaren och exportörerna är Nätlabbs egna.
     if prog == crate::rstpd::exe() {

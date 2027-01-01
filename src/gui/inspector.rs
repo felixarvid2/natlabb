@@ -140,6 +140,8 @@ pub enum InspectorAction {
     OpenZeroTrust,
     /// Öppna kommandologgen (vem körde vad över SSH).
     OpenAudit,
+    /// Öppna fönstret Webbrandvägg.
+    OpenWaf,
     /// Markera länken på ritytan.
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.
@@ -229,6 +231,8 @@ pub enum InspectorAction {
     },
 }
 
+#[path = "inspector_kryptdns.rs"]
+mod dns_section;
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
 #[path = "inspector_portal.rs"]
@@ -237,6 +241,8 @@ mod portal_section;
 mod sdwan_section;
 #[path = "inspector_siem.rs"]
 mod siem_section;
+#[path = "inspector_waf.rs"]
+mod waf_section;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -982,6 +988,7 @@ fn node_view(
         iot_section::broker_section(ui, n, id, &sensors, &actuators);
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
+            dns_section::node_section(ui, n, info, actions);
         }
 
         if !n.ns.firewall_zones.is_empty()

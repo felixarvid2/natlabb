@@ -1107,6 +1107,23 @@ pub(super) fn nat_translations(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+pub(super) fn dns_policy(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    let settings = crate::kryptdns::describe(&l.n);
+    let Some(ns) = l.ns().map(String::from).filter(|_| !settings.is_empty()) else {
+        return text("Inga regler för DNS.");
+    };
+    show(vec![crate::kryptdns::attempts_argv(&ns)], move |out| {
+        let mut lines: Vec<String> = settings.iter().map(|s| trl(s).into_owned()).collect();
+        let attempts = crate::kryptdns::parse_attempts(get(out, 0)?);
+        if attempts.is_empty() {
+            lines.push(trl("Ingen har försökt än.").into_owned());
+        }
+        lines.extend(attempts.iter().map(|a| trl(&a.line()).into_owned()));
+        Ok(lines.join("\n"))
+    })
+}
+
 pub(super) fn access_lists(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     let rules: Vec<String> =

@@ -1547,6 +1547,16 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &[tr("Enhet"), tr("Namnservrar")], &resolvers);
+    let dns: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            crate::kryptdns::describe(n)
+                .into_iter()
+                .map(|d| vec![n.name.clone(), esc(&trl(&d))])
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("Krypterad DNS")], &dns);
     let clocks: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -2122,7 +2132,7 @@ fn service_details(s: &Service) -> Vec<String> {
             d.push(format!("{label}: {value}"));
         }
     };
-    if crate::webcert::enabled(s) {
+    if crate::webcert::enabled(s) && !crate::kryptdns::serves_tls(s) {
         push("HTTPS", trf(format!("certifikat {}", s.web_cert.label())));
     }
     if crate::dnssec::signs(s) {
@@ -2173,6 +2183,20 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push(tr("backends"), backends.join(", "));
             push(tr("metod"), tr(s.algorithm.label()).to_string());
+        }
+        ServiceKind::Waf => {
+            let c = crate::waf::config_of(s);
+            let backends: Vec<String> = s
+                .backends
+                .iter()
+                .filter_map(|b| Some(format!("{} port {}", addr(&b.address)?, b.port())))
+                .collect();
+            push(tr("servrar"), backends.join(", "));
+            push(tr("läge"), tr(c.mode.label()).to_string());
+            push(tr("paranoia"), c.paranoia().to_string());
+            push(tr("tröskel"), c.threshold().to_string());
+            let off: Vec<String> = c.disabled.iter().map(|i| i.to_string()).collect();
+            push(tr("avstängda regler"), off.join(", "));
         }
         ServiceKind::AccessGateway => {
             let c = crate::zerotrust::config_of(s);

@@ -615,7 +615,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             | crate::siem::SWITCH_COMMAND
             | crate::matvarden::EXPORTER_COMMAND
             | crate::aaa::service::COMMAND
-            | crate::ssh::AAA_COMMAND,
+            | crate::ssh::AAA_COMMAND
+            | crate::waf::LOG_COMMAND,
             dir,
             ..,
         ] => {
@@ -966,7 +967,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 || *script == crate::syslog::setup_script()
                 || *script == crate::monitor::setup_script()
                 || *script == crate::monitor::agent_setup_script()
-                || *script == crate::zerotrust::setup_script() =>
+                || *script == crate::zerotrust::setup_script()
+                || *script == crate::waf::setup_script() =>
         {
             // Skriptet skriver chronyds eller rsyslogs konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -979,7 +981,9 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 || *script == crate::syslog::start_script()
                 || *script == crate::monitor::start_script()
                 || *script == crate::monitor::agent_start_script()
-                || *script == crate::zerotrust::start_script() =>
+                || *script == crate::zerotrust::start_script()
+                || *script == crate::waf::start_script()
+                || *script == crate::kryptdns::start_script() =>
         {
             // Startskriptet startar chronyd eller rsyslogd och skriver pid-filen.
             let pid = a

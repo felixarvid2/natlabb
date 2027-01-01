@@ -420,6 +420,26 @@ pub fn zone_file(z: &Zone, zone: &str, listen: Option<IpAddr>) -> String {
     out
 }
 
+/// `listen-on`-raderna för DoT och DoH, indragna som i `options`.
+fn tls_listen(s: &Service, v4: &str, v6: &str) -> String {
+    let c = crate::kryptdns::tls_of(s);
+    let mut o = String::new();
+    let mut add = |port: u16, http: &str| {
+        for (kind, addr) in [("listen-on", v4), ("listen-on-v6", v6)] {
+            o.push_str(&format!(
+                "    {kind} port {port} tls natlabb{http} {{ {addr}; }};\n"
+            ));
+        }
+    };
+    if c.dot {
+        add(crate::kryptdns::DOT_PORT, "");
+    }
+    if c.doh {
+        add(crate::kryptdns::doh_port(&c), " http natlabb-doh");
+    }
+    o
+}
+
 /// named.conf för Bind9.
 fn named_conf(n: &Node, index: usize) -> String {
     let p = paths(n, index);
@@ -446,6 +466,7 @@ fn named_conf(n: &Node, index: usize) -> String {
          \x20   secroots-file \"{dir}/named.secroots\";\n\
          \x20   listen-on port {port} {{ {v4}; }};\n\
          \x20   listen-on-v6 port {port} {{ {v6}; }};\n\
+         {encrypted}\
          \x20   allow-query {{ any; }};\n\
          \x20   recursion yes;\n\
          \x20   dnssec-validation {validation};\n",
@@ -455,6 +476,7 @@ fn named_conf(n: &Node, index: usize) -> String {
         port = port,
         v4 = v4,
         v6 = v6,
+        encrypted = tls_listen(s, &v4, &v6),
         validation = if s.dnssec_validate { "yes" } else { "no" }
     );
     let dns64 = Some(s.dns64.as_str()).filter(|p| !p.trim().is_empty());
@@ -463,7 +485,39 @@ fn named_conf(n: &Node, index: usize) -> String {
     if !fwd.is_empty() {
         out.push_str(&format!("    forwarders {{ {}; }};\n", fwd.join("; ")));
     }
+    let tls = crate::kryptdns::tls_of(s);
+    if tls.canary {
+        out.push_str(
+            "    response-policy { zone \"natlabb.canary\"; } qname-wait-recurse no break-dnssec yes;\n",
+        );
+    }
     out.push_str("};\n");
+    if tls.canary {
+        out.push_str(&format!(
+            "zone \"natlabb.canary\" {{\n\
+             \x20   type master;\n\
+             \x20   file \"{}/{}\";\n\
+             \x20   allow-query {{ none; }};\n\
+             }};\n",
+            p.dir,
+            crate::kryptdns::CANARY_FILE
+        ));
+    }
+    if crate::kryptdns::serves_tls(s) {
+        out.push_str(&format!(
+            "tls natlabb {{\n\
+             \x20   cert-file \"{d}/tls/web.pem\";\n\
+             \x20   key-file \"{d}/tls/web.key\";\n\
+             }};\n",
+            d = p.dir
+        ));
+        if tls.doh {
+            out.push_str(&format!(
+                "http natlabb-doh {{\n    endpoints {{ \"{}\"; }};\n}};\n",
+                crate::kryptdns::DOH_PATH
+            ));
+        }
+    }
     out.push_str(&format!(
         "logging {{\n\
          \x20   channel default_log {{\n\
@@ -518,6 +572,9 @@ fn dnsmasq_conf(n: &Node, index: usize) -> String {
     }
     for f in forwarders(s) {
         out.push_str(&format!("server={f}\n"));
+    }
+    if crate::kryptdns::tls_of(s).canary {
+        out.push_str(&format!("local=/{}/\n", crate::kryptdns::CANARY));
     }
     // dnsmasq svarar ur sin egen konfiguration och frågar aldrig vidare
     // inom zonen. Den kan bara vara auktoritativ för en zon per process, så
@@ -576,6 +633,16 @@ pub fn files(n: &Node, index: usize) -> Vec<(String, String)> {
     if s.engine == ServiceEngine::Bind9 {
         for (z, name) in zones(s) {
             v.push((format!("zones/{name}.zone"), zone_file(z, &name, listen(s))));
+        }
+        if crate::kryptdns::tls_of(s).canary {
+            // `CNAME .` i en svarspolicy betyder NXDOMAIN.
+            v.push((
+                crate::kryptdns::CANARY_FILE.to_string(),
+                format!(
+                    "$TTL 60\n@ IN SOA localhost. admin.localhost. 1 60 60 60 60\n@ IN NS localhost.\n{} CNAME .\n",
+                    crate::kryptdns::CANARY
+                ),
+            ));
         }
     }
     v

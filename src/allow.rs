@@ -311,6 +311,7 @@ fn base64_ok(s: &str) -> R {
 /// En fil DNS-skriptet får skriva: konfigurationen eller en zonfil.
 fn dns_file_ok(name: &str) -> bool {
     name == "service.conf"
+        || name == crate::kryptdns::CANARY_FILE
         || name
             .strip_prefix("zones/")
             .and_then(|r| r.strip_suffix(".zone"))
@@ -377,7 +378,9 @@ fn pid_path_ok(p: &str) -> bool {
     (run_path_ok(p)
         || crate::dhclient::path_ok(p, ".pid")
         || crate::services::path_ok(p)
-        || crate::services::bind_path_ok(p))
+        || crate::services::bind_path_ok(p)
+        || p.strip_suffix("/service.pid")
+            .is_some_and(crate::kryptdns::dir_ok))
         && p.ends_with(".pid")
 }
 
@@ -550,6 +553,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         // till övervakaren.
         if argv.get(1).is_some_and(|c| c == crate::vmsys::COMMAND) {
             return vmsys(&argv[2..]);
+        }
+        // Webbrandväggens logg-program (se `crate::waf`).
+        if argv.get(1).is_some_and(|c| c == crate::waf::LOG_COMMAND) {
+            return if ctx.in_ns && crate::waf::log_args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("logg-programmet tar webbrandväggens katalog".into())
+            };
         }
         // SIEM:ets insamlare och loggkällor (se `crate::siem`).
         if let Some(c) = argv.get(1).filter(|c| {
@@ -2560,7 +2571,8 @@ fn lab_pki(rest: &[String]) -> R {
             && crate::zerotrust::store_ok(&w[0])
             && crate::zerotrust::ident_ok(&w[2]);
         if !client
-            && (!crate::services::dir_ok(&w[0])
+            // Bind9 med DoT eller DoH har sin katalog under `BIND_DIR`.
+            && (!(crate::services::dir_ok(&w[0]) || crate::services::bind_dir_ok(&w[0]))
                 || !crate::webcert::state_ok(&w[1])
                 || !crate::webcert::sans_ok(&w[2]))
         {
@@ -2635,6 +2647,7 @@ fn rm(args: &[String]) -> R {
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
+                    || crate::kryptdns::dir_ok(d)
                     || d == crate::webcert::CA_DIR
                     || d == crate::zerotrust::CLIENT_DIR
                     || crate::pxe::node_dir_ok(d)
@@ -3072,6 +3085,9 @@ enum Script {
     NtpShow,
     ZtSetup,
     ZtStart,
+    WafSetup,
+    WafStart,
+    DnsForward,
     ZtProtect,
     SyslogSetup,
     SyslogStart,
@@ -3382,6 +3398,24 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::ZtStart,
+        );
+        add(
+            ["sh", "-c", crate::kryptdns::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::DnsForward,
+        );
+        add(
+            ["sh", "-c", crate::waf::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::WafSetup,
+        );
+        add(
+            ["sh", "-c", crate::waf::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::WafStart,
         );
         add(
             ["sh", "-c", crate::zerotrust::protect_script()]
@@ -4725,6 +4759,20 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
         Script::ZtStart => match rest {
             [n, dir] if n == crate::zerotrust::START_NAME && crate::services::dir_ok(dir) => Ok(()),
             _ => Err("åtkomstgatewayens startskript tar tjänstekatalogen".into()),
+        },
+        Script::WafSetup => match rest {
+            [n, args @ ..] if n == crate::waf::SETUP_NAME && crate::waf::setup_args_ok(args) => Ok(()),
+            _ => Err("webbrandväggens skript tar tjänstekatalogen och två filer".into()),
+        },
+        Script::DnsForward => match rest {
+            [n, args @ ..] if n == crate::kryptdns::FWD_NAME && crate::kryptdns::start_args_ok(args) => {
+                Ok(())
+            }
+            _ => Err("vidarebefordrarens skript tar sin katalog och en konfiguration".into()),
+        },
+        Script::WafStart => match rest {
+            [n, dir] if n == crate::waf::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("webbrandväggens startskript tar tjänstekatalogen".into()),
         },
         Script::ZtProtect => match rest {
             [n, args @ ..]

@@ -152,7 +152,7 @@ fn alla_mallar_behaller_nabarheten_efter_omplanering() {
 
 #[test]
 fn omplaneringen_ar_stabil_och_rör_inget_annat() {
-    for id in ["ospf", "vrrp", "dhcp"] {
+    for id in ["ospf", "vrrp", "hsrp", "dhcp"] {
         let t = template(id);
         let o = options("10.200.0.0/16");
         let p = plan(&t, &o).unwrap();

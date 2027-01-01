@@ -136,6 +136,18 @@ pub fn all() -> Vec<Template> {
             build: zerotrust,
         },
         Template {
+            id: "waf",
+            title: "Webbrandvägg framför webbservrar",
+            description: "En dator, en webbrandvägg och två webbservrar: provbegäranden stoppas, och falsklarm stängs av en regel i taget.",
+            build: waf,
+        },
+        Template {
+            id: "doh",
+            title: "Krypterad DNS på företaget",
+            description: "Företagets dator frågar över DoT, och routern spärrar krypterad DNS utåt och styr om all annan DNS till den egna servern.",
+            build: doh,
+        },
+        Template {
             id: "gastnat",
             title: "Gästnät med inloggningsportal",
             description: "Kontor och gästnät på samma router: gästen når bara ut efter en besökskod, och aldrig kontoret.",
@@ -3281,6 +3293,125 @@ fn zerotrust() -> Topology {
     t
 }
 
+/// En klient, en webbrandvägg och två webbservrar (se `crate::waf`).
+pub(crate) fn waf() -> Topology {
+    let mut t = Topology {
+        name: "Webbrandvägg framför webbservrar".into(),
+        notes: "waf1 tar emot all webbtrafik och skickar den vidare till web1 och web2. Servrarna går inte \
+                att nå direkt. Bygg nätet, öppna Webbrandvägg och tryck Prova: den vanliga sidan släpps, \
+                de tre andra begärandena stoppas. Prova läget Upptäck och se skillnaden. I konsolen på \
+                pc1: curl https://10.80.0.2/"
+            .into(),
+        ..Topology::default()
+    };
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [360.0, 220.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [100.0, 220.0]);
+    let gw = t.add_appliance(Appliance::Webbrandvagg, [360.0, 80.0]);
+    let web1 = t.add_appliance(Appliance::Webbserver, [620.0, 160.0]);
+    let web2 = t.add_appliance(Appliance::Webbserver, [620.0, 320.0]);
+    for (id, name) in [(gw, "waf1"), (web1, "web1"), (web2, "web2")] {
+        if let Some(n) = t.node_mut(id) {
+            n.name = name.into();
+        }
+    }
+    for (id, name, addr) in [
+        (pc, "pc1", "10.80.0.10/24"),
+        (gw, "waf1", "10.80.0.2/24"),
+        (web1, "web1", "10.80.0.3/24"),
+        (web2, "web2", "10.80.0.4/24"),
+    ] {
+        let l = t.add_link(id, sw);
+        set(&mut t, l, id, "eth0", Some(addr));
+        set(&mut t, l, sw, &format!("v-{name}"), None);
+    }
+    if let Some(s) = t.node_mut(gw).and_then(|n| n.ns.services.first_mut()) {
+        s.https = true;
+        s.backends = ["10.80.0.3", "10.80.0.4"]
+            .map(|a| crate::model::Backend {
+                address: a.into(),
+                port: 80,
+            })
+            .to_vec();
+        s.waf.get_or_insert_default().protect = true;
+    }
+    t
+}
+
+/// En företagsdator, företagets DNS-server, en extern DoH-server och routern
+/// med reglerna (se `crate::kryptdns`).
+pub(crate) fn doh() -> Topology {
+    let mut t = Topology {
+        name: "Krypterad DNS på företaget".into(),
+        notes: "pc1 frågar dns1 över DoT. Routern r1 spärrar DoT och DoH till ext (en DNS-server på \
+                \"internet\") och styr om all vanlig DNS till dns1. Bygg nätet och prova på pc1: \
+                dig www.foretag.test (krypterat till dns1), dig +https @203.0.113.53 www.exempel.test \
+                (spärrat), dig @203.0.113.53 www.foretag.test (omstyrt) och \
+                dig use-application-dns.net (finns inte). Markera r1 för att se vem som försökt. \
+                Fånga på kabeln mellan pc1 och r1 och jämför med Vanlig DNS på pc1: namnet syns bara då."
+            .into(),
+        ..Topology::default()
+    };
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [100.0, 220.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [360.0, 220.0]);
+    let dns = node(&mut t, NodeKind::Pc, "dns1", [360.0, 420.0]);
+    let ext = node(&mut t, NodeKind::Pc, "ext", [640.0, 220.0]);
+    for (a, ia, ib, b, addr_a, addr_b) in [
+        (pc, "eth0", "eth0", r, "10.90.1.10/24", "10.90.1.1/24"),
+        (dns, "eth0", "eth1", r, "10.90.2.53/24", "10.90.2.1/24"),
+        (ext, "eth0", "eth2", r, "203.0.113.53/24", "203.0.113.1/24"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    for (id, gw) in [(pc, "10.90.1.1"), (dns, "10.90.2.1"), (ext, "203.0.113.1")] {
+        if let Some(n) = t.node_mut(id) {
+            n.ns.gateway = gw.into();
+        }
+    }
+    for (id, zone, address, canary) in [
+        (dns, "foretag.test", "10.90.2.53", true),
+        (ext, "exempel.test", "203.0.113.53", false),
+    ] {
+        if let Some(n) = t.node_mut(id) {
+            n.ns.services.push(Service {
+                kind: ServiceKind::Dns,
+                engine: ServiceEngine::Bind9,
+                zones: vec![crate::model::Zone {
+                    name: zone.into(),
+                    records: vec![crate::model::DnsRecord {
+                        name: "www".into(),
+                        value: address.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                dns_tls: Some(Box::new(crate::kryptdns::DnsTls {
+                    dot: true,
+                    doh: true,
+                    canary,
+                    ..Default::default()
+                })),
+                ..Service::default()
+            });
+        }
+    }
+    if let Some(n) = t.node_mut(pc) {
+        n.ns.nameservers = vec!["10.90.2.53".into()];
+        n.ns.dns_via = crate::kryptdns::DnsVia::Dot;
+    }
+    if let Some(n) = t.node_mut(r) {
+        n.ns.forwarding = true;
+        n.ns.dns_policy = Some(Box::new(crate::kryptdns::DnsPolicy {
+            server: "10.90.2.53".into(),
+            block: true,
+            redirect: true,
+            doh_servers: Vec::new(),
+        }));
+    }
+    t
+}
+
 /// En router med ett kontorsnät och ett gästnät med portal (se
 /// `crate::gastportal`), och en server "på internet".
 fn gastnat() -> Topology {
@@ -4412,6 +4543,8 @@ mod tests {
                 "vpn",
                 "ipsec-certifikat",
                 "zerotrust",
+                "waf",
+                "doh",
                 "gastnat",
                 "overvakning",
                 "portsecurity",
