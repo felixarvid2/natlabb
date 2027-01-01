@@ -129,9 +129,9 @@ pub fn command(argv: &[String]) -> std::io::Result<Command> {
         return Ok(c);
     }
     let Some((fd, (hidden, text))) = slot().and_then(|fd| Some((fd, rewrite(argv, fd)?))) else {
-        return Err(std::io::Error::other(
-            "inget ledigt filnummer för konfigurationen",
-        ));
+        return Err(std::io::Error::other(crate::i18n::tr(
+            "Inget ledigt filnummer för konfigurationen.",
+        )));
     };
     let file = memory_file(&text)?;
     let mut c = Command::new(&hidden[0]);

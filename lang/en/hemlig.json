@@ -70,5 +70,6 @@
 "Det nya lösenordet ur en fil (- = stdin). Utan: frågas det två gånger": "The new password from a file (- = stdin). Without it you are asked twice",
 "Ta bort skyddet: filen blir klartext igen": "Remove the protection: the file becomes plain text again",
 "Spara en kopia där alla lösenord och nycklar är tomma": "Save a copy where all passwords and keys are empty",
-"Filen för kopian (skriver inte över)": "The file for the copy (does not overwrite)"
+"Filen för kopian (skriver inte över)": "The file for the copy (does not overwrite)",
+ "Inget ledigt filnummer för konfigurationen.": "No free file number for the configuration."
 }
