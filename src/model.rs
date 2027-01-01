@@ -194,6 +194,8 @@ pub enum Appliance {
     Dns,
     /// En dator med en lastbalanserare (HAProxy som standard).
     Lastbalanserare,
+    /// En dator med en webbrandvägg (nginx med ModSecurity).
+    Webbrandvagg,
     /// En dator med en databasserver (PostgreSQL).
     Databasserver,
     /// En dator med en proxyserver (Squid som standard).
@@ -244,10 +246,11 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 26] = [
+    pub const ALL: [Appliance; 27] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
+        Appliance::Webbrandvagg,
         Appliance::Databasserver,
         Appliance::Proxyserver,
         Appliance::Epostserver,
@@ -280,6 +283,7 @@ impl Appliance {
             Appliance::Webbserver => "Webbserver",
             Appliance::Dns => "DNS-server",
             Appliance::Lastbalanserare => "Lastbalanserare",
+            Appliance::Webbrandvagg => "Webbrandvägg",
             Appliance::Databasserver => "Databasserver",
             Appliance::Proxyserver => "Proxyserver",
             Appliance::Epostserver => "E-postserver",
@@ -324,6 +328,11 @@ impl Appliance {
                 "dator som delar trafiken",
                 "En dator med en lastbalanserare (HAProxy eller Nginx) som delar trafiken mellan \
                  webbservrarna i labbet. Välj backends i egenskapspanelen",
+            ),
+            Appliance::Webbrandvagg => (
+                "dator som skyddar webben",
+                "En dator med en webbrandvägg (nginx med ModSecurity) framför webbservrarna i labbet. \
+                 Välj servrarna i egenskapspanelen och prova med fönstret Webbrandvägg",
             ),
             Appliance::Databasserver => (
                 "dator med databas",
@@ -453,6 +462,7 @@ impl Appliance {
             | Appliance::Webbserver
             | Appliance::Dns
             | Appliance::Lastbalanserare
+            | Appliance::Webbrandvagg
             | Appliance::Databasserver
             | Appliance::Proxyserver
             | Appliance::Overvakning
@@ -532,6 +542,12 @@ impl Appliance {
             Appliance::Dns => n.ns.services.push(Service {
                 kind: ServiceKind::Dns,
                 engine: ServiceEngine::Bind9,
+                ..Service::default()
+            }),
+            Appliance::Webbrandvagg => n.ns.services.push(Service {
+                kind: ServiceKind::Waf,
+                engine: ServiceEngine::Nginx,
+                waf: Some(Default::default()),
                 ..Service::default()
             }),
             Appliance::Lastbalanserare => n.ns.services.push(Service {
@@ -723,10 +739,12 @@ pub enum ServiceKind {
     Prometheus,
     /// En MQTT-mäklare (mosquitto) för IoT-enheterna.
     Mqtt,
+    /// En webbrandvägg (nginx med ModSecurity, se `crate::waf`).
+    Waf,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 22] = [
+    pub const ALL: [ServiceKind; 23] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -749,6 +767,7 @@ impl ServiceKind {
         ServiceKind::Siem,
         ServiceKind::Prometheus,
         ServiceKind::Mqtt,
+        ServiceKind::Waf,
     ];
 
     pub fn label(self) -> &'static str {
@@ -775,6 +794,7 @@ impl ServiceKind {
             ServiceKind::Siem => "SIEM",
             ServiceKind::Prometheus => "Prometheus-servern",
             ServiceKind::Mqtt => "MQTT-mäklaren",
+            ServiceKind::Waf => "webbrandväggen",
         }
     }
 
@@ -782,7 +802,7 @@ impl ServiceKind {
     /// standardmotorn för en VPN-gateway och lyssnar på 51820.
     pub fn port(self) -> u16 {
         match self {
-            ServiceKind::Web | ServiceKind::Balancer => 80,
+            ServiceKind::Web | ServiceKind::Balancer | ServiceKind::Waf => 80,
             ServiceKind::Dns => 53,
             ServiceKind::Database => 5432,
             ServiceKind::Proxy => 3128,
@@ -1127,7 +1147,7 @@ impl ServiceEngine {
         match self {
             ServiceEngine::Nginx => matches!(
                 kind,
-                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::AccessGateway
+                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::AccessGateway | ServiceKind::Waf
             ),
             ServiceEngine::Apache => kind == ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
@@ -1686,6 +1706,9 @@ pub struct Service {
     /// Åtkomstgatewayens användare och program, se `crate::zerotrust`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zt: Option<Box<crate::zerotrust::ZtConfig>>,
+    /// Webbrandväggens inställningar (se `crate::waf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waf: Option<Box<crate::waf::WafConfig>>,
     /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_rules: Vec<crate::siem::Rule>,
@@ -1746,6 +1769,7 @@ impl Default for Service {
             dnssec_broken: false,
             dnssec_validate: false,
             zt: None,
+            waf: None,
             siem_rules: Vec::new(),
             prometheus: Default::default(),
         }

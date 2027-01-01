@@ -1066,12 +1066,25 @@ pub fn protection(t: &Topology, backend: NodeId) -> Vec<(u16, Vec<IpAddr>)> {
             }
         }
     }
+    // Webbrandväggens skyddade servrar använder samma tabell.
+    for (port, addrs) in crate::waf::protection(t, backend) {
+        match out.iter_mut().find(|(p, _)| *p == port) {
+            Some((_, list)) => {
+                for x in addrs {
+                    if !list.contains(&x) {
+                        list.push(x);
+                    }
+                }
+            }
+            None => out.push((port, addrs)),
+        }
+    }
     out.sort_by_key(|x| x.0);
     out
 }
 
 /// Alla nodens adresser utom länklokala.
-fn node_addrs(t: &Topology, n: &Node) -> Vec<IpAddr> {
+pub(crate) fn node_addrs(t: &Topology, n: &Node) -> Vec<IpAddr> {
     let mut out = Vec::new();
     for l in t.links_of(n.id) {
         let Some((me, _)) = l.ends_for(n.id) else {

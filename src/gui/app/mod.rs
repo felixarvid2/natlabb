@@ -78,6 +78,8 @@ mod trafik_feat;
 mod updater;
 #[path = "../voip_feat.rs"]
 mod voip_feat;
+#[path = "../waf_feat.rs"]
+mod waf_feat;
 #[path = "../zt_feat.rs"]
 mod zt_feat;
 
@@ -326,6 +328,7 @@ impl eframe::App for App {
         self.flow_windows(&ctx);
         self.voip_windows(&ctx);
         self.zt_windows(&ctx);
+        self.waf_windows(&ctx);
         self.siem_window(&ctx);
         self.netbox_window(&ctx);
         self.labbtest_windows(&ctx);

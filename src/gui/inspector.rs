@@ -136,6 +136,8 @@ pub enum InspectorAction {
     OpenOverview,
     /// Öppna fönstret Zero trust.
     OpenZeroTrust,
+    /// Öppna fönstret Webbrandvägg.
+    OpenWaf,
     /// Markera länken på ritytan.
     SelectLink(LinkId),
     /// Kommandoraden (IOS-lik) på en router eller switch.
@@ -233,6 +235,8 @@ mod portal_section;
 mod sdwan_section;
 #[path = "inspector_siem.rs"]
 mod siem_section;
+#[path = "inspector_waf.rs"]
+mod waf_section;
 
 pub fn show(
     ui: &mut egui::Ui,

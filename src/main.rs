@@ -578,6 +578,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Webbrandväggen: händelser och regler i det byggda nätet (kräver root).
+    Waf {
+        file: PathBuf,
+        /// Kör den fasta provlistan mot webbrandväggen.
+        #[arg(long = "prova")]
+        probe: bool,
+        /// Datorn att prova från.
+        #[arg(long = "fran", requires = "probe")]
+        from: Option<String>,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true, name = "waf-logg")]
+    WafLogg { args: Vec<String> },
     /// Zero trust: vem får öppna vad genom åtkomstgatewayen, och vad den har
     /// beslutat i det byggda nätet (kräver root).
     Zerotrust {
@@ -2147,6 +2162,13 @@ mod natlabb_cli {
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
             Command::TelefonLjud { dir, number } => natlabb::voip::phone::write_sound(&dir, &number),
+            Command::Waf {
+                file,
+                probe,
+                from,
+                json,
+            } => waf(&file, probe, from.as_deref(), json),
+            Command::WafLogg { args } => natlabb::waf::main(&args),
             Command::Zerotrust {
                 file,
                 probe,
@@ -2400,6 +2422,51 @@ mod natlabb_cli {
         }
         Ok(())
     }
+    fn waf(file: &std::path::Path, probe: bool, from: Option<&str>, json: bool) -> anyhow::Result<()> {
+        use natlabb::waf;
+        let t = load_checked(file)?;
+        only_here(&t, "Webbrandväggen")?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb waf FIL");
+        }
+        let run = &natlabb::speedtest::run_local;
+        if probe {
+            let all = waf::probe(&t, None, from, run).map_err(anyhow::Error::msg)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&all)?);
+            } else {
+                for p in &all {
+                    say!("{}", trl(&p.line()));
+                }
+            }
+            if all.iter().any(|p| !p.ok()) {
+                bail!("Resultatet stämmer inte med inställningarna.");
+            }
+            return Ok(());
+        }
+        let events = waf::read_events(&t, 200, run).map_err(anyhow::Error::msg)?;
+        if json {
+            say!("{}", serde_json::to_string_pretty(&events)?);
+            return Ok(());
+        }
+        if events.is_empty() {
+            say!("{}", trl("Inga händelser än."));
+        }
+        for e in &events {
+            say!("{}", trl(&e.line()));
+        }
+        for (id, what, hits, stopped) in waf::stats(&events) {
+            say!(
+                "{}",
+                trf(format!(
+                    "Regel {id}: {hits} träffar, {stopped} stoppade. {}",
+                    trl(&what)
+                ))
+            );
+        }
+        Ok(())
+    }
+
     fn zerotrust(
         file: &std::path::Path,
         probe: &[String],

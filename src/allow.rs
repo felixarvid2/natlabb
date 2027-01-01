@@ -540,6 +540,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         if argv.get(1).is_some_and(|c| c == crate::vmsys::COMMAND) {
             return vmsys(&argv[2..]);
         }
+        // Webbrandväggens logg-program (se `crate::waf`).
+        if argv.get(1).is_some_and(|c| c == crate::waf::LOG_COMMAND) {
+            return if ctx.in_ns && crate::waf::log_args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("logg-programmet tar webbrandväggens katalog".into())
+            };
+        }
         // SIEM:ets insamlare och loggkällor (se `crate::siem`).
         if let Some(c) = argv.get(1).filter(|c| {
             [
@@ -3014,6 +3022,8 @@ enum Script {
     NtpShow,
     ZtSetup,
     ZtStart,
+    WafSetup,
+    WafStart,
     ZtProtect,
     SyslogSetup,
     SyslogStart,
@@ -3322,6 +3332,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::ZtStart,
+        );
+        add(
+            ["sh", "-c", crate::waf::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::WafSetup,
+        );
+        add(
+            ["sh", "-c", crate::waf::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::WafStart,
         );
         add(
             ["sh", "-c", crate::zerotrust::protect_script()]
@@ -4650,6 +4672,14 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
         Script::ZtStart => match rest {
             [n, dir] if n == crate::zerotrust::START_NAME && crate::services::dir_ok(dir) => Ok(()),
             _ => Err("åtkomstgatewayens startskript tar tjänstekatalogen".into()),
+        },
+        Script::WafSetup => match rest {
+            [n, args @ ..] if n == crate::waf::SETUP_NAME && crate::waf::setup_args_ok(args) => Ok(()),
+            _ => Err("webbrandväggens skript tar tjänstekatalogen och två filer".into()),
+        },
+        Script::WafStart => match rest {
+            [n, dir] if n == crate::waf::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("webbrandväggens startskript tar tjänstekatalogen".into()),
         },
         Script::ZtProtect => match rest {
             [n, args @ ..]

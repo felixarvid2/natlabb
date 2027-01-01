@@ -2181,6 +2181,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Webbrandväggen behöver ritningen, och ett eget program för loggen.
+            if crate::waf::is_waf(&n.ns.services[i]) {
+                if can_run(crate::waf::installed()) {
+                    c.push(cmd_v(crate::waf::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), crate::waf::start_argv(n, i)));
+                    c.push(in_ns_v(n.netns(), crate::waf::log_argv(n, i)));
+                }
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -3403,6 +3412,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                         v.extend(crate::iot::broker::setup_argv(t, n, i));
                         v.extend(crate::iot::broker::start_argv(n, i));
                     }
+                }
+            }
+            for (i, s) in n.ns.services.iter().enumerate() {
+                if crate::waf::is_waf(s) {
+                    v.extend(crate::waf::setup_argv(t, n, i));
                 }
             }
             if n.ns.iot.is_some() {

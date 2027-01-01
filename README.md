@@ -587,6 +587,29 @@ Begränsningar: bara webbprogram (HTTP och HTTPS, inte ren TCP), inget andra inl
 labb som är delade på flera datorer, en ny användare eller ett nytt DNS-namn utfärdar om alla certifikat,
 timmarna räknas i värddatorns lokala tid, och Ansible- och containerlab-exporten tar inte med gatewayen.
 
+### Webbrandvägg
+
+Tjänsten **Webbrandvägg** (nginx med ModSecurity och OWASP CRS) står framför en eller flera webbservrar i
+ritningen, med HTTP och vid behov HTTPS från labbets CA. Välj servrarna i egenskapspanelen, eller öppna
+mallen `waf`.
+
+- Läget **Blockera** svarar 403 med en svensk sida och ett id. **Upptäck** släpper allt men loggar det som
+  skulle ha stoppats. Paranoianivå 1-4, tröskel för poäng, avstängda regler (bara nummer) och egna regler ur
+  en fast lista: tillåtna metoder, största begäran, spärrade sökvägar, vilka nät som får öppna `/admin` och
+  takt per klient. Fri regeltext går inte att skriva.
+- Fönstret **Webbrandvägg** visar händelser (tid, klient, sökväg, regel, allvar), träffar per regel och
+  **Stäng av regeln här** för falsklarm. Varje händelse är en JSON-rad (högst 512 kB, en äldre fil sparas)
+  och går till enhetens loggserver och SIEM.
+- **Prova** skickar fyra ofarliga begäranden till labbets egen webbrandvägg och jämför med det väntade:
+  `sudo natlabb waf labb.json --prova [--fran pc] [--json]`.
+- "Skydda servrarna" gör att de bara nås genom webbrandväggen. Utan det varnar kontrollen.
+- Övningen "Webbrandvägg: ett falsklarm" finns i kursen Säkerhet.
+
+Kräver paketen `libnginx-mod-http-modsecurity` och `modsecurity-crs`. Begränsningar: mot servrarna bakom går
+trafiken med HTTP, en ändrad inställning startar om webbrandväggen (händelserna börjar om), regeln 920350
+(adress i Host-rubriken) är alltid av eftersom labbet nås med IP-adresser, och Ansible- och
+containerlab-exporten tar inte med den.
+
 ## DNS-server
 
 Palettposten **DNS-server** skapar en dator med en DNS-server (Bind9). Koppla den till en switch, ge den en adress och bygg nätet, och fråga den sedan från en annan dator med `dig @ADRESS www.exempel.se`.
@@ -2193,7 +2216,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 53 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 55 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

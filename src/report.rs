@@ -2040,6 +2040,20 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("backends"), backends.join(", "));
             push(tr("metod"), tr(s.algorithm.label()).to_string());
         }
+        ServiceKind::Waf => {
+            let c = crate::waf::config_of(s);
+            let backends: Vec<String> = s
+                .backends
+                .iter()
+                .filter_map(|b| Some(format!("{} port {}", addr(&b.address)?, b.port())))
+                .collect();
+            push(tr("servrar"), backends.join(", "));
+            push(tr("läge"), tr(c.mode.label()).to_string());
+            push(tr("paranoia"), c.paranoia().to_string());
+            push(tr("tröskel"), c.threshold().to_string());
+            let off: Vec<String> = c.disabled.iter().map(|i| i.to_string()).collect();
+            push(tr("avstängda regler"), off.join(", "));
+        }
         ServiceKind::AccessGateway => {
             let c = crate::zerotrust::config_of(s);
             let users: Vec<String> = c

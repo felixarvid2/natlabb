@@ -774,6 +774,10 @@ pub enum Edit {
         /// ersätter dess användare och program.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         service_zero_trust: Option<Box<crate::zerotrust::ZtSpec>>,
+        /// Gör nodens första tjänst till en webbrandvägg och ersätter dess
+        /// inställningar. Servrarna bakom anges med `service_backends`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service_waf: Option<Box<crate::waf::WafConfig>>,
         /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
         /// tecken; tom = `natlabb`).
         service_community: Option<String>,
@@ -1146,6 +1150,13 @@ pub enum Request {
     },
     /// Åtkomstgatewayens matris, beslut och statistik (`data`).
     ZeroTrust {},
+    /// Webbrandväggens händelser och statistik per regel (`data`).
+    Waf {},
+    /// Kör den fasta provlistan mot webbrandväggen i det byggda nätet.
+    WafProbe {
+        #[serde(default)]
+        from: Option<String>,
+    },
     /// Prova en användares åtkomst till ett program i det byggda nätet
     /// (`data` = `zerotrust::Probe`).
     ZeroTrustProbe {
@@ -2689,6 +2700,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             flow_export,
             ssh,
             service_zero_trust,
+            service_waf,
             service_community,
             service_targets,
             service_siem_rules,
@@ -2751,8 +2763,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_vpn_address.is_some()
                 || service_vpn_networks.is_some()
                 || service_vpn_gateway.is_some();
-            let balancer_fields =
-                service_backends.is_some() || service_algorithm.is_some() || service_health_check.is_some();
+            // En webbrandvägg har också servrar bakom sig.
+            let waf_target = service_waf.is_some()
+                || t.node(id)
+                    .and_then(|n| n.ns.services.first())
+                    .is_some_and(crate::waf::is_waf);
+            let balancer_fields = (service_backends.is_some() && !waf_target)
+                || service_algorithm.is_some()
+                || service_health_check.is_some();
             // `service_allowed_networks` gäller både databasservrar och
             // proxyservrar. Motorn eller den befintliga tjänsten avgör vilket,
             // och de blockerade domänerna hör alltid till proxyn.
@@ -4701,6 +4719,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_siem_rules.is_some()
                 || service_engine.is_some()
                 || zero_trust.is_some()
+                || waf_target && (service_waf.is_some() || service_backends.is_some())
                 || service_port.is_some()
                 || service_page.is_some()
                 || service_https.is_some()
@@ -4922,6 +4941,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     s.engine = ServiceEngine::Nginx;
                     s.zt = Some(Box::new(z));
                     parts.push("åtkomstgateway".into());
+                }
+                if waf_target {
+                    if let Some(w) = service_waf {
+                        s.kind = ServiceKind::Waf;
+                        s.engine = ServiceEngine::Nginx;
+                        s.waf = Some(w.clone());
+                        parts.push("webbrandvägg".into());
+                    }
+                    if let Some(b) = service_backends {
+                        s.backends = b
+                            .iter()
+                            .map(|x| Backend {
+                                address: x.address.trim().to_string(),
+                                port: x.port,
+                            })
+                            .collect();
+                        parts.push("servrarna bakom webbrandväggen".into());
+                    }
                 }
                 if balancer_fields {
                     if s.kind != ServiceKind::Balancer {

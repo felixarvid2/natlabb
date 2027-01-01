@@ -110,6 +110,8 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::Flows { .. }
         | Request::Calls
         | Request::ZeroTrust {}
+        | Request::Waf {}
+        | Request::WafProbe { .. }
         | Request::ZeroTrustProbe { .. }
             | Request::Siem { .. }
         | Request::Metrics { .. }

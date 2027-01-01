@@ -46,6 +46,7 @@ pub fn supported(s: &Service) -> bool {
         (s.kind, s.engine),
         (ServiceKind::Web, ServiceEngine::Nginx | ServiceEngine::Apache)
             | (ServiceKind::AccessGateway, ServiceEngine::Nginx)
+            | (ServiceKind::Waf, ServiceEngine::Nginx)
             | (
                 ServiceKind::Balancer,
                 ServiceEngine::Nginx | ServiceEngine::Haproxy
@@ -74,7 +75,11 @@ pub fn trusts(n: &Node) -> bool {
         && n.ns.services.iter().all(|s| {
             matches!(
                 s.kind,
-                ServiceKind::Web | ServiceKind::Balancer | ServiceKind::Dns | ServiceKind::AccessGateway
+                ServiceKind::Web
+                    | ServiceKind::Balancer
+                    | ServiceKind::Dns
+                    | ServiceKind::AccessGateway
+                    | ServiceKind::Waf
             )
         })
 }

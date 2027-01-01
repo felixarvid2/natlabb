@@ -196,6 +196,10 @@ fn locked() -> Goal {
 }
 
 /// De levande målen kräver också skyddet: utan det kan rätt enhet råka svara först.
+fn allow_ticket(t: &mut Topology) {
+    crate::waf::set_rule(t, 930_120, true);
+}
+
 pub fn course() -> Course {
     Course {
         id: ID.into(),
@@ -326,6 +330,26 @@ pub fn course() -> Course {
                         None,
                     ),
                 ],
+            ),
+            lesson(
+                "sak-4",
+                "Webbrandvägg: ett falsklarm",
+                "En webbrandvägg stoppar begäranden som ser farliga ut, men ibland stoppar den en vanlig \
+                 användare. Här får teknikern svaret 403 när ärendetexten nämner en fil. Bygg nätet och kör \
+                 på pc1: curl -k \"https://10.80.0.2/arende?text=/etc/hosts\". Öppna \
+                 Webbrandvägg och se i händelserna vilken regel som stoppade. Stäng bara av den regeln.",
+                crate::templates::waf,
+                vec![task(
+                    "sak-4.t1",
+                    "Släpp igenom ärendet utan att sluta blockera.",
+                    "Händelsen visar regelns nummer. Knappen Stäng av regeln här finns på raden.",
+                    Goal::WafRule {
+                        node: "waf1".into(),
+                        rule: 930_120,
+                    },
+                    "Stäng av regel 930120 och tryck på Tillämpa.",
+                    Some(allow_ticket),
+                )],
             ),
         ],
     }
