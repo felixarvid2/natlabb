@@ -313,7 +313,15 @@ pub fn save(lab: &Path, snap: &Snapshot) -> Result<PathBuf> {
         }
     };
     let path = dir.join(file_name(&name));
-    let json = serde_json::to_string_pretty(snap)?;
+    let mut json = zeroize::Zeroizing::new(serde_json::to_string_pretty(snap)?);
+    // En bild av ett skyddat labb skyddas med samma lösenord.
+    match crate::skydd::key_for(lab) {
+        Some(pw) => *json = crate::skydd::seal(json.as_bytes(), &pw)?,
+        None if crate::skydd::file_is_protected(lab) => {
+            bail!("Labbfilen är skyddad med lösenord: öppna den först.")
+        }
+        None => {}
+    }
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -325,12 +333,17 @@ pub fn save(lab: &Path, snap: &Snapshot) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn read(path: &Path) -> Result<Snapshot> {
+fn read(lab: &Path, path: &Path) -> Result<Snapshot> {
     let m = std::fs::symlink_metadata(path)?;
     if !m.is_file() || m.len() > MAX_FILE {
         bail!("inte en vanlig fil, eller för stor");
     }
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let bytes = std::fs::read(path)?;
+    let v: Value = if crate::skydd::is_envelope(&bytes) {
+        serde_json::from_slice(&crate::skydd::open_for(lab, &bytes)?)?
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
     let version = v.get("version").and_then(Value::as_u64).unwrap_or(0);
     if version > VERSION as u64 {
         bail!("skapad av en nyare version av Nätlabb (format {version})");
@@ -349,13 +362,52 @@ pub fn list(lab: &Path) -> Result<(Vec<Snapshot>, Vec<String>)> {
         if p.extension().is_none_or(|x| x != "json") {
             continue;
         }
-        match read(&p) {
+        match read(lab, &p) {
             Ok(s) => found.push(s),
             Err(err) => bad.push(format!("{}: {err}", p.display())),
         }
     }
     found.sort_by(|a, b| (a.time, &a.name).cmp(&(b.time, &b.name)));
     Ok((found, bad))
+}
+
+/// Skriver om bilderna bredvid labbet när dess lösenord sätts, byts eller tas
+/// bort, så att det inte blir kvar kopior i klartext. Ger filerna som inte gick.
+pub fn reprotect(
+    lab: &Path,
+    old: Option<&crate::skydd::Password>,
+    new: Option<&crate::skydd::Password>,
+) -> Result<Vec<String>> {
+    let mut failed = Vec::new();
+    let Some(dir) = existing_dir(lab)? else {
+        return Ok(failed);
+    };
+    for e in std::fs::read_dir(&dir)?.flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "json")
+            || !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+        {
+            continue;
+        }
+        let redo = || -> Result<()> {
+            let bytes = crate::skydd::read_limited(&p)?;
+            let plain = match old {
+                _ if !crate::skydd::is_envelope(&bytes) => zeroize::Zeroizing::new(bytes),
+                Some(pw) => crate::skydd::open(&bytes, pw)?,
+                None => bail!("redan skyddad med ett annat lösenord"),
+            };
+            let out = match new {
+                Some(pw) => crate::skydd::seal(&plain, pw)?.into_bytes(),
+                None => plain.to_vec(),
+            };
+            crate::skydd::write_file(&p, &out, true)?;
+            Ok(())
+        };
+        if let Err(err) = redo() {
+            failed.push(format!("{}: {err}", p.display()));
+        }
+    }
+    Ok(failed)
 }
 
 pub fn load(lab: &Path, name: &str) -> Result<Snapshot> {
@@ -386,7 +438,7 @@ pub fn delete(lab: &Path, name: &str) -> Result<()> {
         bail!("Det finns inga ögonblicksbilder.");
     };
     for e in std::fs::read_dir(dir)?.flatten() {
-        if read(&e.path()).is_ok_and(|x| x.name == s.name) {
+        if read(lab, &e.path()).is_ok_and(|x| x.name == s.name) {
             std::fs::remove_file(e.path())?;
         }
     }

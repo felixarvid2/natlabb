@@ -1496,7 +1496,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 
 ## Hemligheter, automation, industrinät och adressplan (från användaren, januari 2027)
 
-- [ ] (claimed: claude) Skyddade lösenord i labbfiler: kryptera filen med ett lösenord, och "Spara utan hemligheter".
+- [x] Skyddade lösenord i labbfiler: kryptera filen med ett lösenord, och "Spara utan hemligheter".
+      Klart: Arkiv, Skydda med lösenord (Argon2id, XChaCha20-Poly1305) och Spara utan hemligheter,
+      kommandona skydda, oppna-skydd, utan-hemligheter och --losenordsfil. Ögonblicksbilder och det
+      byggda nätets sparade tillstånd krypteras. Gränser: skyddet gäller inte det byggda nätet,
+      processernas argument, loggen, exporterade skript, uppdragsfiler eller cloud-init.
 - [ ] (claimed: claude) SSH-nycklar, filkopiering med `scp` och inloggning för administratörer mot TACACS+ eller RADIUS, med logg
   över vem som körde vad.
 - [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.

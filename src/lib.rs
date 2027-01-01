@@ -107,6 +107,7 @@ pub mod scenario;
 pub mod sdwan;
 pub mod services;
 pub mod siem;
+pub mod skydd;
 pub mod slump;
 pub mod snapshot;
 pub mod snoop;

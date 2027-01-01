@@ -70,7 +70,11 @@ impl App {
     }
 
     pub(super) fn do_replace(&mut self, t: Topology, path: Option<PathBuf>) {
+        if let Some(old) = self.path.as_deref().filter(|old| Some(*old) != path.as_deref()) {
+            crate::skydd::forget(old);
+        }
         self.replace_topo(t);
+        self.skydd.pw = path.as_deref().and_then(crate::skydd::key_for);
         if let Some(old) = self.keep_undo.take() {
             self.undo.push(old);
         }

@@ -152,6 +152,9 @@ impl App {
 
     /// Räknar ut förhandsgranskningen på en tråd (med avläsning och ägare när hjälpen är ansluten).
     pub(super) fn start_preview(&mut self, purpose: TxPurpose) {
+        if self.state_is_locked() {
+            return;
+        }
         let Some(exec) = self.live_exec() else { return };
         self.route_machines();
         self.pending_since = None;

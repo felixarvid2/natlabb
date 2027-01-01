@@ -66,6 +66,8 @@ mod portal_feat;
 mod sdwan_feat;
 #[path = "../siem_feat.rs"]
 mod siem_feat;
+#[path = "../skydd_feat.rs"]
+mod skydd_feat;
 #[path = "../speedtest_feat.rs"]
 mod speedtest_feat;
 #[path = "../ssh_feat.rs"]
@@ -285,6 +287,7 @@ impl eframe::App for App {
         self.inspector_actions(&ctx, ins_actions);
         self.bottom_actions(bottom_actions);
         self.dialogs(&ctx);
+        self.skydd_ui(&ctx);
         self.palette_window(&ctx);
         self.academy_dialogs(&ctx);
         self.tx_dialogs(&ctx);

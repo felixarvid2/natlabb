@@ -128,6 +128,41 @@ pub fn own_passwords(t: &Topology) -> usize {
     n
 }
 
+/// Tömmer alla hemliga fält helt (se `crate::skydd::without_secrets`).
+pub fn clear(t: &mut Topology) {
+    each_secret(t, &mut |v| v.clear());
+}
+
+/// Namnen på det i ritningen som har ett lösenord eller en nyckel: enheter
+/// (även för inloggningen i en kabelände) och kluster.
+pub fn with_passwords(t: &Topology) -> Vec<String> {
+    let any = |mut one: Topology| {
+        let mut found = false;
+        each_password(&mut one, &mut |v| found |= !v.is_empty());
+        found
+    };
+    let mut out = Vec::new();
+    for n in &t.nodes {
+        let node = any(Topology {
+            nodes: vec![n.clone()],
+            ..Default::default()
+        });
+        let end = t.links.iter().flat_map(|l| [&l.a, &l.b]).any(|e| {
+            let login = |p: Option<&String>| p.is_some_and(|p| !p.is_empty());
+            e.node == n.id
+                && (login(e.iface.eap.as_ref().map(|x| &x.password))
+                    || login(e.iface.wifi.as_ref().map(|x| &x.password)))
+        });
+        if node || end {
+            out.push(n.name.clone());
+        }
+    }
+    for c in t.clusters.iter().filter(|c| !c.token.is_empty()) {
+        out.push(c.name.clone());
+    }
+    out
+}
+
 /// Byter alla egna lösenord och nycklar mot `natlabb`, lika i båda ändar.
 pub fn replace_passwords(t: &mut Topology) {
     each_password(t, &mut |v| {

@@ -8,6 +8,9 @@ struct Cli {
     cmd: Option<Command>,
     /// Topologi att öppna i det grafiska programmet.
     file: Option<PathBuf>,
+    /// Läs lösenordet till en skyddad labbfil ur FIL (- = stdin, första raden).
+    #[arg(long, global = true, value_name = "FIL")]
+    losenordsfil: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -18,6 +21,32 @@ enum SamtidCmd {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Skydda labbfilen med ett lösenord (eller byt det): hela labbet krypteras.
+    Skydda {
+        file: PathBuf,
+        /// Skriv till en ny fil i stället för att ändra FIL.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+        /// Det nya lösenordet ur en fil (- = stdin). Utan: frågas det två gånger.
+        #[arg(long = "nytt-losenordsfil", value_name = "FIL")]
+        new_password_file: Option<PathBuf>,
+    },
+    /// Ta bort skyddet: filen blir klartext igen.
+    #[command(name = "oppna-skydd")]
+    OppnaSkydd {
+        file: PathBuf,
+        /// Skriv till en ny fil i stället för att ändra FIL.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
+    /// Spara en kopia där alla lösenord och nycklar är tomma.
+    #[command(name = "utan-hemligheter")]
+    UtanHemligheter {
+        file: PathBuf,
+        /// Filen för kopian (skriver inte över).
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: PathBuf,
+    },
     /// Visa skalskriptet som bygger topologin.
     Script {
         file: PathBuf,
@@ -933,8 +962,26 @@ enum ContainerCmd {
 fn main() -> std::process::ExitCode {
     natlabb::i18n::set(natlabb::i18n::from_env(natlabb::i18n::saved()));
     let cli = parse_args();
+    let password_file = cli.losenordsfil;
     let done = match cli.cmd {
-        Some(c) => natlabb_cli::run(c),
+        // Byter själv lösenord och behöver veta vilken fil som gavs.
+        Some(Command::Skydda {
+            file,
+            out,
+            new_password_file,
+        }) => {
+            natlabb::skydd::cli::install_source(password_file.clone());
+            natlabb::skydd::cli::protect(
+                &file,
+                out.as_deref(),
+                password_file.as_deref(),
+                new_password_file.as_deref(),
+            )
+        }
+        Some(c) => {
+            natlabb::skydd::cli::install_source(password_file);
+            natlabb_cli::run(c)
+        }
         None => run_gui(cli.file),
     };
     match done {
@@ -1775,6 +1822,10 @@ mod natlabb_cli {
 
     pub fn run(c: Command) -> anyhow::Result<()> {
         match c {
+            // Hanteras i `main`, som har lösenordsfilen.
+            Command::Skydda { .. } => unreachable!("hanteras i main"),
+            Command::OppnaSkydd { file, out } => natlabb::skydd::cli::unprotect(&file, out.as_deref()),
+            Command::UtanHemligheter { file, out } => natlabb::skydd::cli::strip(&file, &out),
             Command::Update { check } => update(check),
             Command::Azure { cmd } => azure(cmd),
             Command::Container { cmd } => container(cmd),
@@ -2011,8 +2062,7 @@ mod natlabb_cli {
                 };
                 let json = (t.build)().to_json()?;
                 match out {
-                    Some(path) => std::fs::write(&path, json)
-                        .with_context(|| format!("kunde inte skriva {}", path.display()))?,
+                    Some(path) => (t.build)().save(&path)?,
                     None => println!("{json}"),
                 }
                 Ok(())
@@ -2967,16 +3017,6 @@ mod natlabb_cli {
         Ok(())
     }
 
-    fn write_new(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .and_then(|mut f| f.write_all(text.as_bytes()))
-            .with_context(|| format!("kunde inte skriva {}", path.display()))
-    }
-
     fn uppdrag_task(e: &natlabb::uppdrag::Exercise, n: usize) -> anyhow::Result<&natlabb::uppdrag::Task> {
         n.checked_sub(1)
             .and_then(|i| e.tasks.get(i))
@@ -3026,7 +3066,7 @@ mod natlabb_cli {
             UppdragCmd::Start { file, out, task } => {
                 let e = Exercise::load(&file)?;
                 let t = uppdrag_task(&e, task)?.start_topology();
-                write_new(&out, &t.to_json()?)?;
+                natlabb::skydd::create(&out, &t)?;
                 say!("Skrev {}", out.display());
                 Ok(())
             }
@@ -3142,7 +3182,8 @@ mod natlabb_cli {
         match cmd {
             KlassrumCmd::Elevfil { uppdrag, ut } => {
                 let e = Exercise::load(&uppdrag)?.student_version();
-                klassrum::write_new(&ut, &e.to_json()?)?;
+                natlabb::skydd::create_new(&ut, e.to_json()?.as_bytes(), e.has_secrets())
+                    .with_context(|| format!("kunde inte skriva {}", ut.display()))?;
                 say!("Skrev {}", ut.display());
                 Ok(())
             }
@@ -3200,7 +3241,8 @@ mod natlabb_cli {
             Some(id) => slump::generate_on(level, seed, id, None)?,
             None => slump::generate(level, seed)?,
         };
-        write_new(out, &g.exercise.to_json()?)?;
+        natlabb::skydd::create_new(out, g.exercise.to_json()?.as_bytes(), g.exercise.has_secrets())
+            .with_context(|| format!("kunde inte skriva {}", out.display()))?;
         say!("{}", g.exercise.title);
         say!("Skrev {}. Börja med:", out.display());
         say!("  natlabb uppdrag start {} labb.json", out.display());
@@ -3483,9 +3525,7 @@ mod natlabb_cli {
         let json = topo.to_json()?;
         match out {
             Some(out) => {
-                use std::io::Write;
-                std::fs::File::create_new(&out)
-                    .and_then(|mut f| f.write_all(json.as_bytes()))
+                natlabb::skydd::create_new(&out, json.as_bytes(), natlabb::skydd::has_secrets(topo))
                     .with_context(|| format!("kunde inte skapa {}", out.display()))?;
                 say!(
                     "Sparade {} ({} enheter, {} kablar).",

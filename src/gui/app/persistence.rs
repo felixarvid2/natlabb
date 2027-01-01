@@ -55,6 +55,9 @@ pub(super) struct Prefs {
     /// Senast valda i kommandopaletten.
     #[serde(default)]
     pub(super) recent: Vec<String>,
+    /// Filer där upplysningen om lösenord i klartext redan har visats.
+    #[serde(default)]
+    pub(super) plain_noted: Vec<PathBuf>,
 }
 
 pub(super) fn panel_width() -> f32 {
@@ -89,6 +92,7 @@ impl Default for Prefs {
             assistant_mode: EditMode::default(),
             assistant_tutor: false,
             recent: Vec::new(),
+            plain_noted: Vec::new(),
         }
     }
 }
@@ -118,9 +122,13 @@ fn boot_id() -> Option<String> {
 /// och kablar överlever ingen omstart, så då är inget byggt längre.
 pub(super) fn load_state(p: &Path) -> Option<(Topology, bool)> {
     let t = Topology::from_json(&std::fs::read_to_string(p).ok()?).ok()?;
+    Some((t, state_gone(p)))
+}
+
+/// Försvann nätet i en omstart sedan tillståndet sparades?
+pub(super) fn state_gone(p: &Path) -> bool {
     let built = std::fs::read_to_string(boot_path(p)).ok();
-    let gone = matches!((built, boot_id()), (Some(a), Some(b)) if a.trim() != b);
-    Some((t, gone))
+    matches!((built, boot_id()), (Some(a), Some(b)) if a.trim() != b)
 }
 
 pub(super) fn lab_dir() -> PathBuf {
@@ -158,16 +166,21 @@ pub(super) fn expand_home(s: &str) -> PathBuf {
 impl App {
     pub(super) fn save_state(&mut self) {
         let Some(p) = state_path(self.backend) else { return };
+        // Det krypterade tillståndet är inte inläst: rör det inte.
+        if self.skydd.locked_state.is_some() {
+            return;
+        }
+        let pw = self.state_password();
         match &self.applied {
             Some(t) => {
                 if let Some(dir) = p.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if let Ok(s) = t.to_json() {
-                    let _ = std::fs::write(&p, s);
-                    if let Some(id) = boot_id() {
-                        let _ = std::fs::write(boot_path(&p), id);
-                    }
+                if let Err(e) = skydd_feat::write_state(&p, t, pw.as_ref()) {
+                    let text = format!("{e:#}");
+                    self.message(tr("Kunde inte spara det byggda nätet"), text);
+                } else if let Some(id) = boot_id() {
+                    let _ = std::fs::write(boot_path(&p), id);
                 }
             }
             None => {

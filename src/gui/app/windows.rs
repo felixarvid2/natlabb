@@ -296,7 +296,16 @@ impl App {
             self.acad.live = None;
         }
         let live = self.acad.live.as_ref();
+        let kept = self
+            .skydd
+            .pw
+            .is_some()
+            .then(|| self.prefs.progress.network.clone());
         let a = self.acad.win.ui(ctx, &self.topo, &mut self.prefs.progress, live);
+        // Ett skyddat labb får inte hamna i inställningarna i klartext.
+        if let Some(network) = kept {
+            self.prefs.progress.network = network;
+        }
         match a {
             Some(AcademyAction::LoadLesson(t, _)) => self.academy_replace(t),
             Some(AcademyAction::StartScenario(s)) => self.academy_replace(s.broken),
