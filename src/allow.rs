@@ -498,6 +498,19 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 _ => Err("iot-agent tar device, motor eller send med ett ämne och ett kommando".into()),
             };
         }
+        // Modbus: ett enda anrop från en nods namnrymd (panelens skrivningar
+        // och kommandoraden). Servrarna startas bara av det fasta skriptet.
+        if let [_, c, op, rest @ ..] = argv
+            && c == crate::modbus::agent::COMMAND
+        {
+            need_ns(ctx, "Modbus-anropet")?;
+            let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+            return if op == "request" && crate::modbus::agent::parse_request(&args).is_some() {
+                Ok(())
+            } else {
+                Err("modbus-agent tar bara request med adress, port, unit id, tabell, register, las eller skriv och värde".into())
+            };
+        }
         // IP-telefonen: agenten i telefonens namnrymd tar inga argument, och
         // talet skrivs bara i en telefonkatalog.
         if let [_, c, rest @ ..] = argv
@@ -3039,6 +3052,8 @@ enum Script {
     PortalStart,
     IotStart,
     IotSend,
+    ModbusSetup,
+    ModbusStart,
     Dot1xSwitchSetup,
     Dot1xDir(&'static str),
     Dot1xClientSetup,
@@ -3408,6 +3423,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::iot::broker::send_script(), Script::IotSend),
             (crate::iot::device::setup_script(), Script::IotSetup),
             (crate::iot::device::start_script(), Script::IotStart),
+            (crate::modbus::device::setup_script(), Script::ModbusSetup),
+            (crate::modbus::device::start_script(), Script::ModbusStart),
             (crate::gastportal::setup_script(), Script::PortalSetup),
             (crate::gastportal::start_script(), Script::PortalStart),
             (crate::radius::start_script(), Script::RadiusStart),
@@ -4345,6 +4362,27 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IoT-startskriptet tar en enhetskatalog och programmet".into()),
+        },
+        Script::ModbusSetup => match rest {
+            [n, dir, config]
+                if n == crate::modbus::device::SETUP_NAME && crate::modbus::device::dir_ok(dir) =>
+            {
+                base64_ok(config)
+            }
+            _ => Err("Modbus-skriptet tar en rollkatalog och en fil".into()),
+        },
+        Script::ModbusStart => match rest {
+            [n, dir, exe, role]
+                if n == crate::modbus::device::START_NAME
+                    && crate::modbus::device::dir_ok(dir)
+                    && *exe == crate::rstpd::exe()
+                    && crate::modbus::device::Role::ALL.iter().any(|r| {
+                        r.word() == role.as_str() && dir.ends_with(&format!("/modbus-{}", r.word()))
+                    }) =>
+            {
+                need_ns(ctx, "Modbus")
+            }
+            _ => Err("Modbus-startskriptet tar en rollkatalog, programmet och rollen".into()),
         },
         Script::PortalSetup => match rest {
             [n, dir, config] if n == crate::gastportal::SETUP_NAME && crate::gastportal::dir_ok(dir) => {
@@ -6251,6 +6289,51 @@ mod tests {
             }
         }
         assert!(n > 200, "borde ha kontrollerat många kommandon, fick {n}");
+    }
+
+    #[test]
+    fn modbus_bara_de_fasta_formerna() {
+        let exe = crate::rstpd::exe();
+        let dir = "/run/natlabb/svc/plc/modbus-plc";
+        let start = |dir: &str, role: &str| {
+            let mut v: Vec<String> = ["ip", "netns", "exec", "plc", "sh", "-c"]
+                .map(String::from)
+                .to_vec();
+            v.push(crate::modbus::device::start_script().into());
+            v.extend([crate::modbus::device::START_NAME, dir, &exe, role].map(String::from));
+            v
+        };
+        let request = |args: &str| {
+            let mut v: Vec<String> = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+            v.extend([exe.clone(), "modbus-agent".into()]);
+            v.extend(args.split(' ').map(String::from));
+            v
+        };
+        for good in [
+            start(dir, "plc"),
+            request("request 10.0.0.1 502 1 holding 0 las 2"),
+            request("request 10.0.0.1 502 1 holding 0 skriv 70"),
+            request("request 10.0.0.1 502 1 coil 0 skriv 1,0"),
+        ] {
+            assert!(check_with(&good, &fake()).is_ok(), "borde gå: {good:?}");
+        }
+        for bad in [
+            start(dir, "hmi"),
+            start("/run/natlabb/svc/plc/modbus-x", "plc"),
+            start("/etc/modbus-plc", "plc"),
+            // Utan namnrymd når programmet datorns eget nät.
+            request("request 10.0.0.1 502 1 holding 0 las 2")[4..].to_vec(),
+            request("plc"),
+            request("hmi"),
+            request("request example.com 502 1 holding 0 las 2"),
+            request("request 10.0.0.1 0 1 holding 0 las 2"),
+            request("request 10.0.0.1 502 1 holding 0 las 200"),
+            request("request 10.0.0.1 502 1 input 0 skriv 1"),
+            request("request 10.0.0.1 502 1 holding 0 radera 1"),
+            request("request 10.0.0.1 502 1 holding 0 las 2 --x"),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
+        }
     }
 
     #[test]

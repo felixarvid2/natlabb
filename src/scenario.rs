@@ -686,21 +686,22 @@ fn reaches_port_hops(t: &Topology, from: NodeId, to: &str, udp: bool, port: u16,
 /// Har enheten en tjänst som lyssnar på porten?
 fn listens(n: &crate::model::Node, udp: bool, port: u16) -> bool {
     use crate::model::ServiceKind as K;
-    n.ns.services.iter().any(|s| {
-        let own = if s.port == 0 { s.kind.port() } else { s.port };
-        let proto_ok = match s.kind {
-            K::Dns => true,
-            K::Ntp | K::Snmp | K::Radius | K::Vpn | K::FlowCollector => udp,
-            K::Syslog | K::Siem => true,
-            _ => !udp,
-        };
-        // E-postservern svarar på IMAP också.
-        proto_ok
-            && (own == port
-                || (s.kind == K::Mail && port == 143)
-                || (s.kind == K::FlowCollector && port == crate::flode::SFLOW_PORT)
-                || (crate::webcert::enabled(s) && port == crate::webcert::HTTPS_PORT))
-    })
+    (!udp && crate::modbus::listens(n, port))
+        || n.ns.services.iter().any(|s| {
+            let own = if s.port == 0 { s.kind.port() } else { s.port };
+            let proto_ok = match s.kind {
+                K::Dns => true,
+                K::Ntp | K::Snmp | K::Radius | K::Vpn | K::FlowCollector => udp,
+                K::Syslog | K::Siem => true,
+                _ => !udp,
+            };
+            // E-postservern svarar på IMAP också.
+            proto_ok
+                && (own == port
+                    || (s.kind == K::Mail && port == 143)
+                    || (s.kind == K::FlowCollector && port == crate::flode::SFLOW_PORT)
+                    || (crate::webcert::enabled(s) && port == crate::webcert::HTTPS_PORT))
+        })
 }
 
 /// Som `reaches`, men ett DNS-namn måste också ge adressen `expect` (adressen i det fungerande nätet),

@@ -156,6 +156,8 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_zero_trust" => "Läser av åtkomstgatewayen".into(),
         "natlabb_zero_trust_probe" => "Provar åtkomst".into(),
         "natlabb_metrics" => "Läser av mätvärdena".into(),
+        "natlabb_modbus" => "Läser av styrnätet".into(),
+        "natlabb_modbus_write" => "Skriver till en styrenhet".into(),
         "natlabb_iot" => "Läser av IoT-enheterna".into(),
         "natlabb_iot_command" => "Skickar ett kommando till ett styrdon".into(),
         "natlabb_azure_status" => "Kontrollerar Azure".into(),

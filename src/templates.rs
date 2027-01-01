@@ -322,6 +322,12 @@ pub fn all() -> Vec<Template> {
             build: iot,
         },
         Template {
+            id: "industri",
+            title: "Industrinät med Modbus",
+            description: "Kontor, DMZ med historikserver, driftnät med operatörspanel och ett styrnät med två styrenheter. En brandvägg skiljer dem åt och ett Modbusfilter släpper bara läsning från DMZ.",
+            build: industri,
+        },
+        Template {
             id: "trafik",
             title: "Trafik: kontor över en smal WAN-länk",
             description: "Samtal, webb, nedladdning och säkerhetskopiering samtidigt över 2 Mbit/s, med QoS på routrarna.",
@@ -987,6 +993,117 @@ fn iot() -> Topology {
         action: FirewallAction::Allow,
         ..FirewallRule::default()
     }];
+    t
+}
+
+/// Purdue i liten skala: kontor, DMZ, drift och styrning bakom en brandvägg.
+fn industri() -> Topology {
+    use crate::modbus::zones::Zone;
+    use crate::modbus::{FilterConfig, FilterTarget, HmiConfig, PlcConfig, ProcessKind};
+    let mut t = Topology {
+        name: "Industrinät med Modbus".into(),
+        notes: "Bygg nätet och öppna Industrinät: tanken och bandet styrs från panelen hmi. Historikservern \
+                i DMZ läser genom filtret på mfilter, som nekar skrivning. Modbus har ingen inloggning och \
+                ingen kryptering: prova natlabb modbus från pc1 och se att brandväggen stoppar det."
+            .into(),
+        ..Topology::default()
+    };
+    let r = node(&mut t, NodeKind::Router, "r1", [400.0, 160.0]);
+    let dmz = node(&mut t, NodeKind::Switch, "sw-dmz", [600.0, 160.0]);
+    let styr = node(&mut t, NodeKind::Switch, "sw-styr", [400.0, 320.0]);
+    t.node_mut(dmz).unwrap().ns.purdue = Some(Zone::Dmz);
+    t.node_mut(styr).unwrap().ns.purdue = Some(Zone::Styrning);
+
+    for (sw, iface, address, port) in [
+        (dmz, "eth1", "10.20.20.1/24", "v-r1d"),
+        (styr, "eth3", "10.20.40.1/24", "v-r1s"),
+    ] {
+        let l = t.add_link(r, sw);
+        set(&mut t, l, r, iface, Some(address));
+        set(&mut t, l, sw, port, None);
+    }
+    let direct = |t: &mut Topology, name: &str, pos, iface: &str, net: u8, zone| {
+        let id = node(t, NodeKind::Pc, name, pos);
+        let l = t.add_link(r, id);
+        set(t, l, r, iface, Some(&format!("10.20.{net}.1/24")));
+        set(t, l, id, "eth0", Some(&format!("10.20.{net}.10/24")));
+        let n = t.node_mut(id).unwrap();
+        n.ns.gateway = format!("10.20.{net}.1");
+        n.ns.purdue = Some(zone);
+        id
+    };
+    direct(&mut t, "pc1", [200.0, 60.0], "eth0", 10, Zone::Kontor);
+    let hmi = direct(&mut t, "hmi", [200.0, 260.0], "eth2", 30, Zone::Drift);
+    t.node_mut(hmi).unwrap().ns.hmi = Some(HmiConfig::default());
+
+    let cable = |t: &mut Topology, sw: NodeId, name: &str, pos, net: u8, host: u8| {
+        let id = node(t, NodeKind::Pc, name, pos);
+        let l = t.add_link(id, sw);
+        set(t, l, id, "eth0", Some(&format!("10.20.{net}.{host}/24")));
+        set(t, l, sw, &format!("v-{name}"), None);
+        t.node_mut(id).unwrap().ns.gateway = format!("10.20.{net}.1");
+        id
+    };
+    let historian = cable(&mut t, dmz, "historik", [760.0, 80.0], 20, 10);
+    t.node_mut(historian).unwrap().ns.hmi = Some(HmiConfig {
+        via: "mfilter".into(),
+        ..HmiConfig::default()
+    });
+    let filter = cable(&mut t, dmz, "mfilter", [760.0, 240.0], 20, 5);
+    t.node_mut(filter).unwrap().ns.modbus_filter = Some(FilterConfig {
+        targets: [(502, "plc-tank"), (503, "plc-band")]
+            .map(|(port, plc)| FilterTarget {
+                port,
+                plc: plc.into(),
+            })
+            .to_vec(),
+        rules: Vec::new(),
+    });
+    for (name, process, x, host) in [
+        ("plc-tank", ProcessKind::Tank, 300.0, 11),
+        ("plc-band", ProcessKind::Band, 500.0, 12),
+    ] {
+        let id = cable(&mut t, styr, name, [x, 420.0], 40, host);
+        t.node_mut(id).unwrap().ns.plc = Some(PlcConfig {
+            process,
+            ..PlcConfig::default()
+        });
+    }
+
+    let zone = |name: &str, iface: &str| FirewallZone {
+        name: name.into(),
+        ifaces: vec![iface.into()],
+        policy: FirewallAction::Deny,
+    };
+    let modbus = |from: &str, out: &str, source: &str| FirewallRule {
+        in_zone: from.into(),
+        out_zone: out.into(),
+        source: source.into(),
+        proto: FirewallProto::Tcp,
+        port: crate::modbus::PORT,
+        action: FirewallAction::Allow,
+        ..FirewallRule::default()
+    };
+    let ns = &mut t.node_mut(r).unwrap().ns;
+    ns.firewall_zones = vec![
+        zone("kontor", "eth0"),
+        zone("dmz", "eth1"),
+        zone("drift", "eth2"),
+        zone("ot", "eth3"),
+    ];
+    ns.firewall_rules = vec![
+        // Kontoret får pinga DMZ men inget mer.
+        FirewallRule {
+            in_zone: "kontor".into(),
+            out_zone: "dmz".into(),
+            proto: FirewallProto::Icmp,
+            action: FirewallAction::Allow,
+            ..FirewallRule::default()
+        },
+        // Bara filtret i DMZ och panelen i driftnätet når styrenheterna.
+        modbus("dmz", "ot", "10.20.20.5"),
+        modbus("drift", "ot", "10.20.30.10"),
+    ];
     t
 }
 
@@ -4315,6 +4432,7 @@ mod tests {
                 "qos",
                 "telefoni",
                 "iot",
+                "industri",
                 "trafik",
                 "flode",
                 "siem",

@@ -147,6 +147,7 @@ impl App {
             Cmd::Gaster => self.portal.open = true,
             Cmd::Matvarden => self.matt.win.open = true,
             Cmd::Iot => self.iot_open(),
+            Cmd::Modbus => self.modbus_open(),
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
             Cmd::Sdwan => self.sdwan.open = true,

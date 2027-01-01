@@ -115,6 +115,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::Metrics { .. }
         | Request::Netbox { .. }
         | Request::Iot
+        | Request::Modbus
         | Request::TrafficStop => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,
@@ -150,6 +151,10 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             confirm(trf(format!("Skicka {command} till {device}?")))
         }
         Request::IotCommand { .. } => return Gate::Pass,
+        Request::ModbusWrite {
+            plc, register, value, ..
+        } if !no_ask => confirm(trf(format!("Skriva {register} = {value} i {plc}?"))),
+        Request::ModbusWrite { .. } => return Gate::Pass,
         // Testet fyller labbets kablar med trafik.
         Request::Speedtest { from, to, .. } if !no_ask => {
             confirm(trf(format!("Mäta hastigheten från {from} till {to}?")))

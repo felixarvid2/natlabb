@@ -4,6 +4,7 @@
 #![recursion_limit = "1024"]
 
 pub mod academy;
+pub mod academy_industri;
 pub mod academy_sakerhet;
 pub mod acl;
 pub mod actions;
@@ -72,6 +73,7 @@ pub mod matvarden;
 pub mod mcast;
 pub mod mcp;
 pub mod mlag;
+pub mod modbus;
 pub mod model;
 pub mod monitor;
 pub mod mpls;

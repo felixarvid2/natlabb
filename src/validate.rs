@@ -114,6 +114,14 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     for (node, severity, message) in crate::ssh::problems(t) {
         push(&mut out, severity, Some(node), None, message);
     }
+    for (node, is_error, message) in crate::modbus::problems(t) {
+        let severity = if is_error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        push(&mut out, severity, Some(node), None, message);
+    }
     for (node, is_error, message) in crate::iot::problems(t) {
         let severity = if is_error {
             Severity::Error

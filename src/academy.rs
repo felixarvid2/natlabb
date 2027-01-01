@@ -84,6 +84,14 @@ pub enum Goal {
         from: String,
         to: String,
     },
+    /// `from` kan (`open`) eller kan inte ansluta till TCP-porten `port` på
+    /// enheten `to`, enligt ritningens vägar och brandväggar.
+    Port {
+        from: String,
+        to: String,
+        port: u16,
+        open: bool,
+    },
     /// `from` når inte `to` (t.ex. isolerade VLAN). Kräver att `from` finns.
     NotReach {
         from: String,
@@ -419,6 +427,27 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                 GoalStatus::Done
             } else {
                 GoalStatus::NotYet(format!("{from} når inte {to} än. {}", why_not(t, f, to)))
+            }
+        }
+        Goal::Port { from, to, port, open } => {
+            let Some(f) = node_id(t, from).and_then(|i| t.node(i)) else {
+                return missing(from);
+            };
+            let Some(dst) = node_id(t, to).and_then(|i| t.node(i)) else {
+                return missing(to);
+            };
+            let Some(ip) = crate::modbus::address_for(t, f, dst) else {
+                return GoalStatus::NotYet(format!("{to} har ingen adress."));
+            };
+            // Att ta bort det som lyssnar räknas inte som att stänga vägen.
+            if !open && !crate::modbus::listens(dst, *port) {
+                return GoalStatus::NotYet(format!("{to} lyssnar inte längre på TCP {port}."));
+            }
+            let reached = scenario::reaches_port(t, f.id, &ip.to_string(), false, *port);
+            match (*open, reached) {
+                (true, true) | (false, false) => GoalStatus::Done,
+                (true, false) => GoalStatus::NotYet(format!("{from} når inte {to} på TCP {port}.")),
+                (false, true) => GoalStatus::NotYet(format!("{from} når fortfarande {to} på TCP {port}.")),
             }
         }
         Goal::NotReach { from, to } => {
@@ -1979,6 +2008,7 @@ pub fn courses() -> Vec<Course> {
             ],
         },
         crate::academy_sakerhet::course(),
+        crate::academy_industri::course(),
     ]
 }
 

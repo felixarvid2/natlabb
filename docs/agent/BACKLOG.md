@@ -1509,7 +1509,8 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
 - [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
 - [ ] (claimed: claude) Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
-- [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
+- [x] Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
+  Klart: styrenhet (egen Modbus TCP-server, tank, transportband, värme), operatörspanel, fönstret Industrinät, zoner, Modbusfilter, CLI, MCP, mallen industri och Academy-kursen. Riktigt test tests/real_modbus.rs godkänt på 6.8 och 7.0. Gränser: bara IPv4, inget registerkrav i Labbtest, paketflödet visar inte Modbus för sig, inte över flera datorer eller i Ansible/containerlab-exporten.
 - [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
 - [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
 - [x] Paket för arm64, till exempel för Raspberry Pi.

@@ -783,6 +783,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DMVPN", n.ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", n.ns.phone.is_some()),
         ("IoT-enheter (MQTT)", n.ns.iot.is_some()),
+        (
+            "styrenheter, operatörspaneler och Modbusfilter",
+            crate::modbus::on_node(n),
+        ),
         ("gästportal", !n.ns.portals.is_empty()),
     ]
     .into_iter()

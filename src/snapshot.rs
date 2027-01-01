@@ -673,6 +673,11 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
                 let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
                 s.services.insert("IP-telefon".into(), up);
             }
+            for role in crate::modbus::device::roles(n) {
+                let pid = crate::modbus::device::pid_path(&n.name, role);
+                let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
+                s.services.insert(role.label().into(), up);
+            }
             if n.ns.iot.is_some() {
                 let pid = crate::iot::device::pid_path(&n.name);
                 let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
