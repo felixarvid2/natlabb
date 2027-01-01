@@ -833,6 +833,7 @@ fn edit_iface(
         wifi: None,
         wifi_password: None,
         wifi_ssid: None,
+        wifi_user: None,
         stp_cost: None,
         stp_priority: None,
         voice_vlan: None,
@@ -932,6 +933,7 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         wifi: None,
         wifi_password: None,
         wifi_ssid: None,
+        wifi_user: None,
         stp_cost: None,
         stp_priority: None,
         voice_vlan: None,
@@ -4847,6 +4849,18 @@ fn finish(
             firewall: None,
             tunnel: None,
         });
+    }
+    // Säg till när ett hopp går över en krypterad kabel.
+    for h in &mut hops {
+        if h.links
+            .iter()
+            .any(|l| t.link(*l).is_some_and(|l| crate::macsec::of(t, l).is_some()))
+        {
+            if !h.note.is_empty() {
+                h.note.push_str(", ");
+            }
+            h.note.push_str("krypterad med MACsec på kabeln");
+        }
     }
     Trace {
         from,

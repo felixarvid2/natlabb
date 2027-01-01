@@ -150,8 +150,18 @@ fn attach(
         },
         // En accesspunkt med VLAN på nätnamnen: den trådlösa länken är en
         // accessport i sitt VLAN och kablarna bär dem taggade.
-        NodeKind::Host if bridged && n.ns.ap.as_ref().is_some_and(|c| !c.vlans().is_empty()) => {
-            let tagged = n.ns.ap.as_ref().map(|c| c.vlans()).unwrap_or_default();
+        NodeKind::Host
+            if bridged
+                && n.ns
+                    .ap
+                    .as_ref()
+                    .is_some_and(|c| !crate::wifi_enterprise::vlans(t, c).is_empty()) =>
+        {
+            let tagged =
+                n.ns.ap
+                    .as_ref()
+                    .map(|c| crate::wifi_enterprise::vlans(t, c))
+                    .unwrap_or_default();
             match vlan {
                 VlanMode::Access(v) => Attach::Carrier {
                     untagged: V::Sw(node, Some(*v)),
@@ -183,7 +193,7 @@ fn attach(
 fn all_vlan_ids(t: &Topology) -> Vec<u16> {
     let mut set = BTreeSet::new();
     for c in t.nodes.iter().filter_map(|n| n.ns.ap.as_ref()) {
-        set.extend(c.vlans());
+        set.extend(crate::wifi_enterprise::vlans(t, c));
     }
     let mut add = |m: &VlanMode| match m {
         VlanMode::Access(v) => {

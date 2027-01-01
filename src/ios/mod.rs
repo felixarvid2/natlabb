@@ -19,6 +19,7 @@ mod aaa;
 mod acl;
 mod config;
 pub mod ifname;
+mod macsec;
 mod routemap;
 mod running;
 mod show;
@@ -149,6 +150,12 @@ pub enum Mode {
     RadiusServer(String),
     /// `aaa group server ...`.
     AaaGroup(String),
+    /// `key chain NAMN macsec`.
+    KeyChain(String),
+    /// `key CKN` i en nyckelkedja (kedjans namn).
+    Key(String),
+    /// `mka policy NAMN`.
+    MkaPolicy(String),
 }
 
 impl Mode {
@@ -172,6 +179,8 @@ impl Mode {
             Mode::PubkeyUser(_) | Mode::KeyString(_) => mode::CHAINUSER,
             Mode::TacacsServer(_) | Mode::RadiusServer(_) => mode::SERVER,
             Mode::AaaGroup(_) => mode::GROUP,
+            Mode::KeyChain(_) | Mode::Key(_) => mode::KEYCHAIN,
+            Mode::MkaPolicy(_) => mode::MKA,
         }
     }
 
@@ -203,6 +212,9 @@ impl Mode {
             Mode::TacacsServer(_) => "(config-server-tacacs)#",
             Mode::RadiusServer(_) => "(config-radius-server)#",
             Mode::AaaGroup(_) => "(config-sg)#",
+            Mode::KeyChain(_) => "(config-keychain)#",
+            Mode::Key(_) => "(config-keychain-key)#",
+            Mode::MkaPolicy(_) => "(config-mka-policy)#",
         }
     }
 }

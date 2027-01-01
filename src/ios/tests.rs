@@ -521,6 +521,8 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::CHAINUSER, Mode::PubkeyUser("admin".into())),
                 (table::mode::SERVER, Mode::RadiusServer("s".into())),
                 (table::mode::GROUP, Mode::AaaGroup("g".into())),
+                (table::mode::KEYCHAIN, Mode::Key("kc".into())),
+                (table::mode::MKA, Mode::MkaPolicy("p".into())),
             ]
             .into_iter()
             .find(|(bit, _)| {
@@ -1005,4 +1007,23 @@ fn standby_ger_hsrp_med_alla_installningar() {
     assert!(c.run("standby 300 authentication niotecken").starts_with('%'));
     c.ok("no standby 300 preempt\nno standby 300");
     assert!(c.node("r1").ns.hsrp.is_empty());
+}
+#[test]
+fn macsec_pa_kommandoraden() {
+    let mut r = Cli::new("r1");
+    r.ok(
+        "en\nconf t\nkey chain kc macsec\nkey 4e41\nkey-string 00112233445566778899aabbccddeeff\nexit\nexit\n\
+          mka policy stark\nmacsec-cipher-suite gcm-aes-256\nexit\ninterface eth0\nmacsec\n\
+          mka pre-shared-key key-chain kc\nmka policy stark\nend",
+    );
+    let shown = r.run("show running-config");
+    for want in [
+        "key chain kc macsec",
+        " macsec cipher-suite gcm-aes-256",
+        " mka pre-shared-key ckn 4e41 cak",
+        "mka policy stark",
+    ] {
+        assert!(shown.contains(want), "{want}\n{shown}");
+    }
+    assert!(!shown.contains("00112233445566778899aabbccddeeff"), "{shown}");
 }

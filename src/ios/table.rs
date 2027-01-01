@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, aaa, acl, config, routemap, show, ssh, switching, tunnel};
+use super::{Env, Mode, Reply, aaa, acl, config, macsec, routemap, show, ssh, switching, tunnel};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -27,6 +27,8 @@ pub mod mode {
     pub const CHAINUSER: u32 = 1 << 15;
     pub const SERVER: u32 = 1 << 16;
     pub const GROUP: u32 = 1 << 17;
+    pub const KEYCHAIN: u32 = 1 << 18;
+    pub const MKA: u32 = 1 << 19;
     pub const EXEC: u32 = USER | PRIV;
     pub const SUB: u32 = IF
         | VLAN
@@ -42,7 +44,9 @@ pub mod mode {
         | CHAIN
         | CHAINUSER
         | SERVER
-        | GROUP;
+        | GROUP
+        | KEYCHAIN
+        | MKA;
 }
 use mode::*;
 
@@ -151,6 +155,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Switch, "show mac address-table", "Inlärda MAC-adresser", show::mac_table),
     cmd(EXEC, Switch, "show vlan [brief]", "VLAN och deras portar", show::vlans),
     cmd(EXEC, Any, "show lldp neighbors", "Grannar som LLDP har hört", show::lldp),
+    cmd(EXEC, Any, "show macsec summary", "MACsec-portarna, chiffer och räknare", macsec::show_summary),
+    cmd(EXEC, Any, "show mka sessions", "Nyckelförhandlingen på MACsec-portarna", macsec::show_sessions),
     cmd(EXEC, Any, "show wlan summary", "Labbets trådlösa nät", show::wlan::summary),
     cmd(EXEC, Any, "show wireless client summary", "Trådlösa datorer och deras accesspunkt", show::wlan::clients),
     cmd(EXEC, Switch, "show spanning-tree mst", "MSTP: roll och läge per instans", show::mst),
@@ -200,6 +206,30 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Switch, "show port-security", "Portar med port security", switching::port_security_table),
     cmd(EXEC, Switch, "show authentication sessions [interface <if>]", "Vem som är inloggad på portarna", show::auth_sessions),
     cmd(EXEC, Switch, "show dot1x all", "Portarna med 802.1X", show::dot1x_all),
+
+    // MACsec.
+    set(CONFIG, Any, "key chain <name> macsec", "Nyckelkedja för MACsec", macsec::key_chain),
+    set(CONFIG, Any, "no key chain <name>", "Ta bort nyckelkedjan", macsec::no_key_chain),
+    set(KEYCHAIN, Any, "key <name>", "Nyckelns namn (CKN, hex)", macsec::key),
+    set(KEYCHAIN, Any, "key-string <name>", "Nyckeln (CAK, 32 eller 64 hex)", macsec::key_string),
+    set(CONFIG, Any, "mka policy <name>", "MKA-policy", macsec::mka_policy),
+    set(CONFIG, Any, "no mka policy <name>", "Ta bort MKA-policyn", macsec::no_mka_policy),
+    set(MKA, Any, "macsec-cipher-suite {gcm-aes-128|gcm-aes-256}", "Chiffer (256 ger fasta nycklar)", macsec::policy_cipher),
+    set(MKA, Any, "replay-protection window-size <num>", "Replay-skydd", macsec::policy_window),
+    set(MKA, Any, "no replay-protection", "Inget replay-skydd", macsec::policy_no_replay),
+    set(MKA, Any, "integrity-only", "Signera utan att kryptera", macsec::policy_integrity),
+    set(MKA, Any, "no integrity-only", "Kryptera", macsec::policy_no_integrity),
+    set(IF, Any, "macsec", "MACsec på kabeln", macsec::enable),
+    set(IF, Any, "no macsec", "Ingen MACsec", macsec::disable),
+    set(IF, Any, "macsec encrypt", "Kryptera ramarna", macsec::encrypt),
+    set(IF, Any, "no macsec encrypt", "Bara signera", macsec::no_encrypt),
+    set(IF, Any, "macsec cipher-suite {gcm-aes-128|gcm-aes-256}", "Chiffer", macsec::cipher),
+    set(IF, Any, "macsec replay-protection window-size <num>", "Replay-skydd", macsec::window),
+    set(IF, Any, "no macsec replay-protection", "Inget replay-skydd", macsec::no_replay),
+    set(IF, Any, "mka policy <name>", "Använd MKA-policyn", macsec::policy),
+    set(IF, Any, "mka pre-shared-key key-chain <name>", "Nyckel ur en nyckelkedja", macsec::key_chain_use),
+    set(IF, Any, "mka pre-shared-key ckn <name> cak <name>", "Nyckel för den här änden", macsec::pre_shared),
+    set(IF, Any, "no mka pre-shared-key", "Ta bort portens nyckel", macsec::no_pre_shared),
 
     // Globalt.
     set(CONFIG, Any, "hostname <name>", "Byt namn på enheten", config::hostname),
@@ -623,6 +653,8 @@ fn mode_names(bits: u32) -> String {
         (IF, "config-if"),
         (VLAN, "config-vlan"),
         (OSPF, "router ospf"),
+        (KEYCHAIN, "config-keychain"),
+        (MKA, "config-mka-policy"),
         (BGP, "router bgp"),
         (RIP, "router rip"),
         (DHCP, "dhcp-config"),

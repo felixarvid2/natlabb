@@ -13,6 +13,8 @@
 - **Webbrandvägg (WAF):** nginx med ModSecurity och OWASP:s regler framför labbets webbservrar, med lägena Upptäck och Blockera, händelselogg, ofarliga provbegäranden och mallen `waf`.
 - **Krypterad DNS:** DoT och DoH på labbets DNS-server och datorer, spärr och omstyrning på routern, kanariedomänen och mallen `doh`.
 - **Automation:** NETCONF, RESTCONF och gNMI till routrar och switchar (`netconf-yang`, `restconf`, `gnxi`), mallen `automation` och export av en `main.tf` för Terraform eller OpenTofu.
+- **MACsec:** kablar mellan datorer, routrar och switchar kan krypteras, med nycklar som förhandlas (MKA, 128 bitar) eller är fasta (256 bitar). Mall `macsec`.
+- **Trådlöst:** WPA2- och WPA3-Enterprise mot labbets RADIUS-server, med VLAN per användare. Mall `wifi-foretag`.
 - **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 

@@ -196,6 +196,12 @@ pub fn all() -> Vec<Template> {
             build: aaa_login,
         },
         Template {
+            id: "macsec",
+            title: "MACsec – krypterade kablar",
+            description: "Två switchar med en krypterad trunk för två VLAN, och två routrar med en krypterad länk till en server.",
+            build: macsec,
+        },
+        Template {
             id: "automation",
             title: "Automation med NETCONF och RESTCONF",
             description: "Två routrar och en switch som går att läsa och ändra med NETCONF, RESTCONF, gNMI och Terraform.",
@@ -386,6 +392,12 @@ pub fn all() -> Vec<Template> {
             title: "Trådlöst kontor: roaming och gästnät",
             description: "Två accesspunkter med ett kontorsnät (VLAN 10) och ett gästnät (VLAN 20, bara internet) och en dator som byter mellan dem.",
             build: tradlost_kontor,
+        },
+        Template {
+            id: "wifi-foretag",
+            title: "Trådlöst på företaget: konto och VLAN",
+            description: "WPA3-Enterprise mot en RADIUS-server: anställda och gäster hamnar i olika VLAN efter kontot.",
+            build: wifi_foretag,
         },
         Template {
             id: "pppoe",
@@ -582,6 +594,110 @@ fn tradlost_kontor() -> Topology {
                feltestet: datorn byter av sig själv. gast når internet (203.0.113.10) men inte intranat \
                (10.70.10.10), eftersom r1 har access-listan GAST. Radiokorten är simulerade \
                (mac80211_hwsim); datorns egna wifi rörs inte."
+        .into();
+    t
+}
+
+/// Anställda och gäster på samma trådlösa nät, men i var sitt VLAN efter
+/// vilket konto de loggar in med (WPA3-Enterprise).
+fn wifi_foretag() -> Topology {
+    let mut t = Topology::default();
+    let r = node(&mut t, NodeKind::Router, "r1", [320.0, 80.0]);
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [320.0, 260.0]);
+    let srv = node(&mut t, NodeKind::Pc, "intranat", [120.0, 360.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [120.0, 200.0]);
+    t.node_mut(radius).unwrap().name = "radius1".into();
+    let trunk = VlanMode::Trunk(vec![10, 20]);
+
+    let l = t.add_link(sw, r);
+    set(&mut t, l, r, "eth0", Some("10.30.0.1/24"));
+    let port = end(&mut t, l, sw);
+    port.vlan = trunk.clone();
+    port.native_vlan = Some(1);
+    end(&mut t, l, r).vlans = [10, 20]
+        .map(|vid| SubIface {
+            vid,
+            addrs: vec![format!("10.30.{vid}.1/24")],
+            ..Default::default()
+        })
+        .to_vec();
+    let l = t.add_link(sw, radius);
+    set(&mut t, l, radius, "eth0", Some("10.30.0.10/24"));
+    let l = t.add_link(sw, srv);
+    set(&mut t, l, srv, "eth0", Some("10.30.10.10/24"));
+    end(&mut t, l, sw).vlan = VlanMode::Access(10);
+    t.node_mut(srv).unwrap().ns.gateway = "10.30.10.1".into();
+
+    let mut aps = Vec::new();
+    for (name, channel, host, y) in [("ap1", 1, 251, 180.0), ("ap2", 11, 252, 400.0)] {
+        let ap = t.add_appliance(Appliance::Accesspunkt, [540.0, y]);
+        let n = t.node_mut(ap).unwrap();
+        n.name = name.into();
+        n.ns.ap = Some(crate::wifi::ApConfig {
+            ssid: "foretag".into(),
+            security: crate::wifi::Security::Wpa3Enterprise,
+            channel,
+            // Ett konto utan VLAN hamnar i gästnätet.
+            vlan: Some(20),
+            group: "foretag".into(),
+            radius: Some(crate::wifi_enterprise::Radius {
+                address: format!("10.30.0.{host}/24"),
+                server: "10.30.0.10".into(),
+                secret: String::new(),
+            }),
+            ..Default::default()
+        });
+        let l = t.add_link(sw, ap);
+        end(&mut t, l, ap).name = "eth0".into();
+        // Det otaggade VLAN 1 bär accesspunktens väg till RADIUS-servern.
+        let port = end(&mut t, l, sw);
+        port.vlan = trunk.clone();
+        port.native_vlan = Some(1);
+        aps.push(ap);
+    }
+    for (name, ap, user, y) in [
+        ("anna-dator", aps[0], "anna", 180.0),
+        ("gast-dator", aps[1], "gast", 400.0),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [760.0, y]);
+        let l = t.add_link(pc, ap);
+        let i = end(&mut t, l, pc);
+        i.dhcp = true;
+        if let Some(w) = &mut i.wifi {
+            w.user = user.into();
+            w.password = format!("{user}-hemligt-1");
+        }
+    }
+    t.node_mut(radius).unwrap().ns.services[0].accounts = [("anna", 10), ("gast", 20)]
+        .map(|(name, vlan)| Account {
+            name: name.into(),
+            full_name: String::new(),
+            password: format!("{name}-hemligt-1"),
+            vlan: Some(vlan),
+            level: None,
+        })
+        .to_vec();
+    let router = &mut t.node_mut(r).unwrap().ns;
+    router.forwarding = true;
+    router.dhcp_servers = [10, 20]
+        .map(|vid| DhcpServer {
+            iface: format!("eth0.{vid}"),
+            pool_start: format!("10.30.{vid}.100"),
+            pool_end: format!("10.30.{vid}.150"),
+            gateway: format!("10.30.{vid}.1"),
+            dns: Vec::new(),
+            lease_secs: 3600,
+            pxe: None,
+        })
+        .to_vec();
+    t.name = "Trådlöst på företaget: konto och VLAN".into();
+    t.notes = "ap1 och ap2 sänder nätet foretag med WPA3-Enterprise. Alla loggar in med eget konto \
+               mot radius1 (10.30.0.10): anna (lösenord anna-hemligt-1) hamnar i VLAN 10 och når \
+               intranat (10.30.10.10), gast (gast-hemligt-1) i VLAN 20. Datorerna kontrollerar att \
+               serverns certifikat kommer från labbets CA och har namnet radius.natlabb. Vem som är \
+               inloggad på vilken accesspunkt syns i panelen för ap1 och ap2 och med show wireless \
+               client summary. Markera anna-dator och tryck Flytta till ap2 för att byta \
+               accesspunkt: hon loggar in på nytt."
         .into();
     t
 }
@@ -4006,6 +4122,82 @@ fn natatkomst() -> Topology {
     t
 }
 
+/// MACsec på en trunk mellan två switchar (MKA) och på en routad länk mellan
+/// två routrar (GCM-AES-256 med fasta nycklar).
+fn macsec() -> Topology {
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [240.0, 220.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [560.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [240.0, 60.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [560.0, 60.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv1", [760.0, 60.0]);
+
+    let l = t.add_link(sw1, sw2);
+    for sw in [sw1, sw2] {
+        end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20]);
+    }
+    set(&mut t, l, sw1, "sw1-sw2", None);
+    set(&mut t, l, sw2, "sw2-sw1", None);
+    t.link_mut(l).unwrap().macsec = Some(crate::macsec::Macsec::default());
+
+    for (name, sw, port, x, vlan, addr) in [
+        ("pc1", sw1, "v-pc1", 100.0, 10, "192.168.10.11/24"),
+        ("pc2", sw1, "v-pc2", 320.0, 20, "192.168.20.12/24"),
+        ("pc3", sw2, "v-pc3", 480.0, 10, "192.168.10.13/24"),
+        ("pc4", sw2, "v-pc4", 700.0, 20, "192.168.20.14/24"),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 400.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    let pc1 = t.nodes.iter().find(|n| n.name == "pc1").map(|n| n.id);
+    if let Some(pc1) = pc1 {
+        t.node_mut(pc1).unwrap().ns.gateway = "192.168.10.1".into();
+    }
+
+    let l = t.add_link(sw1, r1);
+    set(&mut t, l, sw1, "v-r1", None);
+    end(&mut t, l, sw1).vlan = VlanMode::Access(10);
+    set(&mut t, l, r1, "lan", Some("192.168.10.1/24"));
+
+    let l = t.add_link(r1, r2);
+    set(&mut t, l, r1, "wan", Some("10.0.0.1/30"));
+    set(&mut t, l, r2, "wan", Some("10.0.0.2/30"));
+    t.link_mut(l).unwrap().macsec = Some(crate::macsec::Macsec {
+        cipher: crate::macsec::Cipher::Aes256,
+        ..Default::default()
+    });
+
+    let l = t.add_link(r2, srv);
+    set(&mut t, l, r2, "lan", Some("172.16.0.1/24"));
+    set(&mut t, l, srv, "eth0", Some("172.16.0.10/24"));
+
+    for (r, dest, via) in [
+        (r1, "172.16.0.0/24", "10.0.0.2"),
+        (r2, "192.168.10.0/24", "10.0.0.1"),
+    ] {
+        let n = &mut t.node_mut(r).unwrap().ns;
+        n.forwarding = true;
+        n.routes = vec![crate::model::Route {
+            dest: dest.into(),
+            via: via.into(),
+            ..Default::default()
+        }];
+    }
+    t.node_mut(srv).unwrap().ns.gateway = "172.16.0.1".into();
+    t.name = "MACsec – krypterade kablar".into();
+    t.notes = "Kabeln mellan sw1 och sw2 är en trunk för VLAN 10 och 20 med MACsec (GCM-AES-128, \
+               nycklarna förhandlas med MKA). Kabeln mellan r1 och r2 har GCM-AES-256 med fasta \
+               nycklar. Fånga trafik på kabeln för att se att allt är krypterat, och på porten för \
+               att se ramarna i klartext. Byt nyckel i ena änden (Annan nyckel i B-änden) och se att \
+               trafiken slutar. Testa med ping från pc1 till pc3 och till 172.16.0.10, och visa \
+               läget med show macsec summary och show mka sessions på sw1."
+        .into();
+    t
+}
+
 /// En switch som speglar pc1:s trafik till en IDS som inte har någon adress.
 fn span() -> Topology {
     let mut t = Topology::default();
@@ -4611,6 +4803,7 @@ mod tests {
                 "natatkomst",
                 "aaa",
                 "automation",
+                "macsec",
                 "bond",
                 "mlag",
                 "stp",
@@ -4642,6 +4835,7 @@ mod tests {
                 "matvarden",
                 "tradlost",
                 "tradlost-kontor",
+                "wifi-foretag",
                 "pppoe",
                 "qinq",
                 "mstp",

@@ -436,6 +436,9 @@ pub fn export(t: &Topology) -> Export {
         if l.netem.is_some() || l.bond.is_some() || l.mlag.is_some() {
             skipped.push(format!("kabelegenskaper och bond på {a} till {b}"));
         }
+        if l.macsec.is_some() {
+            skipped.push(format!("MACsec på {a} till {b}"));
+        }
     }
     let mut text = String::from("# Skapad av Nätlabb. Kör: sudo containerlab deploy -t DENNA-FIL\n");
     if !comments.is_empty() {

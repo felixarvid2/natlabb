@@ -14,6 +14,8 @@ fn security(s: Security) -> &'static str {
         Security::Wpa2 => "[WPA2][PSK]",
         Security::Wpa3 => "[WPA3][SAE]",
         Security::Open => "[Open]",
+        Security::Wpa2Enterprise => "[WPA2][802.1X]",
+        Security::Wpa3Enterprise => "[WPA3][802.1X]",
     }
 }
 
@@ -57,9 +59,24 @@ pub(in crate::ios) fn clients(e: &mut Env, _: &[String]) -> R {
             list.push((n.id, s.node.name.clone(), s.iface.to_string()));
         }
     }
+    // Vem som är inloggad vet bara accesspunkterna.
+    let enterprise: Vec<(String, String)> = crate::wifi_enterprise::aps(&t)
+        .flat_map(|(n, c)| {
+            c.nets()
+                .iter()
+                .filter(|x| x.security.enterprise())
+                .map(|x| (n.name.clone(), wifi_roam::bss_iface(x.index)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let reads = list
         .iter()
         .map(|(_, name, iface)| wifi::show_argv(name, iface, false))
+        .chain(
+            enterprise
+                .iter()
+                .map(|(ap, iface)| wifi::show_argv(ap, iface, true)),
+        )
         .collect();
     show(reads, move |out| {
         let mut rows = Vec::new();
@@ -90,13 +107,34 @@ pub(in crate::ios) fn clients(e: &mut Env, _: &[String]) -> R {
                 if s.ssid.is_some() { "Run" } else { "Idle" }
             ));
         }
-        Ok(or_none(
+        let mut table = or_none(
             rows,
             &format!(
                 "{:<12} {:<12} {:<24} {:<3} {:<5} {}",
                 "Client", "AP Name", "SSID", "Ch", "RSSI", "State"
             ),
             "% Det finns ingen trådlös dator.",
-        ))
+        );
+        if !enterprise.is_empty() {
+            let mut users = Vec::new();
+            for (i, (ap, _)) in enterprise.iter().enumerate() {
+                for c in wifi::parse_status(get(out, list.len() + i)?).clients {
+                    if let Some(user) = c.user {
+                        let vlan = c.vlan.map_or_else(|| "-".into(), |v| v.to_string());
+                        users.push(format!("{:<12} {:<18} {user:<20} {vlan}", ap, c.mac));
+                    }
+                }
+            }
+            table.push_str("\n\n");
+            table.push_str(&or_none(
+                users,
+                &format!(
+                    "{:<12} {:<18} {:<20} {}",
+                    "AP Name", "MAC Address", "User Name", "VLAN"
+                ),
+                "% Ingen är inloggad.",
+            ));
+        }
+        Ok(table)
     })
 }

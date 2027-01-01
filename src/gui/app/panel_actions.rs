@@ -86,6 +86,7 @@ impl App {
                 InspectorAction::OpenPortal => self.portal.open = true,
                 InspectorAction::OpenSiem => self.siem.win.open = true,
                 InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
+                InspectorAction::CaptureCable { link, node } => self.open_wireshark_cable(link, node),
                 InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
                 InspectorAction::ContainerStart(n) => self.ct_start(n),
                 InspectorAction::ContainerStop(n) => self.ct_stop(n),

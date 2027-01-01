@@ -205,6 +205,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         ));
         out.push(format!("interface {}", port.alias()));
         out.extend(port_lines(n, &settings));
+        macsec_lines(link, n.id, out);
         if let Some(g) = group {
             out.push(format!(" channel-group {} mode active", g.0));
         }
@@ -743,6 +744,58 @@ fn ssh_lines(n: &Node, out: &mut Vec<String>) {
     ]);
 }
 
+/// Enhetens nyckelkedjor och MKA-policyer.
+fn mka_lines(n: &Node, out: &mut Vec<String>) {
+    for c in &n.mka.chains {
+        out.push(format!("key chain {} macsec", c.name));
+        if !c.ckn.is_empty() {
+            out.push(format!(" key {}", c.ckn));
+        }
+        if !c.cak.is_empty() {
+            out.push(format!("  key-string {}", c.cak));
+        }
+        out.push("!".into());
+    }
+    for p in &n.mka.policies {
+        out.push(format!("mka policy {}", p.name));
+        out.push(format!(" macsec-cipher-suite {}", p.cipher.name()));
+        if p.replay {
+            out.push(format!(" replay-protection window-size {}", p.window));
+        } else {
+            out.push(" no replay-protection".into());
+        }
+        if !p.encrypt {
+            out.push(" integrity-only".into());
+        }
+        out.push("!".into());
+    }
+}
+
+/// MACsec på kabeln vid porten.
+fn macsec_lines(l: &crate::model::Link, node: NodeId, out: &mut Vec<String>) {
+    let Some(m) = &l.macsec else { return };
+    out.push(" macsec".into());
+    if m.cipher != crate::macsec::Cipher::Aes128 {
+        out.push(format!(" macsec cipher-suite {}", m.cipher.name()));
+    }
+    if !m.encrypt {
+        out.push(" no macsec encrypt".into());
+    }
+    if !m.replay {
+        out.push(" no macsec replay-protection".into());
+    } else if m.window > 0 {
+        out.push(format!(" macsec replay-protection window-size {}", m.window));
+    }
+    let key = if l.a.node != node && !m.cak_b.is_empty() {
+        &m.cak_b
+    } else {
+        &m.cak
+    };
+    if !key.is_empty() {
+        out.push(format!(" mka pre-shared-key ckn {} cak {key}", m.name()));
+    }
+}
+
 /// Enhetens inställningar som kommandon.
 pub fn running_config(t: &Topology, node: NodeId) -> String {
     let mut masked = t.clone();
@@ -764,6 +817,7 @@ pub fn running_config(t: &Topology, node: NodeId) -> String {
     if n.lldp {
         out.extend(["lldp run".into(), "!".into()]);
     }
+    mka_lines(n, &mut out);
     if n.kind.is_switch() {
         switch(&masked, n, &mut out);
     } else {

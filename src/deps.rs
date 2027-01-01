@@ -382,7 +382,7 @@ static TOOLS: [Tool; 74] = [
     tool(
         "wpa_supplicant",
         "wpasupplicant",
-        "loggar in datorer med 802.1X",
+        "loggar in datorer med 802.1X och förhandlar MACsec-nycklar",
         false,
     ),
     tool(

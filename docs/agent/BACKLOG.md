@@ -1524,8 +1524,15 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Riktigt test `tests/real_hsrp.rs` kört på 6.8 och 7.0. Gränser: ingen MD5, ingen IPv6, visas inte på ritningen.
 - [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
 - [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
-- [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
-- [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+- [x] MACsec: krypterade länkar mellan switchar och routrar.
+  Klart: kabelinställning (CAK/CKN, kryptera eller signera, GCM-AES-128 med MKA, 256 med fasta nycklar,
+  replay-skydd), kommandorad, MCP, inspektor, mallen `macsec`. Inte på bond, trådlöst, VM, container,
+  befintligt gränssnitt, delade datorer eller 802.1X-portar. `tests/real_macsec.rs` körd på 6.8 och 7.0.
+- [x] WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+  Klart: skydd per SSID, PEAP-MSCHAPv2, datorn kontrollerar serverns certifikat från labbets CA, VLAN
+  per konto, inloggade i inspektorn och `show wireless client summary`, roaming med ny inloggning,
+  mallen `wifi-foretag`. Inte EAP-TLS, 192-bitarsläget, 802.11r eller server på annan dator.
+  `tests/real_wifi_enterprise.rs` körd på 6.8 och 7.0.
 - [x] Webbrandvägg (WAF) framför en webbserver.
   Klart: tjänsten Webbrandvägg (nginx med ModSecurity och CRS) med lägena Upptäck och Blockera, egna regler ur en fast lista, händelselogg till syslog och SIEM, Prova, mallen waf och övningen sak-4. Begränsningar: HTTP mot servrarna bakom, ändrad inställning startar om tjänsten, regel 920350 alltid av, händelselistan och provtabellen är inte sedda med data på skärm. tests/real_waf.rs körd på 6.8 och 7.0.
 - [x] Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.

@@ -78,6 +78,18 @@ pub fn point(t: &Topology, link: LinkId, node: Option<NodeId>) -> Option<Point> 
     }
 }
 
+/// Veth-änden under `node`s MACsec-port: "kabeln", där allt är krypterat.
+pub fn cable_point(t: &Topology, link: LinkId, node: NodeId) -> Option<Point> {
+    let l = t.link(link)?;
+    let end = crate::macsec::ends(t, l).into_iter().find(|e| e.node == node)?;
+    let name = &t.node(node)?.name;
+    Some(Point {
+        label: format!("kabeln vid {name} {} (krypterad)", end.dev),
+        ns: end.ns,
+        iface: end.under,
+    })
+}
+
 /// Fångstpunkt för ett gränssnitt på en nod (t.ex. ett VLAN-subgränssnitt `eth0.10`).
 pub fn iface_point(t: &Topology, node: NodeId, iface: &str) -> Option<Point> {
     let n = t.node(node)?;

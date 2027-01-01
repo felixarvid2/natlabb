@@ -519,6 +519,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, file, _] if *script == crate::macsec::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, &format!("{dir}/{file}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::macsec::start_script() || *script == crate::macsec::wait_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("macsec {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::macsec::stop_script(),
+                crate::macsec::STOP_NAME,
+                dir,
+                "all",
+            ]));
+        }
+        ["sh", "-c", script, _, dir, _] if *script == crate::macsec::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("macsec {dir}"), None));
+            i.effect = Effect::Delete;
+        }
         [exe, crate::wifi::COMMAND, action @ ("add" | "del"), phy] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("radiokort {phy}"), None));
             if *action == "add" {

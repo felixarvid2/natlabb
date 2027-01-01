@@ -73,6 +73,7 @@ pub mod layout;
 pub mod ldap;
 pub mod lldp;
 pub mod machines;
+pub mod macsec;
 pub mod mail;
 pub mod matvarden;
 pub mod mcast;
@@ -145,6 +146,7 @@ pub mod vrrp;
 pub mod wan;
 pub mod webcert;
 pub mod wifi;
+pub mod wifi_enterprise;
 pub mod wifi_roam;
 pub mod zerotrust;
 

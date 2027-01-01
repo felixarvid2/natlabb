@@ -1656,7 +1656,20 @@ Alla radiokort i en grupp skapas i den första accesspunktens namnrymd, så dato
 
 `show wlan summary` och `show wireless client summary` i kommandoraden visar näten och var datorerna är. Mallen **Trådlöst kontor: roaming och gästnät** (`natlabb template tradlost-kontor`) har två accesspunkter med ett kontorsnät i VLAN 10 och ett gästnät i VLAN 20 som bara når internet.
 
-Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktiga test i `tests/real_wifi.rs` och `tests/real_wifi_roaming.rs`.
+Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktiga test i `tests/real_wifi.rs` och `tests/real_wifi_roaming.rs`.
+
+### WPA2- och WPA3-Enterprise
+
+Välj skyddet **WPA2-Enterprise** eller **WPA3-Enterprise** på ett SSID så loggar var och en in med eget konto mot en RADIUS-server i labbet (PEAP med MSCHAPv2, samma konton som för 802.1X). Accesspunkten får en egen adress på bryggan (**AP-adress**, i samma nät som servern, otaggat), serverns adress och den delade hemligheten; den läggs själv till som klient på servern. På datorns trådlösa länk anger du användarnamn och kontots lösenord. Mallen **Trådlöst på företaget: konto och VLAN** visar det med två accesspunkter.
+
+- Har kontot ett VLAN på RADIUS-servern hamnar datorn i det, annars i nätets eget VLAN. Kabeln till switchen bär VLAN:en taggade.
+- Servern får ett certifikat från labbets CA med namnet `radius.natlabb`. Datorn kontrollerar både utfärdaren och namnet, och det går inte att stänga av: utan kontrollen kan en accesspunkt med samma nätnamn ta emot inloggningen.
+- WPA2-Enterprise använder nyckelhanteringen WPA-EAP, WPA3-Enterprise använder SHA-256 (WPA-EAP-SHA256) med obligatorisk PMF. 192-bitarsläget och EAP-TLS (certifikat för användarna) finns inte.
+- Vem som är inloggad på vilken accesspunkt, och i vilket VLAN, syns i accesspunktens panel och med `show wireless client summary`.
+- Att byta accesspunkt ger en ny inloggning; snabb övergång (802.11r) finns inte för Enterprise.
+- RADIUS-servern måste ligga på samma dator som accesspunkten. Datorernas VLAN ändras först vid nästa inloggning eller bygge.
+
+En AI-assistent sätter `ap.security` till `wpa2-enterprise` eller `wpa3-enterprise` med `ap.radius`, och `set_interface` med `wifi_user` och `wifi_password`. Riktigt test i `tests/real_wifi_enterprise.rs`.
 
 ## PPPoE (uppringning mot en leverantör)
 
@@ -2214,6 +2227,41 @@ Gränser:
 
 Riktigt test i `tests/real_natatkomst.rs`.
 
+## MACsec
+
+En kabel mellan datorer, routrar, värdar och switchar kan krypteras med **MACsec** (IEEE 802.1AE): välj kabeln och kryssa **Kryptera med MACsec**. Mallen **MACsec – krypterade kablar** har en krypterad trunk mellan två switchar och en krypterad länk mellan två routrar.
+
+- **Nyckeln** (CAK, 32 eller 64 hexsiffror) och dess namn (CKN) är labbhemligheter. Tomt fält ger en fast labbnyckel. **Annan nyckel i B-änden** ger olika nycklar och därmed ingen trafik.
+- **GCM-AES-128** förhandlar nycklarna med MKA (`wpa_supplicant`). **GCM-AES-256** har fasta nycklar räknade ur CAK, eftersom Ubuntus `wpa_supplicant` bara delar ut 128-bitarsnycklar; de byts inte under körning.
+- **Kryptera** eller bara signera, och **replay-skydd** med fönster.
+- MACsec lägger till 32 byte per ram: en routad port får MTU 1468, en bryggport behåller 1500 och kabeln får 32 byte mer.
+- I nätet får porten sitt vanliga namn (`macsec`-enheten), och veth-änden under den heter `nlms<länk>a`/`b`. Wireshark på porten visar klartext; **Visa kabeln** (under kabeln i inspektorn) visar de krypterade ramarna.
+
+Kommandoraden:
+
+```
+key chain kedja macsec
+ key 4e41544c4142
+  key-string 00112233445566778899aabbccddeeff
+interface GigabitEthernet0/1
+ macsec
+ mka pre-shared-key key-chain kedja
+show macsec summary
+show mka sessions
+```
+
+`mka policy NAMN` (chiffer, replay-fönster, bara signering), `mka pre-shared-key ckn <ckn> cak <cak>` och `macsec encrypt` / `no macsec encrypt` finns också. Byte av nyckel med MKA startar bara om förhandlingen; av/på, chiffer och fasta nycklar bygger om kabeln.
+
+Gränser:
+
+- Inte på trådlösa länkar, länkaggregat, virtuella maskiner, containrar, "Befintligt gränssnitt", kablar mellan två datorer i ett delat labb eller kablar med 802.1X.
+- Nyckelfilerna ligger i `/run/natlabb/macsec` (bara root). De skickas till skriptet som skriver dem som base64 i ett argument, precis som de andra labbhemligheterna.
+- MKA:s hälsningar (EAPOL) går okrypterade på kabeln, som i verkligheten.
+- En port utan säker kanal släpper inget igenom. Statiska rutter som försvinner när porten stängs läggs tillbaka av en vakt.
+- Export till Ansible och containerlab tar inte med MACsec, och **Hämta in från datorn** känner inte igen det.
+
+Riktigt test i `tests/real_macsec.rs`.
+
 ## Mallar
 
 Under **Arkiv → Mallar** finns färdiga nät:
@@ -2429,6 +2477,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
 | `show vlan [brief]` | >, # | switch | VLAN och deras portar |
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
+| `show macsec summary` | >, # | båda | MACsec-portarna, chiffer och räknare |
+| `show mka sessions` | >, # | båda | Nyckelförhandlingen på MACsec-portarna |
 | `show wlan summary` | >, # | båda | Labbets trådlösa nät |
 | `show wireless client summary` | >, # | båda | Trådlösa datorer och deras accesspunkt |
 | `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
@@ -2478,6 +2528,28 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show port-security` | >, # | switch | Portar med port security |
 | `show authentication sessions [interface <if>]` | >, # | switch | Vem som är inloggad på portarna |
 | `show dot1x all` | >, # | switch | Portarna med 802.1X |
+| `key chain <name> macsec` | config | båda | Nyckelkedja för MACsec |
+| `no key chain <name>` | config | båda | Ta bort nyckelkedjan |
+| `key <name>` | config-keychain | båda | Nyckelns namn (CKN, hex) |
+| `key-string <name>` | config-keychain | båda | Nyckeln (CAK, 32 eller 64 hex) |
+| `mka policy <name>` | config | båda | MKA-policy |
+| `no mka policy <name>` | config | båda | Ta bort MKA-policyn |
+| `macsec-cipher-suite {gcm-aes-128\|gcm-aes-256}` | config-mka-policy | båda | Chiffer (256 ger fasta nycklar) |
+| `replay-protection window-size <num>` | config-mka-policy | båda | Replay-skydd |
+| `no replay-protection` | config-mka-policy | båda | Inget replay-skydd |
+| `integrity-only` | config-mka-policy | båda | Signera utan att kryptera |
+| `no integrity-only` | config-mka-policy | båda | Kryptera |
+| `macsec` | config-if | båda | MACsec på kabeln |
+| `no macsec` | config-if | båda | Ingen MACsec |
+| `macsec encrypt` | config-if | båda | Kryptera ramarna |
+| `no macsec encrypt` | config-if | båda | Bara signera |
+| `macsec cipher-suite {gcm-aes-128\|gcm-aes-256}` | config-if | båda | Chiffer |
+| `macsec replay-protection window-size <num>` | config-if | båda | Replay-skydd |
+| `no macsec replay-protection` | config-if | båda | Inget replay-skydd |
+| `mka policy <name>` | config-if | båda | Använd MKA-policyn |
+| `mka pre-shared-key key-chain <name>` | config-if | båda | Nyckel ur en nyckelkedja |
+| `mka pre-shared-key ckn <name> cak <name>` | config-if | båda | Nyckel för den här änden |
+| `no mka pre-shared-key` | config-if | båda | Ta bort portens nyckel |
 | `hostname <name>` | config | båda | Byt namn på enheten |
 | `interface <if>` | config | båda | Ställ in ett gränssnitt |
 | `vlan <num>` | config | switch | VLAN (finns när en port använder det) |

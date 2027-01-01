@@ -3940,3 +3940,62 @@ pub(super) fn container_section(
         }
     });
 }
+
+/// MACsec på kabelns ändar just nu, i ett byggt nät.
+pub(super) fn macsec_status(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(l) = topo.link(id) else { return };
+    let ends = crate::macsec::ends(topo, l);
+    if !info.applied || ends.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(tr("Läge just nu")).italics());
+    for e in ends {
+        let key = format!("macsec:{}", e.dir);
+        want(
+            actions,
+            key.clone(),
+            crate::macsec::show_argv(e.ns.as_deref(), &e.dir, &e.under, &e.dev),
+            3_000,
+        );
+        let name = topo.node(e.node).map_or("?", |n| n.name.as_str());
+        let (state, counters) = match info.reads.get(&key) {
+            None => (tr("läser ...").to_string(), None),
+            Some(o) if o.error.is_some() => (tr("gick inte att läsa").to_string(), None),
+            Some(o) => {
+                let s = crate::macsec::parse_status(&o.text);
+                let state = if s.secured {
+                    tr("säker kanal")
+                } else {
+                    tr("ingen säker kanal")
+                };
+                let counters = format!(
+                    "{} skyddade, {} godkända, {} kastade",
+                    s.out_protected, s.in_ok, s.in_dropped
+                );
+                (state.to_string(), Some(counters))
+            }
+        };
+        ui.weak(format!("{name} {}: {state}", e.dev));
+        if let Some(c) = counters {
+            ui.weak(trf(c));
+        }
+        let tip = tr("Öppnar Wireshark på veth-änden, där ramarna är krypterade.");
+        if ui
+            .button(trf(format!("Visa kabeln från {name}")))
+            .on_hover_text(tip)
+            .clicked()
+        {
+            actions.push(InspectorAction::CaptureCable {
+                link: id,
+                node: e.node,
+            });
+        }
+    }
+}

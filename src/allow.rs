@@ -929,6 +929,7 @@ const LINK_TYPES: &[&str] = &[
     "bridge_slave",
     "bond_slave",
     "gre",
+    "macsec",
 ];
 
 fn ip(ctx: Ctx, args: &[String]) -> R {
@@ -2645,6 +2646,8 @@ fn rm(args: &[String]) -> R {
                     || crate::nat64::dir_ok(d)
                     || d == crate::wifi::RUN_DIR
                     || crate::wifi::dir_ok(d)
+                    || d == crate::macsec::RUN_DIR
+                    || crate::macsec::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::kryptdns::dir_ok(d)
@@ -3145,6 +3148,12 @@ enum Script {
     WifiSta,
     WifiStop,
     WifiShow,
+    MacsecSetup,
+    MacsecStart,
+    MacsecApply,
+    MacsecWait,
+    MacsecStop,
+    MacsecShow,
     WifiStaRoam,
     WifiRoam,
     Pcap,
@@ -3581,6 +3590,12 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::wifi::sta_script(), Script::WifiSta),
             (crate::wifi::stop_script(), Script::WifiStop),
             (crate::wifi::show_script(), Script::WifiShow),
+            (crate::macsec::setup_script(), Script::MacsecSetup),
+            (crate::macsec::start_script(), Script::MacsecStart),
+            (crate::macsec::apply_script(), Script::MacsecApply),
+            (crate::macsec::wait_script(), Script::MacsecWait),
+            (crate::macsec::stop_script(), Script::MacsecStop),
+            (crate::macsec::show_script(), Script::MacsecShow),
             (crate::wifi_roam::start_script(), Script::WifiStaRoam),
             (crate::wifi_roam::roam_script(), Script::WifiRoam),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
@@ -5095,6 +5110,15 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             {
                 base64_ok(data)
             }
+            [n, dir, file, data]
+                if n == crate::wifi::SETUP_NAME
+                    && crate::wifi::dir_ok(dir)
+                    && matches!(file.as_str(), "vlan0" | "vlan1" | "vlan2" | "vlan3")
+                    && crate::services::unbase64(data)
+                        .is_some_and(|t| crate::wifi_enterprise::vlan_file_ok(&t)) =>
+            {
+                base64_ok(data)
+            }
             _ => Err("det trådlösa skriptet tar nodens katalog, filnamn och innehåll".into()),
         },
         // Radiokorten flyttas och får gränssnitt bara inne i en namnrymd;
@@ -5131,6 +5155,69 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 _ => Err("startskriptet tar nodens katalog och gränssnittet".into()),
             }
         }
+        Script::MacsecSetup => match rest {
+            [n, dir, file, content]
+                if n == crate::macsec::SETUP_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && matches!(file.as_str(), "wpa.conf" | "sa.batch") =>
+            {
+                base64_ok(content)?;
+                if crate::macsec::content_ok(dir, file, content) {
+                    Ok(())
+                } else {
+                    Err(format!("{file} är inte den som planen skriver"))
+                }
+            }
+            _ => Err("MACsec-skriptet tar ändens katalog, filen och innehållet".into()),
+        },
+        Script::MacsecStart => match rest {
+            [n, dir, under]
+                if n == crate::macsec::START_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && crate::macsec::underlay_ok(under) =>
+            {
+                Ok(())
+            }
+            _ => Err("MACsec-startskriptet tar ändens katalog och veth-änden".into()),
+        },
+        Script::MacsecApply => match rest {
+            [n, dir] if n == crate::macsec::APPLY_NAME && crate::macsec::dir_ok(dir) => Ok(()),
+            _ => Err("MACsec-nycklarna tar ändens katalog".into()),
+        },
+        Script::MacsecWait => match rest {
+            [n, dir, under, dev, secs, watch]
+                if n == crate::macsec::WAIT_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && crate::macsec::underlay_ok(under)
+                    && is_num(secs)
+                    && secs.len() <= 2
+                    && matches!(watch.as_str(), "watch" | "nowatch") =>
+            {
+                need_name("Gränssnittet", dev)?;
+                protect(ctx, dev, "MACsec")
+            }
+            _ => Err("MACsec-väntan tar katalogen, veth-änden, porten, sekunder och watch".into()),
+        },
+        Script::MacsecStop => match rest {
+            [n, dir, what]
+                if n == crate::macsec::STOP_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && matches!(what.as_str(), "all" | "wpa") =>
+            {
+                Ok(())
+            }
+            _ => Err("MACsec-stoppskriptet tar ändens katalog och all eller wpa".into()),
+        },
+        Script::MacsecShow => match rest {
+            [n, dir, under, dev]
+                if n == crate::macsec::SHOW_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && crate::macsec::underlay_ok(under) =>
+            {
+                need_name("Gränssnittet", dev)
+            }
+            _ => Err("MACsec-lägesskriptet tar katalogen, veth-änden och porten".into()),
+        },
         Script::WifiStop => match rest {
             [n, dir] if n == crate::wifi::STOP_NAME && crate::wifi::dir_ok(dir) => Ok(()),
             _ => Err("det trådlösa stoppskriptet tar nodens katalog".into()),

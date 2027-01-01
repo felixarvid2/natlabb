@@ -49,7 +49,7 @@ fn en_accesspunkt_utan_grupp_far_samma_konfiguration_som_forr() {
         name: "ap1".into(),
         ..lab().nodes[0].clone()
     };
-    let conf = wifi::hostapd_conf(&n, &ApConfig::default());
+    let conf = wifi::hostapd_conf(&n, &ApConfig::default(), false);
     assert!(
         !conf.contains("bssid") && !conf.contains("bss=") && !conf.contains("FT"),
         "{conf}"
@@ -78,7 +78,7 @@ fn tva_natnamn_far_var_sin_brygga_och_gruppen_delar_radiokort() {
     }
     let ap = id(&t, "ap2");
     let c = wifi::ap(t.node(ap).unwrap()).unwrap();
-    let conf = wifi::hostapd_conf(t.node(ap).unwrap(), c);
+    let conf = wifi::hostapd_conf(t.node(ap).unwrap(), c, false);
     assert!(conf.contains("bss=wlan0_1\nbridge=wlanbr20\n"), "{conf}");
     assert!(conf.contains(&format!("bssid={}\n", bssid("ap2", 1))), "{conf}");
     assert_eq!(conf.matches("ap_isolate=1").count(), 1, "{conf}");
@@ -106,7 +106,7 @@ fn snabb_overgang_skrivs_i_bada_konfigurationerna() {
     config(&mut t, "ap2").extra[0].security = Security::Wpa3;
     let ap = id(&t, "ap1");
     let c = wifi::ap(t.node(ap).unwrap()).unwrap();
-    let conf = wifi::hostapd_conf(t.node(ap).unwrap(), c);
+    let conf = wifi::hostapd_conf(t.node(ap).unwrap(), c, false);
     for want in [
         "wpa_key_mgmt=WPA-PSK FT-PSK",
         "wpa_key_mgmt=SAE FT-SAE",

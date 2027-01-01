@@ -1911,6 +1911,9 @@ pub struct Node {
     /// Datorn noden ligger på (`Topology::machines`). `None` = den här.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<u32>,
+    /// Nyckelkedjor och MKA-policyer för MACsec, se `crate::macsec`.
+    #[serde(default, skip_serializing_if = "crate::macsec::Mka::is_empty")]
+    pub mka: crate::macsec::Mka,
 }
 
 /// SSH till kommandoraden: avstängt tills `enabled` sätts, och bara för
@@ -3023,6 +3026,9 @@ pub struct Link {
     /// Gruppen mot två switchar (MLAG) som kabeln ingår i, se `crate::bond`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mlag: Option<u32>,
+    /// MACsec på kabeln, se `crate::macsec`. `None` = okrypterad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macsec: Option<crate::macsec::Macsec>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3388,6 +3394,7 @@ impl Topology {
                 ContainerConfig::default()
             },
             machine: None,
+            mka: Default::default(),
         });
         id
     }
@@ -3465,6 +3472,7 @@ impl Topology {
             netem: None,
             bond,
             mlag,
+            macsec: None,
             a: Endpoint {
                 node: a,
                 iface: Iface {
