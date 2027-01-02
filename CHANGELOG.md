@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.15.0
 
 - **Skyddade labbfiler:** kryptera labbet med ett lösenord (Arkiv, Skydda med lösenord), eller spara en kopia utan hemligheter att dela med andra. Även ögonblicksbilder och det sparade byggda nätet krypteras. `natlabb skydda`, `oppna-skydd`, `utan-hemligheter` och `--losenordsfil`. Nya labbfiler med lösenord kan bara läsas av ägaren.
 - **Lösenord i processlistan:** tjänsternas konfiguration skickas inte längre på kommandoraden när nätet byggs, så andra användare på datorn kan inte läsa den. Journalen sparar den inte heller. Undantaget är Kubernetes-klustrets token.
