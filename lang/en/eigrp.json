@@ -94,5 +94,6 @@
   "Även dyrare vägar": "More expensive paths too",
   "Även dyrare vägar upp till så många gånger den bästa.": "More expensive paths too, up to this many times the best one.",
   "EIGRP ny: {new}": "EIGRP new: {new}",
-  "Passivt": "Passive"
+  "Passivt": "Passive",
+  "% Det används bara av EIGRP här; skriv router eigrp AS först. Verklig bandbredd sätts med speed eller på kabeln.": "% Only EIGRP uses this here; type router eigrp AS first. Real bandwidth is set with speed or on the cable."
 }

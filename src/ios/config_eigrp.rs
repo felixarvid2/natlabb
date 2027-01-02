@@ -164,6 +164,12 @@ pub(crate) fn maximum_paths(e: &mut Env, w: &[String]) -> R {
 /// Gränssnittets värden. Kommandot kan skrivas före `router eigrp` på
 /// Cisco; här måste EIGRP vara påslaget.
 fn iface(e: &mut Env, f: impl FnOnce(&mut crate::eigrp::EigrpIface)) -> R {
+    if e.node().ns.eigrp.is_none() {
+        return Err(
+            "% Det används bara av EIGRP här; skriv router eigrp AS först. Verklig bandbredd sätts med speed eller på kabeln."
+                .into(),
+        );
+    }
     let name = current(e)?;
     change(e, |s| {
         f(s.iface_mut(&name));

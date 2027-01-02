@@ -538,3 +538,28 @@ fn natverk_och_kontroll() {
     assert!(!dir_ok("/run/natlabb/eigrp/.."));
     assert!(dir_ok("/run/natlabb/eigrp/r1"));
 }
+
+#[test]
+fn problemen_namner_det_som_hindrar_grannskap() {
+    let t = (crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "eigrp")
+        .unwrap()
+        .build)();
+    assert_eq!(crate::eigrp::problems(&t), Vec::new());
+    let with = |f: &dyn Fn(&mut Eigrp)| {
+        let mut t = t.clone();
+        let r2 = t.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        f(r2.ns.eigrp.as_mut().unwrap());
+        crate::eigrp::problems(&t)
+            .into_iter()
+            .map(|p| p.1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(with(&|e| e.asn = 20).contains("olika EIGRP-AS"));
+    assert!(with(&|e| e.k = Some([1, 1, 1, 0, 0])).contains("olika K-värden"));
+    assert!(with(&|e| e.passive = vec!["eth1".into(), "eth2".into()]).contains("inget gemensamt nät"));
+    assert!(with(&|e| e.networks.clear()).contains("inget nät"));
+    assert!(with(&|e| e.passive = vec!["eth9".into()]).contains("inte finns"));
+}

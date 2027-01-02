@@ -1173,13 +1173,16 @@ impl<'a> Builder<'a> {
             lines.push(extra("no switchport trunk native vlan".into()));
         }
         let (shown, no, dhcp) = (i.shown.clone(), i.no, i.dhcp);
+        let d_eigrp = d.global("router eigrp ");
         s.mode = Mode::Config;
         if let Err(why) = self.run(s, &format!("interface {name}")) {
             self.skip(dev, no, &format!("interface {shown}"), &why);
             return;
         }
         for l in lines {
-            if l.text.starts_with("ip ospf hello-interval ") {
+            if l.text.starts_with("ip ospf hello-interval ")
+                || (d_eigrp && eigrp_line(&l.text))
+            {
                 continue;
             }
             let text = self.translate(dev, node, &l.text);
@@ -1308,6 +1311,7 @@ impl<'a> Builder<'a> {
                     self.block(dev, node, b, &mut s);
                 }
             }
+            self.eigrp_interfaces(dev, node, &mut s);
             s.mode = Mode::Config;
             let ctx = Context {
                 topo: &self.t,
@@ -1338,6 +1342,35 @@ impl<'a> Builder<'a> {
                     {
                         b.router_id = lo.to_string();
                     }
+                }
+            }
+        }
+    }
+
+    /// Gränssnittens EIGRP-rader går först att köra när `router eigrp` är
+    /// inläst.
+    fn eigrp_interfaces(&mut self, dev: usize, node: NodeId, s: &mut Session) {
+        if self.t.node(node).is_none_or(|n| n.ns.eigrp.is_none()) {
+            return;
+        }
+        let todo: Vec<(String, Vec<Line>)> = self.devs[dev]
+            .ifs
+            .iter()
+            .filter_map(|i| {
+                let lines: Vec<Line> = i.lines.iter().filter(|l| eigrp_line(&l.text)).cloned().collect();
+                let name = self.name_on(dev, node, &i.canon)?;
+                (!lines.is_empty()).then_some((name, lines))
+            })
+            .collect();
+        for (name, lines) in todo {
+            s.mode = Mode::Config;
+            if self.run(s, &format!("interface {name}")).is_err() {
+                continue;
+            }
+            for l in lines {
+                let text = self.translate(dev, node, &l.text);
+                if let Err(why) = self.run(s, &text) {
+                    self.skip(dev, l.no, &l.text, &why);
                 }
             }
         }
@@ -1719,4 +1752,11 @@ pub(super) fn build(
         topo: b.t,
         report: b.report,
     }
+}
+
+/// Gränssnittsrader som hör till EIGRP.
+fn eigrp_line(l: &str) -> bool {
+    ["ip hello-interval eigrp ", "ip hold-time eigrp ", "delay ", "bandwidth "]
+        .iter()
+        .any(|p| l.starts_with(p))
 }

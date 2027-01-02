@@ -147,9 +147,9 @@ fn rutterna_lars_in_och_kopplas_om() {
 
     // Länken tystnar utan att gränssnittet går ner: hold-tiden (6 s) avgör.
     let tyst = "table inet tyst { \
-        chain in { type filter hook input priority 0; iifname \"eth2\" drop; }; \
-        chain fwd { type filter hook forward priority 0; iifname \"eth2\" drop; oifname \"eth2\" drop; }; \
-        chain out { type filter hook output priority 0; oifname \"eth2\" drop; }; }";
+        chain c1 { type filter hook input priority 0; iifname \"eth2\" drop; }; \
+        chain c2 { type filter hook forward priority 0; iifname \"eth2\" drop; oifname \"eth2\" drop; }; \
+        chain c3 { type filter hook output priority 0; oifname \"eth2\" drop; }; }";
     let o = ns("eigr1", &["nft", tyst]);
     assert!(o.ok, "{}", o.text());
     rerouted("omkoppling när länken tystnar", 30);

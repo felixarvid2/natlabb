@@ -481,3 +481,32 @@ fn natatkomst_pa_portar_foljer_med() {
     assert!(nac.mab);
     assert_eq!((nac.guest_vlan, nac.fail_vlan), (Some(99), Some(98)));
 }
+
+#[test]
+fn eigrp_foljer_med_med_granssnittens_varden() {
+    let dir = std::env::temp_dir().join(format!("natlabb-eigrp-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("r1.txt");
+    std::fs::write(
+        &file,
+        "hostname r1\n!\ninterface GigabitEthernet0/0\n ip address 10.0.12.1 255.255.255.252\n \
+         delay 100\n bandwidth 1000\n ip hello-interval eigrp 10 2\n ip hold-time eigrp 10 6\n!\n\
+         interface GigabitEthernet0/1\n ip address 10.1.0.1 255.255.255.0\n!\n\
+         router eigrp 10\n network 10.0.0.0\n passive-interface GigabitEthernet0/1\n \
+         eigrp router-id 1.1.1.1\n no auto-summary\n redistribute static\n!\nend\n",
+    )
+    .unwrap();
+    let got = load(std::slice::from_ref(&file));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let got = got.unwrap();
+    let e = node(&got.topo, "r1")
+        .ns
+        .eigrp
+        .clone()
+        .unwrap_or_else(|| panic!("ingen EIGRP: {:?}", got.report.lines()));
+    assert_eq!((e.asn, e.router_id.as_str()), (10, "1.1.1.1"));
+    assert_eq!(e.networks, ["10.0.0.0"]);
+    assert_eq!((e.passive.len(), e.redistribute_static), (1, true), "{e:?}");
+    let i = e.ifaces.first().unwrap_or_else(|| panic!("{:?}", got.report.lines()));
+    assert_eq!((i.delay, i.bandwidth, i.hello, i.hold), (100, 1000, 2, 6));
+}

@@ -1035,3 +1035,11 @@ fn eigrp_stalls_in_och_syns_i_running_config() {
     c.ok("no router eigrp 10\nend");
     assert_eq!(c.t.node(r).unwrap().ns.eigrp, None);
 }
+
+#[test]
+fn eigrp_raderna_kravs_i_ratt_ordning() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nint gi0/1");
+    assert!(c.run("delay 10").contains("EIGRP"));
+    assert!(c.run("bandwidth 100").contains("EIGRP"));
+}
