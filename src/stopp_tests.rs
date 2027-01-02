@@ -3,6 +3,7 @@
 //! avslutas sedan. Startas nästa process däremellan är porten upptagen.
 
 use std::os::unix::fs::symlink;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,12 +21,18 @@ fn stops_fully(name: &str, script: &str, pid_file: &str, args: impl Fn(&Path) ->
     let exe = dir.join("bin").join(name);
     symlink("/bin/sh", &exe).unwrap();
     let pid = dir.join(pid_file);
-    let mut child = Command::new(&exe)
-        .args(["-c", SLOW, name])
-        .arg(&pid)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut cmd = Command::new(&exe);
+    cmd.args(["-c", SLOW, name]).arg(&pid).stdin(Stdio::null());
+    // Körs testerna med `&` från ett skript är SIGINT ignorerad, och ett skal
+    // kan inte fånga en signal som var ignorerad när det startade.
+    // SAFETY: `signal` är tillåten mellan fork och exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     while !pid.exists() {
         assert!(Instant::now() < end, "{name} startade inte");
