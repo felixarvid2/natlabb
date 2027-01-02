@@ -178,6 +178,19 @@ impl Eigrp {
         &mut self.ifaces[i]
     }
 
+    /// Faller någon av adresserna (`a.b.c.d/len`) inom ett `network`?
+    pub fn covers(&self, addrs: &[String]) -> bool {
+        let nets: Vec<(Ipv4Addr, Ipv4Addr)> =
+            self.networks.iter().filter_map(|n| parse_network(n)).collect();
+        addrs
+            .iter()
+            .filter_map(|a| a.split('/').next()?.trim().parse::<Ipv4Addr>().ok())
+            .any(|ip| {
+                nets.iter()
+                    .any(|(a, w)| u32::from(ip) & !u32::from(*w) == u32::from(*a) & !u32::from(*w))
+            })
+    }
+
     pub fn is_passive(&self, iface: &str) -> bool {
         self.passive.iter().any(|p| p.trim() == iface)
     }
@@ -342,10 +355,16 @@ pub fn settings(t: &Topology, n: &Node) -> Option<router::Settings> {
             name,
         }
     };
+    // Gränssnitt i en VRF ligger i en annan tabell: de tas inte med.
+    let vrf: Vec<String> = crate::vrf::ifaces(t, n)
+        .into_iter()
+        .map(|x| x.0)
+        .filter(|x| !crate::vrf::of_iface(t, n, x).is_empty())
+        .collect();
     let mut names: Vec<String> = interfaces(t, n)
         .into_iter()
         .map(|x| x.0)
-        .filter(|x| iface_name_ok(x))
+        .filter(|x| iface_name_ok(x) && !vrf.contains(x))
         .collect();
     names.push("lo".into());
     names.dedup();

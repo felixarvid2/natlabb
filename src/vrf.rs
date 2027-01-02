@@ -420,6 +420,14 @@ fn node_problems(t: &Topology, n: &Node, out: &mut Vec<Issue>) {
     if n.ns.vrrp.iter().any(|v| in_vrf(&v.iface)) {
         push(false, unsupported(n, "VRRP"));
     }
+    // EIGRP körs bara i huvudtabellen: gränssnitten i VRF:er tas inte med.
+    if let Some(e) = &n.ns.eigrp
+        && ifaces
+            .iter()
+            .any(|x| !effective(n, &x.1).is_empty() && e.covers(&x.2))
+    {
+        push(false, unsupported(n, "EIGRP"));
+    }
     if n.ns.hsrp.iter().any(|g| in_vrf(&g.iface)) {
         push(false, unsupported(n, "HSRP"));
     }
