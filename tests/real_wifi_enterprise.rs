@@ -220,8 +220,14 @@ fn datorn_nekar_en_server_med_fel_certifikat() {
             .iter()
             .any(|l| l.contains("CTRL-EVENT-EAP-TLS-CERT-ERROR"))
     });
-    assert_eq!(status("weanna", false).ssid, None, "{}", diag());
-    assert!(address("weanna").is_empty(), "{}", diag());
+    // Datorn försöker om och om igen, men kommer aldrig in.
+    for _ in 0..10 {
+        assert_eq!(status("weanna", false).ssid, None, "{}", diag());
+        let ap = status("weap1", true).clients;
+        assert!(ap.iter().all(|c| !c.authorized && c.user.is_none()), "{}", diag());
+        assert!(address("weanna").is_empty(), "{}", diag());
+        std::thread::sleep(Duration::from_millis(500));
+    }
 
     lab_.apply_diff(&bad, &good);
     wait_for("rätt certifikat släpper in datorn", 150, || {

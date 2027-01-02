@@ -667,6 +667,8 @@ if [ "$3" = ap ]; then
         sed -n 's/^\([0-9a-f:]\{17\}\)$/sta \1/p;s/^dot1xAuthSessionUserName=/user /p;s/^vlan_id=/vlan /p'
 else
     iw dev "$2" link 2>/dev/null || true
+    # Radion är kopplad redan innan inloggningen är klar.
+    iw dev "$2" station dump 2>/dev/null | grep 'authorized:'
 fi
 echo "--- logg ---"
 tail -n 300 "$d/log" 2>/dev/null || true
@@ -822,6 +824,7 @@ pub fn parse_status(out: &str) -> Status {
         ..Status::default()
     };
     let mut connected = false;
+    let mut logged_in = true;
     let mut current = None;
     for l in lines.by_ref() {
         if l == "--- logg ---" {
@@ -865,14 +868,20 @@ pub fn parse_status(out: &str) -> Status {
                 Some(c) => c.signal = dbm(v),
                 None => s.signal = dbm(v),
             }
-        } else if let Some(v) = t.strip_prefix("authorized:")
-            && let Some(c) = s.clients.last_mut()
-        {
-            c.authorized = v.trim() == "yes";
+        } else if let Some(v) = t.strip_prefix("authorized:") {
+            let yes = v.trim() == "yes";
+            match s.clients.last_mut() {
+                Some(c) => c.authorized = yes,
+                None => logged_in = yes,
+            }
         }
     }
-    if !connected {
-        s.ssid = None;
+    // Den som inte har kommit in är varken ansluten eller inloggad.
+    if !connected || !logged_in {
+        (s.ssid, s.bssid, s.signal) = (None, None, None);
+    }
+    for c in s.clients.iter_mut().filter(|c| !c.authorized) {
+        (c.user, c.vlan) = (None, None);
     }
     s.log = lines.map(String::from).collect();
     s
@@ -1406,5 +1415,11 @@ mod tests {
         );
         assert_eq!((sta.ssid.as_deref(), sta.signal), (Some("natlabb"), Some(-30)));
         assert_eq!(parse_status("stoppad\nNot connected.\n").ssid, None);
+        // Kopplad till accesspunkten men inte inloggad.
+        let link = "kör\nConnected to 02:00:00:00:00:00 (on wlan0)\n\tSSID: natlabb\n\tsignal: -30 dBm\n";
+        let waiting = parse_status(&format!("{link}\tauthorized:\tno\n--- logg ---\n"));
+        assert_eq!((waiting.ssid, waiting.bssid, waiting.signal), (None, None, None));
+        let done = parse_status(&format!("{link}\tauthorized:\tyes\n--- logg ---\n"));
+        assert_eq!(done.ssid.as_deref(), Some("natlabb"));
     }
 }
