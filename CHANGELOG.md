@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.15.1
 
 - Rättat: med Segment Routing över OSPF kunde de andra routrarna sakna etiketten till en router vars routing startats om, i upp till en halvtimme. Då slutade styrda vägar dit att fungera.
 
