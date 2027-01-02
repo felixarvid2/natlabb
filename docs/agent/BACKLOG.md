@@ -1524,7 +1524,12 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Webbrandvägg (WAF) framför en webbserver.
 - [ ] (claimed: claude) Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
 - [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
-- [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
+- [x] Active Directory med Samba: domän, inloggning och grupper.
+  Klart: tjänsten och enhetstypen Domänkontrollant (Samba AD DC med egen DNS), användare, grupper och OU:er utan ombyggd domän, datorer som
+  medlemmar med krb5.conf och Prova inloggning (biljett och grupper), Samba-filservern som medlemsserver med winbind och utdelningar styrda av
+  domängrupper, mallen `ad`. Gränser: en domän per dator, bara IPv4, inga grupprinciper, förtroenden eller flera DC, ingen PAM-inloggning eller
+  maskinkonto för datorerna, ingen Windows-klient provad, gruppmedlemskapet i provet läses med NTLM (biljetten med Kerberos).
+  Riktigt test `tests/real_ad.rs` kört och grönt i VM med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
 - [x] Paket för arm64, till exempel för Raspberry Pi.
   Klart: releasen bygger `.deb` för amd64 och arm64 och publicerar båda samtidigt, uppdateringskontrollen väljer rätt, och CI-jobbet
