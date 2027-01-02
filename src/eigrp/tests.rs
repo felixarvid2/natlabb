@@ -563,3 +563,77 @@ fn problemen_namner_det_som_hindrar_grannskap() {
     assert!(with(&|e| e.networks.clear()).contains("inget nät"));
     assert!(with(&|e| e.passive = vec!["eth9".into()]).contains("inte finns"));
 }
+
+/// FRR:s eigrpd använder samma sekvensnummer för en Update till gruppen och
+/// ett Reply till en granne: det andra paketet får inte kastas.
+#[test]
+fn samma_sekvensnummer_med_annat_innehall_behandlas() {
+    let now = std::time::Instant::now();
+    let net = |x: &str| (ip(x), ip("0.0.0.255"));
+    let settings = Settings {
+        asn: 1,
+        router_id: ip("1.1.1.1"),
+        k: DEFAULT_K,
+        variance: 1,
+        maximum_paths: 4,
+        active_time: 60,
+        networks: vec![net("10.0.12.0")],
+        redistribute_connected: false,
+        redistribute_static: false,
+        statics: Vec::new(),
+        interfaces: vec![Interface {
+            name: "eth0".into(),
+            bandwidth: 100_000,
+            delay: 10,
+            hello: 5,
+            hold: 15,
+            passive: false,
+        }],
+    };
+    let mut r = Router::new(settings, 1);
+    r.set_iface(0, true, vec![(ip("10.0.12.1"), 24)], now);
+    let from = ip("10.0.12.2");
+    let mut hello = Packet::new(proto::OPC_HELLO, 1);
+    hello.tlvs.push(Tlv::Parameters {
+        k: [1, 0, 1, 0, 0, 0],
+        hold: 15,
+    });
+    r.receive(0, from, &proto::encode(&hello), now);
+    let seq = r
+        .take_output()
+        .iter()
+        .filter_map(|s| proto::decode(&s.bytes))
+        .find(|p| p.flags & proto::FLAG_INIT != 0)
+        .unwrap()
+        .seq;
+    let mut init = Packet::new(proto::OPC_UPDATE, 1);
+    init.flags = proto::FLAG_INIT;
+    init.seq = 7;
+    init.ack = seq;
+    r.receive(0, from, &proto::encode(&init), now);
+    let route = |prefix: &str, opcode: u8| {
+        let mut p = Packet::new(opcode, 1);
+        p.seq = 11;
+        p.tlvs.push(Tlv::Route(proto::Route {
+            next_hop: std::net::Ipv4Addr::UNSPECIFIED,
+            prefix: Prefix::new(ip(prefix), 24),
+            metric: proto::Metric {
+                delay: 2560,
+                bandwidth: 25600,
+                mtu: 1500,
+                hops: 0,
+                reliability: 255,
+                load: 1,
+                tag: 0,
+                flags: 0,
+            },
+            external: None,
+        }));
+        proto::encode(&p)
+    };
+    r.receive(0, from, &route("10.5.0.0", proto::OPC_UPDATE), now);
+    r.receive(0, from, &route("10.6.0.0", proto::OPC_REPLY), now);
+    let mut got: Vec<String> = r.routes().iter().map(|x| x.prefix.to_string()).collect();
+    got.sort();
+    assert_eq!(got, ["10.5.0.0/24", "10.6.0.0/24"]);
+}

@@ -89,8 +89,8 @@ struct Neighbor {
     expires: Instant,
     queue: VecDeque<Packet>,
     inflight: Option<Inflight>,
-    /// Senast behandlade sekvensnummer.
-    last_seq: Option<u32>,
+    /// Senast behandlade paket: sekvensnummer, slag och innehåll.
+    last: Option<(u32, u8, Vec<Tlv>)>,
     init_seen: bool,
     /// I "conditional receive" efter en Hello med Sequence-TLV.
     cr: bool,
@@ -409,7 +409,7 @@ impl Router {
                 expires: now + hold,
                 queue: VecDeque::from([init]),
                 inflight: None,
-                last_seq: None,
+                last: None,
                 init_seen: false,
                 cr: false,
             },
@@ -656,7 +656,13 @@ impl Router {
             n.cr = false;
         }
         let (i, addr) = (n.iface, n.addr);
-        if n.last_seq == Some(p.seq) {
+        // En omsändning är likadan. Bara numret räcker inte: FRR:s eigrpd ger
+        // en Update till gruppen och ett Reply till en granne samma nummer.
+        if n
+            .last
+            .as_ref()
+            .is_some_and(|l| l.0 == p.seq && l.1 == p.opcode && l.2 == p.tlvs)
+        {
             if !self.ack_in_init(id, p.seq, now) {
                 self.send_ack(i, addr, p.seq);
             }
@@ -687,7 +693,7 @@ impl Router {
             return;
         };
         n.init_seen |= init;
-        n.last_seq = Some(p.seq);
+        n.last = Some((p.seq, p.opcode, p.tlvs.clone()));
         if init {
             if !self.ack_in_init(id, p.seq, now) {
                 self.send_ack(i, addr, p.seq);
