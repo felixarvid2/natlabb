@@ -567,10 +567,10 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
 
 #[test]
 fn readme_tabellen_ar_aktuell() {
-    let readme = include_str!("../../README.md");
+    let readme = include_str!("../../docs/handbok/kommandorad.md");
     assert!(
         readme.contains(&table::readme_table()),
-        "uppdatera tabellen i README.md:\n{}",
+        "uppdatera tabellen i docs/handbok/kommandorad.md:\n{}",
         table::readme_table()
     );
 }

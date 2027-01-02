@@ -1569,3 +1569,18 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   importörerna, VLAN, adresser, placering och rapport; opålitliga filer med gränser, XML utan DTD. Gränser: provad mot ett
   projekt från GNS3-server 2.2 med VPCS, switch och hubb, inte med routrar och inte mot en riktig EVE-NG; ingen dra-och-släpp
   (finns inte för andra importer heller).
+
+## Tryggare, lättare att använda och mer i det som finns (från användaren, januari 2027)
+
+- [ ] (claimed: claude) FRR 10 i CI: kör de riktiga testerna som använder FRR även mot FRR 10, och rätta det som faller.
+- [ ] (claimed: claude) Säkerhetsgranska det som inte är granskat fält för fält: IoT, telefoni, SD-WAN, resten av routingen,
+  delad ritning och maskeringen inför AI. Varje hittat fel får en rättning och ett test.
+- [ ] (claimed: claude) Kubernetes-klustrets token ska inte synas i datorns processlista.
+- [ ] (claimed: claude) Gå igenom statusvyerna i fönstret med riktigt byggda nät och rätta det som ser fel ut.
+- [ ] (claimed: claude) Handboken i programmet: sök, bläddra och öppna rätt sida från enheten eller fönstret man står i.
+- [ ] (claimed: claude) Filer i enheternas `flash:` som går att kopiera in och ut med `scp`, och `copy`, `dir` och `delete`.
+- [ ] (claimed: claude) Ansible- och containerlab-exporten tar med de nyare funktionerna där det går, och säger vad som inte går.
+- [ ] (claimed: claude) IPv6 i IP-telefoni och IoT (MQTT).
+- [ ] (claimed: claude) Active Directory: två domänkontrollanter, grupprinciper och IPv6.
+- [ ] (claimed: claude) Trådlöst: inloggning med certifikat (EAP-TLS) och snabbt byte mellan accesspunkter (802.11r).
+- [ ] (claimed: claude) EIGRP med autentisering.

@@ -6,7 +6,7 @@ Nätlabb is a desktop program for Linux, written in Rust (egui). You draw a netw
 
 ![Lab 02A in Nätlabb with two hosts, two computers and a VXLAN tunnel](docs/skarmbild.png)
 
-This page covers the essentials. The details are in the [Swedish README](README.md).
+This page covers the essentials. The details are in the Swedish [handbook](docs/handbok/).
 
 ## Install
 

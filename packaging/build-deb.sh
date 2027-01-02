@@ -33,6 +33,7 @@ install -Dm644 packaging/natlabb.desktop "$ROOT/usr/share/applications/natlabb.d
 install -Dm644 packaging/natlabb.svg "$ROOT/usr/share/icons/hicolor/scalable/apps/natlabb.svg"
 install -Dm644 packaging/se.natlabb.helper.policy "$ROOT/usr/share/polkit-1/actions/se.natlabb.helper.policy"
 install -Dm644 README.md "$ROOT/usr/share/doc/natlabb/README.md"
+install -Dm644 -t "$ROOT/usr/share/doc/natlabb/docs/handbok" docs/handbok/*.md
 install -Dm644 packaging/copyright "$ROOT/usr/share/doc/natlabb/copyright"
 
 # changelog.Debian.gz: en post för den här versionen, punkterna hämtas ur CHANGELOG.md.

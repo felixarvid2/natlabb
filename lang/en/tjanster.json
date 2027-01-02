@@ -668,7 +668,7 @@
 "stdout är piped": "stdout is piped",
 "stäng av porten": "shut down the port",
 "stängd med flit": "shut down on purpose",
-"sudo frågar efter lösenord på den andra datorn. Lägg till en rad för natlabb helper i sudoers, se README.": "sudo asks for a password on the other computer. Add a line for natlabb helper in sudoers, see README.",
+"sudo frågar efter lösenord på den andra datorn. Lägg till en rad för natlabb helper i sudoers, se handboken: Ett labb över flera datorer.": "sudo asks for a password on the other computer. Add a line for natlabb helper in sudoers, see the handbook (in Swedish).",
 "switchen `{}` har en VXLAN-tunnel ut ur datorn": "the switch `{}` has a VXLAN tunnel out of the computer",
 "switchen och dess portar (VLAN, port security) ställs inte in": "the switch and its ports (VLAN, port security) are not configured",
 "switchportarnas VLAN ställs in på värden (kommandona står överst i filen)": "the switch ports' VLANs are set up on the host (the commands are at the top of the file)",
