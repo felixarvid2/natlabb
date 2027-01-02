@@ -192,8 +192,13 @@ elif cmd == "ssm send-command":
     if opts.get("instance-ids") != ID or power() != "running" or os.environ.get("FAKE_AWS_NO_SSM") == "1":
         die("InvalidInstanceId", "Instances not in a valid state for account", "SendCommand")
     script = "\n".join(json.loads(opts["parameters"])["commands"])
-    # SSM kör skriptet med sh.
-    r = subprocess.run(["ip", "netns", "exec", NETNS, "sh", "-c", script], capture_output=True, text=True)
+    # SSM kör skriptet med sh. Instansen har inget systemd: värdens skulle starta
+    # tunneln i värdens egna nät. `ip netns exec` ger en egen mountnamnrymd, så
+    # det här syns inte på värden.
+    hide = "if [ -d /run/systemd/system ]; then mount -t tmpfs tmpfs /run/systemd || exit 1; fi; exec sh -c \"$1\""
+    r = subprocess.run(
+        ["ip", "netns", "exec", NETNS, "sh", "-c", hide, "instans", script], capture_output=True, text=True
+    )
     command = str(uuid.uuid4())
     save("cmd-" + command, {"rc": r.returncode, "out": r.stdout[:24000], "err": r.stderr[:8000], "asked": 0})
     out({"Command": {"CommandId": command, "DocumentName": opts["document-name"], "Status": "Pending", "InstanceIds": [ID]}})

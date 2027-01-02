@@ -84,6 +84,12 @@ fn commands() {
     let has = |x: &str| assert!(a.iter().any(|c| c.contains(x)), "{x}\n{a:#?}");
     has("sysctl -w net/ipv6/conf/eth0/seg6_enabled=1");
     has("sysctl -w net.vrf.strict_mode=1");
+    // Annars stannar IPv4 i VRF:en på datorer där rp_filter är 2.
+    has("sysctl -w net.ipv4.conf.all.rp_filter=0");
+    for i in ["eth0", "eth2", "kund"] {
+        has(&format!("sysctl -w net/ipv4/conf/{i}/rp_filter=0"));
+    }
+    assert!(!a.iter().any(|c| c.contains("eth1/rp_filter")), "{a:#?}");
     has("ip sr tunsrc set fc00:0:1::ffff");
     has("fc00:0:1::1/128 encap seg6local action End dev eth0 proto 157");
     has("encap seg6local action End.X nh6 2001:db8:3::2 dev eth2");
