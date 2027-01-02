@@ -373,6 +373,20 @@ fn apply_pid_ok(p: &str) -> bool {
     run_path_ok(p) && p.ends_with(".apply.pid")
 }
 
+/// En fil direkt i en tjänstekatalog för prefixdelegering.
+fn pd_file_ok(p: &str) -> bool {
+    p.rsplit_once('/').is_some_and(|(dir, name)| {
+        crate::pd::dir_ok(dir) && matches!(name, "ra.pid" | "ra.leases" | "ra.log")
+    })
+}
+
+/// Pid-filerna som prefixdelegeringens stopp får läsa.
+fn pd_pid_ok(dir: &str, f: &str) -> bool {
+    f.strip_prefix(dir)
+        .is_some_and(|r| matches!(r, "/kea.pid" | "/routes.pid" | "/helper.pid" | "/ra.pid"))
+        || (crate::dhclient::path_ok(f, ".pid") && f.ends_with(".pd.pid"))
+}
+
 /// En pid-fil som `pkill -F` och tjänsterna får röra.
 fn pid_path_ok(p: &str) -> bool {
     (run_path_ok(p)
@@ -380,7 +394,8 @@ fn pid_path_ok(p: &str) -> bool {
         || crate::services::path_ok(p)
         || crate::services::bind_path_ok(p)
         || p.strip_suffix("/service.pid")
-            .is_some_and(crate::kryptdns::dir_ok))
+            .is_some_and(crate::kryptdns::dir_ok)
+        || pd_file_ok(p))
         && p.ends_with(".pid")
 }
 
@@ -977,6 +992,15 @@ fn ip(ctx: Ctx, args: &[String]) -> R {
         "neigh" | "neighbor" | "neighbour" | "n" | "nei" | "neig" => ip_neigh(ctx, rest),
         "tuntap" | "tap" => ip_tuntap(ctx, rest),
         "rule" => ip_rule(ctx, rest),
+        // Avsändaren på SRv6:s yttre huvud.
+        "sr" => match rest {
+            [t, s, a]
+                if ctx.in_ns && t == "tunsrc" && s == "set" && a.parse::<std::net::Ipv6Addr>().is_ok() =>
+            {
+                Ok(())
+            }
+            _ => Err("ip sr får bara sätta tunsrc till en IPv6-adress i en namnrymd".into()),
+        },
         other => Err(format!("ip {} är inte tillåtet", short(other))),
     }
 }
@@ -1332,6 +1356,9 @@ fn ip_route(ctx: Ctx, args: &[String]) -> R {
         return Ok(());
     }
     // Datorns egen namnrymd.
+    if rest.iter().any(|t| t == "seg6" || t == "seg6local") {
+        return Err("SRv6-rutter får bara läggas i en namnrymd".into());
+    }
     if let Some(t) = rest.iter().find(|t| is_default_dest(t)) {
         return Err(format!(
             "ip route {verb} {t} i datorns namnrymd skulle ändra standardrutten; kör det inuti en namnrymd"
@@ -1999,6 +2026,10 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
         if let Some(rest) = k.strip_prefix("net/ipv6/conf/") {
             match rest.split_once('/') {
                 Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
+                // SRv6: ta emot segmentlistor, av eller på.
+                Some((ifc, "seg6_enabled")) if ctx.in_ns && name_ok(ifc) && matches!(v, "0" | "1") => {
+                    continue;
+                }
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
         }
@@ -2013,6 +2044,10 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
                 }
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
+        }
+        // SRv6:s End.DT46 kräver strikt VRF-läge, bara i en namnrymd.
+        if ctx.in_ns && k == "net.vrf.strict_mode" && v == "1" {
+            continue;
         }
         // MPLS: bara antalet etiketter och indata på ett kort, i en namnrymd.
         if k.starts_with("net/mpls/") || k.starts_with("net.mpls.") {
@@ -2378,7 +2413,7 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
                 return Err("dnsmasq --conf-file får bara vara /dev/null".into());
             }
             "user" | "group" if v != "root" => return Err(format!("dnsmasq --{k} får bara vara root")),
-            "pid-file" | "dhcp-leasefile" | "log-facility" if !run_path_ok(v) => {
+            "pid-file" | "dhcp-leasefile" | "log-facility" if !run_path_ok(v) && !pd_file_ok(v) => {
                 return Err(format!("dnsmasq --{k} måste peka under /run/natlabb/dhcp"));
             }
             "port" => need_num("Porten", v)?,
@@ -2425,7 +2460,7 @@ fn dhclient(args: &[String]) -> R {
     let mut ifaces = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-4" | "-6" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
+            "-4" | "-6" | "-P" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
             flag @ ("-pf" | "-lf") => {
                 let v = args.get(i + 1).ok_or("saknar fil")?;
                 let ext = if flag == "-pf" { ".pid" } else { ".leases" };
@@ -2641,7 +2676,8 @@ fn rm(args: &[String]) -> R {
         // och `bind_path_ok` nekar `..`, så inget utanför Nätlabbs mappar träffas.
         [f, d]
             if f == "-rf"
-                && (d == dir
+                && (crate::pd::dir_ok(d)
+                    || d == dir
                     || d == svc
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::frr::RUN_DIR
@@ -3152,6 +3188,11 @@ enum Script {
     PppoeClient,
     PppoeStop,
     PppoeShow,
+    Srv6Show,
+    PdServer,
+    PdClient,
+    PdStop,
+    PdShow,
     Nat64Start,
     Nat64Stop,
     Nat64Show,
@@ -3219,6 +3260,7 @@ fn scripts() -> &'static [(String, Script)] {
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
         add(crate::dhclient::apply_argv("n", "eth0", false), Script::DhcpApply);
         add(crate::dhclient::stop_argv("n", "eth0", false), Script::DhcpStop);
+        add(crate::pd::client_argv("n", &Default::default()), Script::PdClient);
         add(
             ["sh", "-c", crate::services::setup_script()]
                 .map(String::from)
@@ -3581,6 +3623,10 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::bfd::show_script(), Script::FrrShow),
             (crate::mpls::show_script(), Script::FrrShow),
             (crate::sr::show_script(), Script::FrrShow),
+            (crate::srv6::show_script(), Script::Srv6Show),
+            (crate::pd::server_script(), Script::PdServer),
+            (crate::pd::stop_script(), Script::PdStop),
+            (crate::pd::show_script(), Script::PdShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
             (crate::dmvpn::nhrp_script(), Script::FrrShow),
@@ -5050,6 +5096,60 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 base64_ok(&pair[1])?;
             }
             Ok(())
+        }
+        Script::PdServer => {
+            need_ns(ctx, "Prefixdelegeringen")?;
+            match rest {
+                [n, dir, iface, config]
+                    if n == crate::pd::SERVER_NAME
+                        && crate::pd::dir_ok(dir)
+                        && config
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("prefixservern tar katalog, gränssnitt och konfiguration".into()),
+            }
+        }
+        Script::PdClient => {
+            need_ns(ctx, "Prefixdelegeringen")?;
+            match rest {
+                [n, dir, lease, lans @ ..]
+                    if n == crate::pd::CLIENT_NAME
+                        && crate::pd::dir_ok(dir)
+                        && crate::dhclient::path_ok(lease, ".leases")
+                        && !lans.is_empty() =>
+                {
+                    lans.iter().try_for_each(|l| need_name("Gränssnittet", l))
+                }
+                _ => Err("prefixklienten tar katalog, lånefil och LAN-portar".into()),
+            }
+        }
+        Script::PdStop => match rest {
+            [n, dir, files @ ..]
+                if n == crate::pd::STOP_NAME
+                    && crate::pd::dir_ok(dir)
+                    && !files.is_empty()
+                    && files.iter().all(|f| pd_pid_ok(dir, f)) =>
+            {
+                Ok(())
+            }
+            _ => Err("prefixstoppet tar bara Nätlabbs egna pid-filer".into()),
+        },
+        Script::PdShow => {
+            need_ns(ctx, "Läsningen av prefixdelegeringen")?;
+            match rest {
+                [n, dir] if n == crate::pd::SHOW_NAME && crate::pd::dir_ok(dir) => Ok(()),
+                _ => Err("läsningen tar bara tjänstekatalogen".into()),
+            }
+        }
+        Script::Srv6Show => {
+            need_ns(ctx, "SRv6-läsningen")?;
+            match rest {
+                [n] if n == crate::srv6::SHOW_NAME => Ok(()),
+                _ => Err("SRv6-läsningen tar inga argument".into()),
+            }
         }
         Script::PppoeServer => {
             need_ns(ctx, "PPPoE-serverns startskript")?;

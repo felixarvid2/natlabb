@@ -155,6 +155,8 @@ catalog![
     "kubernetes",
     "k8smer",
     "sr",
+    "srv6",
+    "pd",
     "import",
     "sdwan",
     "wifi_roam",

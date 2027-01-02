@@ -516,6 +516,7 @@ pub fn prefix_lsp(t: &Topology, head: NodeId, dst: IpAddr) -> Option<Lsp> {
         target,
         stack: c.segments,
         policy: c.policy.name.clone(),
+        srv6: Vec::new(),
     })
 }
 

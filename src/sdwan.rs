@@ -606,7 +606,7 @@ pub fn problems(t: &Topology) -> Vec<(bool, Option<NodeId>, String)> {
                 ));
             }
         }
-        if !n.ns.routing.is_empty() {
+        if n.ns.routing.uses_frr() {
             out.push((
                 false,
                 Some(n.id),

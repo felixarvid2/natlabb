@@ -767,6 +767,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             n.ns.routing.bgp.as_ref().is_some_and(|b| b.rpki.on()),
         ),
         ("PPPoE", n.ns.pppoe.is_some() || n.ns.pppoe_server.is_some()),
+        (
+            "prefixdelegering",
+            n.ns.pd_server.is_some() || n.ns.pd_client.is_some(),
+        ),
         ("trådlös accesspunkt", n.ns.ap.is_some()),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
@@ -833,6 +837,12 @@ pub fn export(t: &Topology) -> Bundle {
         if n.ns.routing.mpls.take().is_some() {
             skipped.push(format!(
                 "{}: MPLS (etiketterna och L3VPN följde inte med)",
+                n.name
+            ));
+        }
+        if n.ns.routing.srv6.take().is_some() {
+            skipped.push(format!(
+                "{}: SRv6 (SID, rutter och L3VPN följde inte med)",
                 n.name
             ));
         }

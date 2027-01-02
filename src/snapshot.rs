@@ -122,6 +122,12 @@ pub struct NodeState {
     /// MPLS: LDP-grannar, etikettabellen och VPN-rutterna.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub mpls: BTreeSet<String>,
+    /// DHCPv6-PD: delegerade prefix och LAN-adresser.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pd: BTreeSet<String>,
+    /// SRv6: SID och inkapslingar, `"väg 10.1.2.0/24: fc00:.."`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub srv6: BTreeSet<String>,
     /// BFD-sessionerna: `"granne på gränssnitt: uppe"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub bfd: BTreeSet<String>,
@@ -635,6 +641,31 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
                         .map(|g| format!("grupp {} på {}", g.group, g.port)),
                 );
             }
+        }
+        if !s.missing
+            && (crate::pd::server_of(n).is_some() || crate::pd::client_of(n).is_some())
+            && let Ok(out) = run(&crate::pd::show_argv(&n.name))
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let live = crate::pd::parse_show(&out, now);
+            s.pd.extend(live.leases.iter().map(|l| format!("{} till {}", l.prefix, l.mac)));
+            s.pd.extend(live.lans.iter().map(|(port, addr)| format!("{port}: {addr}")));
+        }
+        if !s.missing
+            && crate::srv6::of(n).is_some()
+            && let Ok(out) = run(&crate::srv6::show_argv(&n.name))
+        {
+            s.srv6
+                .extend(crate::srv6::parse_show(&out).routes.iter().map(|r| {
+                    let table = if r.table.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" tabell {}", r.table)
+                    };
+                    format!("{}{table}: {} {}", r.dst, r.kind, r.what)
+                }));
         }
         if !s.missing
             && let Some(argv) = if crate::frr::runs(t, n, "ldpd") {
@@ -1471,6 +1502,18 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.mpls.difference(&x.mpls) {
             d.add(name, format!("MPLS ny: {new}"));
+        }
+        for gone in x.pd.difference(&y.pd) {
+            d.add(name, format!("Delegerat prefix borta: {gone}"));
+        }
+        for new in y.pd.difference(&x.pd) {
+            d.add(name, format!("Delegerat prefix nytt: {new}"));
+        }
+        for gone in x.srv6.difference(&y.srv6) {
+            d.add(name, format!("SRv6 borta: {gone}"));
+        }
+        for new in y.srv6.difference(&x.srv6) {
+            d.add(name, format!("SRv6 ny: {new}"));
         }
         for gone in x.bfd.difference(&y.bfd) {
             d.add(name, format!("BFD-session borta: {gone}"));

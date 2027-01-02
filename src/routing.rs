@@ -848,7 +848,7 @@ fn learned_family(
     let isis = isis(t, ports, base, v6);
     let bgp = bgp(t, ports, base, &ospf, &rip, v6);
     let mut out = HashMap::new();
-    for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
+    for n in t.nodes.iter().filter(|n| n.ns.routing.uses_frr()) {
         // (avstånd, protokoll, nästa hopp) per nät.
         let mut best: BTreeMap<Prefix, (u8, &'static str, Hops)> = BTreeMap::new();
         let mut add = |p: Prefix, distance: u8, proto: &'static str, hops: Hops| {

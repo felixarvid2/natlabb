@@ -953,6 +953,16 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 
 Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
 
+## IPv6-prefix från leverantören (DHCPv6-PD)
+
+Hemma får routern oftast inte en adress utan ett helt nät av leverantören, ett **delegerat prefix**. Det begärs med DHCPv6 i en så kallad **IA_PD**. Ett **/56** rymmer 256 nät av storleken **/64**, och varje LAN behöver ett /64 för att datorerna ska kunna välja sina adresser själva.
+
+I routerns inspektor kryssar du i **Delar ut prefix (leverantör)**: gränssnittet mot kunden (med en IPv6-adress /64 och en router advertisement, som ger kunden standardrutten), en pool (t.ex. `fd00:100::/48`), delegerad längd (56) och lånetid. Hos kunden kryssar du i **Begär prefix (kund)**: gränssnittet mot leverantören och LAN-portarna. Varje LAN-port får sitt /64 i ordning, annonseras med SLAAC, och en `unreachable`-rutt tar hand om resten av prefixet. Leverantören får rutten till det delegerade prefixet. Byter leverantören pool begär kunden om prefixet, LAN:en får det nya och det gamla fasas ut. Ändras leverantörens inställningar börjar den med en tom leasedatabas, så att inga gamla lån förnyas.
+
+Leverantören kör `kea-dhcp6` (paketet `kea-dhcp6-server`) i en egen mountnamnrymd med katalogen `/run/natlabb/pd/<nod>/`, så att datorns `/etc/kea` och tjänster inte rörs. Kunden kör `dhclient -6 -P` och `dnsmasq`. Inspektorn och `sudo natlabb pd labb.json` visar leasarna (prefix, kundens MAC, giltighetstid) och hur kunden delat upp prefixet. Med `natlabb mcp`: `pd_server` och `pd_client`. Mallen **IPv6-prefix från leverantören** visar det, och uppdraget **Prefix från leverantören** i Academy har en för liten delegerad längd att rätta.
+
+Riktigt test i `tests/real_dhcpv6pd.rs`. Begränsningar: går inte över PPPoE; ritningens vägspårning känner inte till delegerade prefix (de bestäms först i det byggda nätet); ett delegerat prefix per kund; Ansible- och containerlab-exporten utelämnar det.
+
 ## VPN-gateway (WireGuard och OpenVPN)
 
 Palettposten **VPN-gateway** skapar en router med vidarebefordran och en VPN-tjänst
@@ -1559,7 +1569,7 @@ Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `te
 
 **IPv6 (6VPE).** Ge varje MPLS-router även en **Loopback IPv6** (t.ex. `2001:db8:ff::1`) och kör IS-IS som underlag: då får IPv6 egna etiketter i kärnan (LDP för IPv6, eller IPv6-SID med Segment Routing), PE-routrarna byter även kundernas IPv6-rutter med VPNv6 och kunderna kan ha IPv6-adresser. Kärnans länkar behöver inga egna IPv6-adresser. Med OSPF säger valideringen ifrån, för OSPFv3 delar inte ut etiketter i FRR, och med bara IPv4-kärna läggs VPNv6-rutterna inte in i kärnan (mätt med FRR 8.4 och 10.7). Vägspårningen visar stacken även för IPv6.
 
-SRv6 används inte: FRR 10.7 installerar SID:en i IS-IS (locator, End och End.X) men FRR 8.4, som CI har, kan det inte, och BGP-tjänster över SRv6 är inte provade.
+Vägar skrivna som IPv6-adresser finns i stället i [SRv6](#srv6).
 
 ### Segment Routing
 
@@ -1571,7 +1581,19 @@ En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den h
 
 Vägspårningen och paketflödet visar etikettstacken hopp för hopp. Live-läget visar nod-SID:en, LFIB och policyerna med läge och orsak. Kommandoraden har `show segment-routing mpls`, `show segment-routing traffic-eng policy`, `show mpls forwarding-table` och `segment-routing mpls` under `router ospf`. Med `natlabb mcp`: fältet `mpls.sr`. Mallen **Segment Routing med L3VPN** har en kort och en lång väg, och en policy som skickar kunden bla den långa.
 
-Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer; adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
+Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6 genom IS-IS, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer (statisk SRv6 finns nedan); adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
+
+### SRv6
+
+Segment Routing över IPv6 skriver vägen som en lista av IPv6-adresser i paketet, utan etiketter och utan FRR. Kryssa i **SRv6** i routerns routingdel. Varje SRv6-router har en **locator** (/48 eller /64, annars väljs `fc00:0:N::/48`) som dess **SID** tas ur: `::1` skickar vidare (End), `::e00`, `::e01` ... skickar till en viss granne (End.X), `::d000` och uppåt packar upp i en VRF (End.DT46) och `::d4`, `::d6` packar upp i den vanliga tabellen. Grannar är SRv6-routrar med globala IPv6-adresser i samma nät på en gemensam länk.
+
+Nätlabb räknar ut kortaste vägen ur ritningen och lägger in allt i kärnan med `ip -6 route ... encap seg6local` och `encap seg6`. **L3VPN**: kryssa i VRF:er, så delas de med VRF:en med samma namn i de andra SRv6-routrarna, IPv4 och IPv6 (anslutna nät och statiska rutter). **Styrda vägar** har ett namn, ett mål, en lista med routrar (`p2`) eller grannlänkar (`p2>p3`) att gå genom, och vilka VRF:er eller nät de gäller. Högst 6 segment.
+
+Bara grannlänkarna är betrodda: på andra gränssnitt kastas paket till routerns locator och paket som redan har en segmentlista. Brandväggen gäller paketet efter att det packats upp. Det yttre huvudet tar 40 byte plus 8 och 16 byte per segment, så sätt MTU 1600 på länkarna mellan SRv6-routrarna.
+
+Vägspårningen och paketflödet visar segmentlistan, routerns inspektor och rapporten visar SID och vägar, och ögonblicksbilder visar skillnader i det byggda nätet. `natlabb srv6 labb.json` skriver tabellen, och i `natlabb mcp` finns fälten `srv6` och `srv6_off`. Mallen **SRv6: styrd väg och L3VPN** har en kort och en lång väg och en kund i två VRF:er.
+
+Kärnan behöver `CONFIG_IPV6_SEG6_LWTUNNEL` (och `CONFIG_NET_VRF` för L3VPN). Riktigt test i `tests/real_srv6.rs`. Begränsningar: inget routingprotokoll delar ut SID:en (FRR 8.4 kan inte, och FRR 10 används inte för det), så en bruten länk läggs inte om förrän nätet byggs om med länken borttagen; ingen komprimerad SID (uSID); ingen HMAC; Ansible- och containerlab-exporten utelämnar SRv6; delade labb på flera datorer är inte provade.
 
 ## Redundant gateway (VRRP med keepalived)
 

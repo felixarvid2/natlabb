@@ -1522,8 +1522,10 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: egen tjänst (`natlabb hsrp-vakt`, HSRP v1 och v2, IPv4, klartextlösenord) med macvlan för den virtuella MAC-adressen,
   `standby` i kommandoraden och Cisco-importen, inspektor med status, feltest, vägspårning, mallen `hsrp`.
   Riktigt test `tests/real_hsrp.rs` kört på 6.8 och 7.0. Gränser: ingen MD5, ingen IPv6, visas inte på ritningen.
-- [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
-- [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
+- [x] SRv6: Segment Routing över IPv6.
+  Klart: locator per router, End, End.X och End.DT46 statiskt i kärnan (inget FRR, för 8.4 kan inte SRv6 i IS-IS), styrda vägar, L3VPN per VRF, mall, uppdrag och `tests/real_srv6.rs`.
+- [x] IPv6-prefix från leverantören (DHCPv6-PD).
+  Klart: kea-dhcp6 hos leverantören, dhclient -P hos kunden, /64 per LAN med SLAAC, rutt och leasar, byte av prefix, mall, uppdrag och `tests/real_dhcpv6pd.rs`. Inte över PPPoE.
 - [x] MACsec: krypterade länkar mellan switchar och routrar.
   Klart: kabelinställning (CAK/CKN, kryptera eller signera, GCM-AES-128 med MKA, 256 med fasta nycklar,
   replay-skydd), kommandorad, MCP, inspektor, mallen `macsec`. Inte på bond, trådlöst, VM, container,

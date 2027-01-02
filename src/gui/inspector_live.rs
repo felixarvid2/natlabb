@@ -3490,6 +3490,8 @@ pub(super) fn dhcp_section(
 
     if kind == NodeKind::Router {
         ra_section(ui, n, id, &name, &ifs, info, actions);
+        let names: Vec<String> = ifs.iter().map(|i| i.0.clone()).collect();
+        super::pd_ui::settings(ui, n, id, &names);
     }
 
     // Live: lån och logg.

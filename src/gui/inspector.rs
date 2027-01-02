@@ -36,6 +36,8 @@ mod modbus_section;
 mod mpls_ui;
 #[path = "inspector_nat64.rs"]
 mod nat64_ui;
+#[path = "inspector_pd.rs"]
+mod pd_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -44,6 +46,8 @@ mod qos_ui;
 mod routing;
 #[path = "inspector_sr.rs"]
 mod sr_ui;
+#[path = "inspector_srv6.rs"]
+mod srv6_ui;
 #[path = "inspector_ssh.rs"]
 mod ssh_ui;
 #[path = "inspector_tunnel.rs"]
@@ -884,6 +888,7 @@ fn node_view(
         bfd: None,
         mpls: Some(crate::mpls::defaults(topo, node)),
         pim: Some(crate::pim::Pim::default()),
+        srv6: Some(crate::srv6::Srv6::default()),
         vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
@@ -1370,6 +1375,8 @@ fn node_view(
     live::dhcp_section(ui, topo, id, info, actions);
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
+    srv6_ui::live_section(ui, topo, id, info, actions);
+    pd_ui::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
     hsrp_section::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);

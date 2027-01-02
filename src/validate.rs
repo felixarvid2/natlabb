@@ -276,6 +276,54 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
             }),
     );
     out.extend(
+        crate::srv6::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
+        crate::pd::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    for n in &t.nodes {
+        let server = crate::pd::server_of(n).is_some() && !crate::pd::server_installed();
+        let client = crate::pd::client_of(n).is_some();
+        let missing = [
+            (server, crate::pd::SERVER_PACKAGE),
+            (
+                client && crate::deps::find_in_path("dhclient").is_none(),
+                "isc-dhcp-client",
+            ),
+            (
+                client && crate::deps::find_in_path("dnsmasq").is_none(),
+                "dnsmasq-base",
+            ),
+        ];
+        for (gone, package) in missing {
+            if gone {
+                out.push(Problem {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "Paketet {package} är inte installerat, så prefixdelegeringen i `{}` startas inte.",
+                        n.name
+                    ),
+                    node: Some(n.id),
+                    link: None,
+                });
+            }
+        }
+    }
+    out.extend(
         crate::nat64::problems(t)
             .into_iter()
             .map(|(error, node, message)| Problem {
@@ -354,6 +402,18 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
 
 /// Funktioner som behöver kärnmoduler, så att det syns före bygget och inte mitt i.
 fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
+    if crate::srv6::used(t)
+        && std::path::Path::new("/proc/sys/net/ipv6/conf/all").exists()
+        && !std::path::Path::new("/proc/sys/net/ipv6/conf/all/seg6_enabled").exists()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar SRv6 (CONFIG_IPV6_SEG6_LWTUNNEL): SID och inkapsling går inte att lägga in."
+                .into(),
+        );
+    }
     let mirrors = t
         .nodes
         .iter()
@@ -2633,6 +2693,29 @@ fn check_ra(t: &Topology, out: &mut Vec<Problem>) {
             }
         }
     }
+    // En router med delegerat prefix annonserar också i sina LAN.
+    for n in t.nodes.iter() {
+        let Some(c) = crate::pd::client_of(n) else {
+            continue;
+        };
+        for (seg, x) in segs.iter().enumerate() {
+            let lan = x.ends.iter().any(|(l, node, vid)| {
+                *node == n.id
+                    && t.links
+                        .iter()
+                        .find(|k| k.id == *l)
+                        .and_then(|k| {
+                            let (me, other) = k.ends_for(n.id)?;
+                            let name = t.placement(me, other)?.ifname;
+                            Some(vid.map_or(name.clone(), |v| format!("{name}.{v}")))
+                        })
+                        .is_some_and(|name| c.lans.contains(&name))
+            });
+            if lan {
+                adverts.push((seg, n.id, false));
+            }
+        }
+    }
     for l in &t.links {
         for ep in [&l.a, &l.b] {
             if ep.iface.auto6.is_off() {
@@ -3113,7 +3196,7 @@ fn check_nat6(out: &mut Vec<Problem>, n: &Node, wan: &str, nets6: &[(String, IpA
         );
     }
     // Med dynamisk routing kan de inre näten läras in, så de går inte att veta här.
-    if !n.ns.routing.is_empty() {
+    if n.ns.routing.uses_frr() {
         return;
     }
     for f in &n.ns.forwards {
@@ -3162,7 +3245,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let mut auto6: Vec<String> = Vec::new();
     for l in t.links_of(id).filter(|l| l.a.node != l.b.node) {
         if let Some((ep, peer)) = l.ends_for(id) {
-            has_dhcp |= ep.iface.dhcp;
+            has_dhcp |= ep.iface.dhcp || !ep.iface.auto6.is_off();
             let pname = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
             addrs.extend(ep.iface.addrs.iter().filter_map(|a| parse_cidr(a)));
             let v6 = |name: &str, a: &String| {

@@ -34,6 +34,7 @@ pub(super) fn settings(
         n.ns.routing.evpn.is_some(),
         n.ns.routing.pim.is_some(),
         n.ns.routing.mpls.is_some(),
+        n.ns.routing.srv6.is_some(),
     ];
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -92,6 +93,17 @@ pub(super) fn settings(
             n.ns.forwarding |= on[6];
             n.ns.routing.mpls = defaults.mpls.clone().filter(|_| on[6]);
         }
+        if ui
+            .checkbox(&mut on[7], tr("SRv6"))
+            .on_hover_text(tr("Vägen skrivs som IPv6-adresser i paketet, utan etiketter. Kräver inget FRR."))
+            .changed()
+        {
+            n.ns.forwarding |= on[7];
+            if on[7] {
+                n.ns.disable_ipv6 = false;
+            }
+            n.ns.routing.srv6 = defaults.srv6.clone().filter(|_| on[7]);
+        }
     });
     ospf_settings(ui, n, id, ifaces, router_id);
     bgp_settings(ui, n, id, router_id, Some(rpki_servers));
@@ -100,6 +112,7 @@ pub(super) fn settings(
     bfd_settings(ui, n, id);
     super::evpn_ui::settings(ui, n, id, ifaces);
     super::mpls_ui::settings(ui, n, id, ifaces);
+    super::srv6_ui::settings(ui, n, id);
     super::mcast_ui::pim_settings(ui, n, id, ifaces);
     vrf_settings(ui, n, id, defaults, vrf_ifaces);
 }

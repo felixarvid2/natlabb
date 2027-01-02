@@ -16,6 +16,8 @@
 - **MACsec:** kablar mellan datorer, routrar och switchar kan krypteras, med nycklar som förhandlas (MKA, 128 bitar) eller är fasta (256 bitar). Mall `macsec`.
 - **Trådlöst:** WPA2- och WPA3-Enterprise mot labbets RADIUS-server, med VLAN per användare. Mall `wifi-foretag`.
 - **Industrinät med Modbus:** styrenhet, operatörspanel, Modbusfilter och zoner, mallen `industri` och en Academy-kurs om att hålla styrsystemet åtskilt från kontoret.
+- **SRv6:** Segment Routing över IPv6, med styrda vägar och L3VPN per VRF.
+- **IPv6-prefix från leverantören (DHCPv6-PD):** kundens router får ett prefix och delar ut ett eget /64 på varje LAN.
 - **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 

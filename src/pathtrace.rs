@@ -624,6 +624,10 @@ fn set_device(
         evpn: None,
         bfd: None,
         mpls: None,
+        srv6: None,
+        srv6_off: None,
+        pd_server: None,
+        pd_client: None,
         flow_export: None,
         ssh: Default::default(),
         service_zero_trust: None,
@@ -1085,7 +1089,7 @@ impl<'a> Ctx<'a> {
 
     /// Räknar ut vad routingprotokollen ger, när något av dem är påslaget.
     fn assume_routing(&mut self) {
-        if self.t.nodes.iter().all(|n| n.ns.routing.is_empty()) {
+        if self.t.nodes.iter().all(|n| !n.ns.routing.uses_frr()) {
             return;
         }
         let (vt, virtual_of) = split_vrfs(self.t);
@@ -1874,6 +1878,8 @@ impl<'a> Ctx<'a> {
         let Some(node) = self.t.node(n) else {
             return (rts, bad);
         };
+        // SRv6: rutterna till de andra routrarnas locatorer.
+        let srv6 = crate::srv6::locator_routes(self.t, n);
         for &i in &mine {
             for a in self.ifs[i].addrs.iter().filter(|a| !(off && a.0.is_ipv6())) {
                 rts.push(Rt {
@@ -1935,6 +1941,9 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
         };
+        for (dst, via, dev) in &srv6 {
+            add(dst, Some((*via).into()), Some(dev), "SRv6", "");
+        }
         match node.kind {
             NodeKind::Vm => {
                 if let Ok(g) = node.vm.gateway.trim().parse() {
@@ -2914,6 +2923,7 @@ impl<'a> Ctx<'a> {
             }
             if let Some(l) = &mut lsp {
                 crate::sr::advance(self.t, cur, l);
+                crate::srv6::advance(cur, l);
             }
             let (rts, bad) = self.routes(cur);
             let local = rts
@@ -2921,14 +2931,19 @@ impl<'a> Ctx<'a> {
                 .any(|r| r.vrf == w.vrf && r.len > 0 && contains(r.net, r.len, dst));
             let entered = lsp.is_none();
             if entered {
+                // SRv6:s inkapslande rutter går före de vanliga.
+                lsp = crate::srv6::lookup(self.t, cur, &w.vrf, dst);
+                if let Some(l) = &mut lsp {
+                    crate::srv6::advance(cur, l);
+                }
                 // Ett nät i en SR-policy går före routingtabellen.
-                if w.vrf.is_empty() {
+                if lsp.is_none() && w.vrf.is_empty() {
                     lsp = crate::sr::prefix_lsp(self.t, cur, dst);
                 }
                 if lsp.is_none() && !local {
                     lsp = crate::mpls::vpn_route(self.t, cur, &w.vrf, dst);
                 }
-                if let Some(l) = &mut lsp {
+                if let Some(l) = lsp.as_mut().filter(|l| l.srv6.is_empty()) {
                     crate::sr::advance(self.t, cur, l);
                 }
             }
@@ -3365,6 +3380,7 @@ impl<'a> Ctx<'a> {
                         notes.push(nat_note.clone());
                     }
                     let label = match &lsp {
+                        Some(l) if !l.srv6.is_empty() => srv6_note(self.t, l, entered, &rt.label),
                         Some(l) => l.note(self.t, entered, &rt.label, &crate::sr::wire_labels(l, o.node)),
                         None => rt.label.clone(),
                     };
@@ -4362,7 +4378,7 @@ impl<'a> Ctx<'a> {
         let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
         let mut fix = vec![];
         // Kör noden routing ska rutten komma därifrån, inte läggas för hand.
-        let routed = self.t.node(cur).filter(|n| !n.ns.routing.is_empty());
+        let routed = self.t.node(cur).filter(|n| n.ns.routing.uses_frr());
         if let Some(n) = routed {
             ev.extend(routing_warnings(self.t).map(|(_, m)| m));
             text = format!(
@@ -5565,6 +5581,32 @@ pub fn report_findings(t: &Topology, findings: &[Finding]) -> String {
     );
     write_findings(&mut s, t, findings);
     s
+}
+
+/// Hoppets text när paketet går inkapslat i SRv6.
+fn srv6_note(t: &Topology, l: &crate::mpls::Lsp, ingress: bool, route: &str) -> String {
+    let pe = t.node(l.egress).map_or("?", |n| n.name.as_str());
+    let segments = crate::srv6::wire_segments(l);
+    if !ingress {
+        return format!(
+            "{}{pe} segment [{segments}] via {route}",
+            crate::srv6::TRANSIT_NOTE
+        );
+    }
+    let vrf = if l.vrf.is_empty() {
+        String::new()
+    } else {
+        format!(" (VRF {})", l.vrf)
+    };
+    let policy = if l.policy.is_empty() {
+        String::new()
+    } else {
+        format!(" (väg {})", l.policy)
+    };
+    format!(
+        "{}{pe}{vrf}{policy} segment [{segments}] via {route}",
+        crate::srv6::INGRESS_NOTE
+    )
 }
 
 #[cfg(test)]

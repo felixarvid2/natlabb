@@ -195,6 +195,8 @@ pub struct Lsp {
     pub stack: Vec<crate::sr::Segment>,
     /// SR-policyn vägen följer (tomt utan).
     pub policy: String,
+    /// SRv6: segmenten som återstår (tomt med MPLS).
+    pub srv6: Vec<crate::srv6::Segment>,
 }
 
 /// Hur hoppets text börjar i vägen när paketet får etiketter.
@@ -299,6 +301,7 @@ pub fn vpn_route(t: &Topology, pe: NodeId, vrf: &str, dst: IpAddr) -> Option<Lsp
                         target,
                         stack,
                         policy,
+                        srv6: Vec::new(),
                     };
                     best = Some((len, lsp));
                 }

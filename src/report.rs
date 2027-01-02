@@ -1353,6 +1353,62 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per router med prefixdelegering.
+fn pd_rows(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        if let Some(s) = crate::pd::server_of(n) {
+            rows.push(vec![
+                n.name.clone(),
+                tr("leverantör").into(),
+                name(&s.iface).unwrap_or_default(),
+                format!("{} (/{})", name(&s.pool).unwrap_or_default(), s.delegated()),
+            ]);
+        }
+        if let Some(c) = crate::pd::client_of(n) {
+            let lans: Vec<String> = c.lans.iter().filter_map(|x| name(x)).collect();
+            rows.push(vec![
+                n.name.clone(),
+                tr("kund").into(),
+                name(&c.iface).unwrap_or_default(),
+                lans.join(", "),
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per SID i SRv6-routrarna.
+fn srv6_sids(t: &Topology) -> Vec<Vec<String>> {
+    crate::srv6::table(t)
+        .into_iter()
+        .flat_map(|r| {
+            r.sids
+                .into_iter()
+                .map(move |s| vec![r.node.clone(), r.locator.clone(), s.sid, s.action])
+        })
+        .collect()
+}
+
+/// En rad per väg som kapslas in.
+fn srv6_routes(t: &Topology) -> Vec<Vec<String>> {
+    crate::srv6::table(t)
+        .into_iter()
+        .flat_map(|r| {
+            r.routes.into_iter().map(move |x| {
+                vec![
+                    r.node.clone(),
+                    x.vrf,
+                    x.prefix,
+                    x.path,
+                    x.segments.join(", "),
+                    x.policy,
+                ]
+            })
+        })
+        .collect()
+}
+
 /// En rad per kandidatväg i en SR-policy.
 fn sr_policies(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1884,6 +1940,28 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Används av"),
         ],
         &sr_policies(t),
+    );
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Locator"), "SID", tr("Gör")],
+        &srv6_sids(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            "VRF",
+            tr("Nät"),
+            tr("Väg"),
+            tr("Segment"),
+            tr("Styrd väg"),
+        ],
+        &srv6_routes(t),
+    );
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Roll"), tr("Gränssnitt"), tr("Pool eller LAN")],
+        &pd_rows(t),
     );
     table(
         &mut b,
