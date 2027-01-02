@@ -75,7 +75,7 @@ pub fn composite(k: [u8; 5], m: &Metric) -> u64 {
     }
     let [k1, k2, k3, k4, k5] = k.map(u64::from);
     let bw = u64::from(m.bandwidth);
-    let mut v = k1 * bw + k2 * bw / (256 - u64::from(m.load.min(255))) + k3 * u64::from(m.delay);
+    let mut v = k1 * bw + k2 * bw / (256 - u64::from(m.load)) + k3 * u64::from(m.delay);
     if k5 != 0 {
         v = v * k5 / (u64::from(m.reliability) + k4).max(1);
     }
@@ -170,6 +170,9 @@ pub struct View {
     pub fd: u64,
     pub paths: Vec<Path>,
 }
+
+/// Ett nät att annonsera: värdet och gränssnitten där det ska sägas vara borta.
+type Advertised = (Prefix, (Metric, Option<External>), BTreeSet<usize>);
 
 pub struct Dual {
     pub k: [u8; 5],
@@ -473,7 +476,7 @@ impl Dual {
 
     /// Hela tabellen till en ny granne.
     pub fn full_table(&mut self, id: u32) {
-        let list: Vec<(Prefix, (Metric, Option<External>), BTreeSet<usize>)> = self
+        let list: Vec<Advertised> = self
             .table
             .iter()
             .filter_map(|(p, e)| {
@@ -481,10 +484,7 @@ impl Dual {
                     Some(a) => a.frozen,
                     None => self.current(e),
                 };
-                value
-                    .0
-                    .reachable()
-                    .then(|| (*p, value, self.successor_ifaces(e)))
+                value.0.reachable().then(|| (*p, value, self.successor_ifaces(e)))
             })
             .collect();
         for (p, value, poisoned) in list {

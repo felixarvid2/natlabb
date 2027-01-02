@@ -23,7 +23,10 @@ pub(crate) fn neighbors(e: &mut Env, _: &[String]) -> R {
     status(e, |l, s| {
         let mut rows = vec![
             format!("EIGRP-IPv4 Neighbors for AS({})", s.asn),
-            format!("{:<16} {:<16} {:>5} {:>7} {:>5}", "Address", "Interface", "Hold", "Uptime", "Q Cnt"),
+            format!(
+                "{:<16} {:<16} {:>5} {:>7} {:>5}",
+                "Address", "Interface", "Hold", "Uptime", "Q Cnt"
+            ),
         ];
         rows.extend(s.neighbors.iter().map(|n| {
             format!(
@@ -78,7 +81,10 @@ pub(crate) fn interfaces(e: &mut Env, _: &[String]) -> R {
     status(e, |l, s| {
         let mut rows = vec![
             format!("EIGRP-IPv4 Interfaces for AS({})", s.asn),
-            format!("{:<16} {:>5} {:>6} {:>5} {}", "Interface", "Peers", "Hello", "Hold", "Passive"),
+            format!(
+                "{:<16} {:>5} {:>6} {:>5} {}",
+                "Interface", "Peers", "Hello", "Hold", "Passive"
+            ),
         ];
         rows.extend(s.interfaces.iter().map(|i| {
             format!(

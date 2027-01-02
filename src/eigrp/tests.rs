@@ -110,7 +110,11 @@ impl Lab {
     /// Nästa hopp (routerns nummer) till stubbnätet hos `to`.
     fn next(&self, from: usize, to: usize) -> Vec<usize> {
         let p = net(&format!("10.{}.0.0/24", 100 + to));
-        let Some(route) = self.sim.routers[from].routes().into_iter().find(|r| r.prefix == p) else {
+        let Some(route) = self.sim.routers[from]
+            .routes()
+            .into_iter()
+            .find(|r| r.prefix == p)
+        else {
             return Vec::new();
         };
         let mut out: Vec<usize> = route
@@ -345,7 +349,10 @@ fn variance_ger_olika_dyra_vagar() {
 
 #[test]
 fn fel_as_eller_k_varden_ger_inga_grannar() {
-    for change in [|s: &mut Settings| s.asn = 11, |s: &mut Settings| s.k = [1, 1, 1, 0, 0]] {
+    for change in [
+        |s: &mut Settings| s.asn = 11,
+        |s: &mut Settings| s.k = [1, 1, 1, 0, 0],
+    ] {
         let mut l = lab(2, &[(0, 1)], &[0]);
         change(&mut l.sim.routers[1].settings);
         l.sim.routers[1].dual.k = l.sim.routers[1].settings.k;
@@ -511,7 +518,10 @@ fn natverk_och_kontroll() {
         parse_network("192.168.1.0 0.0.0.255"),
         Some((ip("192.168.1.0"), ip("0.0.0.255")))
     );
-    assert_eq!(parse_network("10.5.5.5"), Some((ip("10.0.0.0"), ip("0.255.255.255"))));
+    assert_eq!(
+        parse_network("10.5.5.5"),
+        Some((ip("10.0.0.0"), ip("0.255.255.255")))
+    );
     for bad in ["", "x", "10.0.0.0/33", "10.0.0.0 1 2", "-a"] {
         assert_eq!(parse_network(bad), None, "{bad}");
     }
@@ -522,14 +532,36 @@ fn natverk_och_kontroll() {
     };
     assert!(check(&good).is_ok());
     // Utan nät går det att spara (IOS: router eigrp före network).
-    assert!(check(&Eigrp { networks: vec![], ..good.clone() }).is_ok());
+    assert!(
+        check(&Eigrp {
+            networks: vec![],
+            ..good.clone()
+        })
+        .is_ok()
+    );
     for bad in [
-        Eigrp { asn: 0, ..good.clone() },
-        Eigrp { router_id: "0.0.0.0".into(), ..good.clone() },
-        Eigrp { k: Some([0, 0, 0, 0, 0]), ..good.clone() },
-        Eigrp { passive: vec!["-x".into()], ..good.clone() },
         Eigrp {
-            ifaces: vec![EigrpIface { iface: "eth0".into(), hello: 20, ..EigrpIface::default() }],
+            asn: 0,
+            ..good.clone()
+        },
+        Eigrp {
+            router_id: "0.0.0.0".into(),
+            ..good.clone()
+        },
+        Eigrp {
+            k: Some([0, 0, 0, 0, 0]),
+            ..good.clone()
+        },
+        Eigrp {
+            passive: vec!["-x".into()],
+            ..good.clone()
+        },
+        Eigrp {
+            ifaces: vec![EigrpIface {
+                iface: "eth0".into(),
+                hello: 20,
+                ..EigrpIface::default()
+            }],
             ..good.clone()
         },
     ] {

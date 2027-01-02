@@ -133,7 +133,10 @@ pub struct Route {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tlv {
     /// K1-K6 och hålltiden.
-    Parameters { k: [u8; 6], hold: u16 },
+    Parameters {
+        k: [u8; 6],
+        hold: u16,
+    },
     /// Grannar som inte ska ta emot nästa paket med CR-flaggan.
     Sequence(Vec<Ipv4Addr>),
     Version,

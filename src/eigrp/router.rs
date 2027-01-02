@@ -190,7 +190,11 @@ impl Router {
         dual.variance = u64::from(settings.variance.max(1));
         dual.max_paths = usize::from(settings.maximum_paths.clamp(1, 32));
         dual.active_time = Duration::from_secs(settings.active_time.max(1).into());
-        let ifaces = settings.interfaces.iter().map(|_| IfaceState::default()).collect();
+        let ifaces = settings
+            .interfaces
+            .iter()
+            .map(|_| IfaceState::default())
+            .collect();
         let statics = settings.statics.iter().copied().collect();
         Router {
             ifaces,
@@ -519,7 +523,10 @@ impl Router {
                 n.up = true;
                 n.since = now;
                 let i = n.iface;
-                let line = format!("Grannen {} på {} är uppe", n.addr, self.settings.interfaces[i].name);
+                let line = format!(
+                    "Grannen {} på {} är uppe",
+                    n.addr, self.settings.interfaces[i].name
+                );
                 let link = self.link(i);
                 self.event(line);
                 (i, link)
@@ -658,8 +665,7 @@ impl Router {
         let (i, addr) = (n.iface, n.addr);
         // En omsändning är likadan. Bara numret räcker inte: FRR:s eigrpd ger
         // en Update till gruppen och ett Reply till en granne samma nummer.
-        if n
-            .last
+        if n.last
             .as_ref()
             .is_some_and(|l| l.0 == p.seq && l.1 == p.opcode && l.2 == p.tlvs)
         {

@@ -423,11 +423,7 @@ fn route_lines(
     let mut out = String::new();
     for (p, r) in old {
         if new.get(p).is_none_or(|n| metric(n) != metric(r)) {
-            let _ = writeln!(
-                out,
-                "route del {p} proto {KERNEL_PROTO} metric {}",
-                metric(r)
-            );
+            let _ = writeln!(out, "route del {p} proto {KERNEL_PROTO} metric {}", metric(r));
         }
     }
     for (p, r) in new {
@@ -457,9 +453,7 @@ fn load(dir: &str) -> anyhow::Result<Settings> {
         s.asn != 0
             && s.interfaces.len() <= MAX_INTERFACES
             && s.networks.len() <= super::MAX_NETWORKS
-            && s.interfaces
-                .iter()
-                .all(|i| crate::frr::iface_name_ok(&i.name)),
+            && s.interfaces.iter().all(|i| crate::frr::iface_name_ok(&i.name)),
         "{}",
         tr("konfigurationen går inte att använda")
     );
@@ -541,7 +535,10 @@ fn run(dir: &str) -> anyhow::Result<()> {
             }
         }
     };
-    log(&mut log_lines, &trf(format!("EIGRP {} startar", router.settings.asn)));
+    log(
+        &mut log_lines,
+        &trf(format!("EIGRP {} startar", router.settings.asn)),
+    );
     while !STOP.load(Ordering::SeqCst) {
         // SAFETY: pekaren och antalet beskriver vektorn.
         unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, TICK_MS) };
@@ -617,7 +614,11 @@ mod tests {
             external,
             metric: 1,
         };
-        let map = |list: Vec<Installed>| list.into_iter().map(|r| (r.prefix, r)).collect::<BTreeMap<_, _>>();
+        let map = |list: Vec<Installed>| {
+            list.into_iter()
+                .map(|r| (r.prefix, r))
+                .collect::<BTreeMap<_, _>>()
+        };
         let old = map(vec![r("10.1.0.0", false, 1), r("10.2.0.0", false, 1)]);
         let new = map(vec![r("10.1.0.0", true, 1)]);
         let names = vec!["eth0".to_string()];

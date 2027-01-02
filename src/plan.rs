@@ -16,12 +16,12 @@ use crate::dmvpn;
 use crate::dns;
 use crate::dnssec;
 use crate::dot1x;
+use crate::eigrp;
 use crate::evpn;
 use crate::evpn_gw;
 use crate::fileserver;
 use crate::frr;
 use crate::gre;
-use crate::eigrp;
 use crate::hsrp;
 use crate::ids;
 use crate::ipsec;
@@ -6658,7 +6658,11 @@ mod tests {
         let lines = |p: &Plan| -> Vec<String> { p.cmds().map(|c| c.argv.join(" ")).collect() };
         let plan = build_plan(&t, &opts);
         let up = lines(&plan);
-        let pos = |v: &[String], x: &str| v.iter().position(|l| l.contains(x)).unwrap_or_else(|| panic!("{x}: {v:#?}"));
+        let pos = |v: &[String], x: &str| {
+            v.iter()
+                .position(|l| l.contains(x))
+                .unwrap_or_else(|| panic!("{x}: {v:#?}"))
+        };
         let start = "eigrp-vakt start /run/natlabb/eigrp/r1";
         assert!(pos(&up, "natlabb-eigrp /run/natlabb/eigrp/r1") < pos(&up, start));
         let daemon = plan.cmds().find(|c| c.argv.join(" ").contains(start)).unwrap();
@@ -6679,7 +6683,8 @@ mod tests {
                 < pos(&d, "eigrp-vakt start /run/natlabb/eigrp/r2")
         );
         assert!(
-            !d.iter().any(|l| l.contains("eigrp/r1") || l.contains("netns del")),
+            !d.iter()
+                .any(|l| l.contains("eigrp/r1") || l.contains("netns del")),
             "{d:?}"
         );
         assert!(diff_plan(&t, &t, &opts).cmds().next().is_none());

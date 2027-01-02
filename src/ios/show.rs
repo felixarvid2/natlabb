@@ -384,7 +384,9 @@ fn routes(e: &mut Env, v6: bool, vrf_name: Option<String>) -> R {
             t == table && is6 == v6 && !r.dst.starts_with("fe80") && !r.dst.starts_with("ff")
         });
         let all_zero = if v6 { "::/0" } else { "0.0.0.0/0" };
-        let mut rows = vec![tr("Koder: C ansluten, S statisk, O OSPF, B BGP, R RIP, D EIGRP, D EX EIGRP extern").to_string()];
+        let mut rows = vec![
+            tr("Koder: C ansluten, S statisk, O OSPF, B BGP, R RIP, D EIGRP, D EX EIGRP extern").to_string(),
+        ];
         match all.iter().find(|r| r.dst == "default") {
             Some(d) => rows.push(format!(
                 "Gateway of last resort is {} to network {all_zero}",

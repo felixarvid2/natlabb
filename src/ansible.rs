@@ -859,7 +859,10 @@ pub fn export(t: &Topology) -> Bundle {
             ));
         }
         if n.ns.eigrp.take().is_some() {
-            skipped.push(format!("{}: EIGRP (Nätlabbs egen tjänst följde inte med)", n.name));
+            skipped.push(format!(
+                "{}: EIGRP (Nätlabbs egen tjänst följde inte med)",
+                n.name
+            ));
         }
         if !std::mem::take(&mut n.ns.hsrp).is_empty() {
             skipped.push(format!("{}: HSRP (Nätlabbs egen tjänst följde inte med)", n.name));

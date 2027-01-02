@@ -507,6 +507,9 @@ fn eigrp_foljer_med_med_granssnittens_varden() {
     assert_eq!((e.asn, e.router_id.as_str()), (10, "1.1.1.1"));
     assert_eq!(e.networks, ["10.0.0.0"]);
     assert_eq!((e.passive.len(), e.redistribute_static), (1, true), "{e:?}");
-    let i = e.ifaces.first().unwrap_or_else(|| panic!("{:?}", got.report.lines()));
+    let i = e
+        .ifaces
+        .first()
+        .unwrap_or_else(|| panic!("{:?}", got.report.lines()));
     assert_eq!((i.delay, i.bandwidth, i.hello, i.hold), (100, 1000, 2, 6));
 }

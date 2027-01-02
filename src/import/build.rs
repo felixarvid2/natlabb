@@ -1180,9 +1180,7 @@ impl<'a> Builder<'a> {
             return;
         }
         for l in lines {
-            if l.text.starts_with("ip ospf hello-interval ")
-                || (d_eigrp && eigrp_line(&l.text))
-            {
+            if l.text.starts_with("ip ospf hello-interval ") || (d_eigrp && eigrp_line(&l.text)) {
                 continue;
             }
             let text = self.translate(dev, node, &l.text);
@@ -1756,7 +1754,12 @@ pub(super) fn build(
 
 /// Gränssnittsrader som hör till EIGRP.
 fn eigrp_line(l: &str) -> bool {
-    ["ip hello-interval eigrp ", "ip hold-time eigrp ", "delay ", "bandwidth "]
-        .iter()
-        .any(|p| l.starts_with(p))
+    [
+        "ip hello-interval eigrp ",
+        "ip hold-time eigrp ",
+        "delay ",
+        "bandwidth ",
+    ]
+    .iter()
+    .any(|p| l.starts_with(p))
 }

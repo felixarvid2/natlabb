@@ -197,10 +197,7 @@ pub(super) fn live_section(
                         ui.label(format!("{state} {}  FD {fd}", r.prefix));
                         for p in &r.paths {
                             let mark = if p.successor { "*" } else { " " };
-                            ui.weak(format!(
-                                " {mark} {} ({}/{})",
-                                p.via, p.distance, p.reported
-                            ));
+                            ui.weak(format!(" {mark} {} ({}/{})", p.via, p.distance, p.reported));
                         }
                     }
                 });

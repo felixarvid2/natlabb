@@ -140,7 +140,11 @@ fn kommandona_for_varje_slags_fel() {
     for (spec, action) in [("stoppa r1:eigrp", "stop"), ("krascha r1:eigrp", "crash")] {
         let f = parse_fault(&t, spec).unwrap();
         let c = commands(&t, &opts(), &[f], &all_up(&t)).unwrap();
-        assert!(c.fault[0].join(" ").contains(&format!("eigrp-vakt {action} ")), "{:?}", c.fault);
+        assert!(
+            c.fault[0].join(" ").contains(&format!("eigrp-vakt {action} ")),
+            "{:?}",
+            c.fault
+        );
         assert_eq!(c.restore, [in_ns("r1", crate::eigrp::start_argv("r1"))]);
     }
 

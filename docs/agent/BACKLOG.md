@@ -1512,7 +1512,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   datagram som räknas i målet), och "når inte" kräver att tjänsten lyssnar. Gränser: andra UDP-tjänster än DNS och NTP svarar inte
   i mätningen, kommandon går inte att köra i VM, det finns inget testslag för "samma VLAN". Riktigt test i `tests/real_labbtest.rs`
   kört på 6.8 och 7.0.
-- [ ] (claimed: claude) EIGRP. FRR:s eigrpd klarar inte omkoppling (provat med 8.4 och 10.7), så Nätlabb får en egen tjänst (RFC 7868).
+- [x] EIGRP. FRR:s eigrpd klarar inte omkoppling (provat med 8.4 och 10.7), så Nätlabb får en egen tjänst (RFC 7868).
+  Klart: egen tjänst (`natlabb eigrp-vakt`, IPv4, klassisk metrik, DUAL) med `router eigrp` i kommandoraden och
+  Cisco-importen, inspektor med status, offlinerutter, feltest, mallen `eigrp`. Riktigt test `tests/real_eigrp.rs`
+  kört på 6.8 och 7.0. Gränser: ingen autentisering, summering, stub, bred metrik, VRF eller IPv6; provat mot
+  FRR:s eigrpd 8.4.4, inte mot Cisco.
 - [x] HSRP: redundant gateway som på Cisco.
   Klart: egen tjänst (`natlabb hsrp-vakt`, HSRP v1 och v2, IPv4, klartextlösenord) med macvlan för den virtuella MAC-adressen,
   `standby` i kommandoraden och Cisco-importen, inspektor med status, feltest, vägspårning, mallen `hsrp`.

@@ -915,11 +915,7 @@ fn learned_family(
     let ospf = ospf(t, ports, base, v6);
     let rip = rip(t, ports);
     let isis = isis(t, ports, base, v6);
-    let eigrp = if v6 {
-        HashMap::new()
-    } else {
-        eigrp(t, ports)
-    };
+    let eigrp = if v6 { HashMap::new() } else { eigrp(t, ports) };
     let bgp = bgp(t, ports, base, &ospf, &rip, v6);
     let mut out = HashMap::new();
     for n in t
@@ -1190,11 +1186,17 @@ mod tests {
     fn eigrp_i_triangeln_viker_undan() {
         let mut t = template("eigrp");
         let r1 = learned(&t, "r1");
-        assert!(r1.iter().any(|l| l == "10.3.0.0/24 via 10.0.13.2 eigrp"), "{r1:?}");
+        assert!(
+            r1.iter().any(|l| l == "10.3.0.0/24 via 10.0.13.2 eigrp"),
+            "{r1:?}"
+        );
         assert!(crate::scenario::reaches(&t, id(&t, "pc1"), "10.3.0.10"));
         set_up(&mut t, "r1", "eth2", false);
         let r1 = learned(&t, "r1");
-        assert!(r1.iter().any(|l| l == "10.3.0.0/24 via 10.0.12.2 eigrp"), "{r1:?}");
+        assert!(
+            r1.iter().any(|l| l == "10.3.0.0/24 via 10.0.12.2 eigrp"),
+            "{r1:?}"
+        );
         assert!(crate::scenario::reaches(&t, id(&t, "pc1"), "10.3.0.10"));
     }
 

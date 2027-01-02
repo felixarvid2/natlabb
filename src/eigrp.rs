@@ -135,15 +135,15 @@ pub struct EigrpIface {
 
 impl EigrpIface {
     pub fn hello_secs(&self) -> u16 {
-        if self.hello == 0 { DEFAULT_HELLO } else { self.hello }
+        if self.hello == 0 {
+            DEFAULT_HELLO
+        } else {
+            self.hello
+        }
     }
 
     pub fn hold_secs(&self) -> u16 {
-        if self.hold == 0 {
-            DEFAULT_HOLD
-        } else {
-            self.hold
-        }
+        if self.hold == 0 { DEFAULT_HOLD } else { self.hold }
     }
 }
 
@@ -180,8 +180,7 @@ impl Eigrp {
 
     /// Faller någon av adresserna (`a.b.c.d/len`) inom ett `network`?
     pub fn covers(&self, addrs: &[String]) -> bool {
-        let nets: Vec<(Ipv4Addr, Ipv4Addr)> =
-            self.networks.iter().filter_map(|n| parse_network(n)).collect();
+        let nets: Vec<(Ipv4Addr, Ipv4Addr)> = self.networks.iter().filter_map(|n| parse_network(n)).collect();
         addrs
             .iter()
             .filter_map(|a| a.split('/').next()?.trim().parse::<Ipv4Addr>().ok())
@@ -295,20 +294,19 @@ fn addresses(t: &Topology, n: &Node) -> Vec<(String, Vec<(Ipv4Addr, u8)>)> {
 
 /// De statiska IPv4-rutterna i ritningen, med standardrutten.
 fn statics(n: &Node) -> Vec<proto::Prefix> {
-    let mut out: Vec<proto::Prefix> = n
-        .ns
-        .routes
-        .iter()
-        .filter(|r| r.vrf.is_empty())
-        .filter_map(|r| {
-            let d = r.dest.trim();
-            if d == "default" {
-                return Some(proto::Prefix::new(Ipv4Addr::UNSPECIFIED, 0));
-            }
-            let (ip, len) = d.split_once('/').unwrap_or((d, "32"));
-            Some(proto::Prefix::new(ip.parse().ok()?, len.parse().ok()?))
-        })
-        .collect();
+    let mut out: Vec<proto::Prefix> =
+        n.ns.routes
+            .iter()
+            .filter(|r| r.vrf.is_empty())
+            .filter_map(|r| {
+                let d = r.dest.trim();
+                if d == "default" {
+                    return Some(proto::Prefix::new(Ipv4Addr::UNSPECIFIED, 0));
+                }
+                let (ip, len) = d.split_once('/').unwrap_or((d, "32"));
+                Some(proto::Prefix::new(ip.parse().ok()?, len.parse().ok()?))
+            })
+            .collect();
     if n.ns.gateway.trim().parse::<Ipv4Addr>().is_ok() {
         out.push(proto::Prefix::new(Ipv4Addr::UNSPECIFIED, 0));
     }
@@ -319,11 +317,7 @@ fn statics(n: &Node) -> Vec<proto::Prefix> {
 
 /// Router-id: det angivna, annars den högsta adressen.
 pub fn router_id(t: &Topology, n: &Node) -> Ipv4Addr {
-    let given = n
-        .ns
-        .eigrp
-        .as_ref()
-        .and_then(|e| e.router_id.trim().parse().ok());
+    let given = n.ns.eigrp.as_ref().and_then(|e| e.router_id.trim().parse().ok());
     given
         .or_else(|| {
             addresses(t, n)
