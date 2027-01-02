@@ -596,6 +596,18 @@ pub fn plan_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
     if !vrfs.is_empty() {
         out.push(words(&["sysctl", "-w", "net.vrf.strict_mode=1"]));
     }
+    // Ett uppackat IPv4-paket räknas som inkommet på VRF:en eller stamnätets
+    // gränssnitt. De har ingen IPv4-adress, och då kastar avsändarkontrollen
+    // paketet, även i det lösa läget (2) som Ubuntu har som förval.
+    // Kundernas gränssnitt behåller sin kontroll.
+    out.push(words(&["sysctl", "-w", "net.ipv4.conf.all.rp_filter=0"]));
+    for i in core.iter().chain(vrfs.iter().map(|v| &v.0)) {
+        out.push(words(&[
+            "sysctl",
+            "-w",
+            &format!("net/ipv4/conf/{i}/rp_filter=0"),
+        ]));
+    }
     // Regeln före rutterna, så att inget SID är öppet ens en kort stund.
     out.push(words(&["nft", &nft_script(loc, &core)]));
     out.push(words(&[

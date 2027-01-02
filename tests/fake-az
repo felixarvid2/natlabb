@@ -76,7 +76,10 @@ case "$cmd" in
     script=$(flag --scripts "$@")
     [[ $script == @* ]] && script=$(cat "${script#@}")
     out=$(mktemp); err=$(mktemp)
-    printf '%s\n' "$script" | ip netns exec "$NETNS" bash >"$out" 2>"$err"
+    # VM:en har inget systemd: värdens skulle starta tunneln i värdens egna nät.
+    # `ip netns exec` ger en egen mountnamnrymd, så det här syns inte på värden.
+    hide='if [ -d /run/systemd/system ]; then mount -t tmpfs tmpfs /run/systemd || exit 1; fi; exec bash'
+    printf '%s\n' "$script" | ip netns exec "$NETNS" bash -c "$hide" >"$out" 2>"$err"
     rc=$?
     python3 - "$out" "$err" "$rc" <<'PY'
 import json, sys
