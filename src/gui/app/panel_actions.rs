@@ -48,6 +48,38 @@ impl App {
         }
     }
 
+    /// Provar en inloggning i domänen på en egen tråd och skriver resultatet
+    /// i egui:s minne, där panelen läser det.
+    fn ad_login(&mut self, ctx: &egui::Context, client: String, user: String, password: String) {
+        let id = crate::gui::inspector::ad_section::login_id(&client);
+        let say = |text: &str| ctx.data_mut(|m| m.insert_temp(id, text.to_string()));
+        let Some(applied) = self.applied.clone() else {
+            {
+                say("Nätet är inte byggt.");
+                return;
+            }
+        };
+        let Some(exec) = self.live_exec() else {
+            {
+                say("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.");
+                return;
+            }
+        };
+        say("Provar...");
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+                exec.run_cancellable(argv.to_vec(), timeout, cancel)
+            };
+            let line = match crate::ad::login(&applied, &client, &user, &password, &run) {
+                Ok(l) => l.line(),
+                Err(e) => e,
+            };
+            ctx.data_mut(|m| m.insert_temp(id, line));
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn inspector_actions(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
         for a in actions {
             if self.samtid_guest()
@@ -68,6 +100,11 @@ impl App {
             match a {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
                 InspectorAction::OpenZeroTrust => self.zt.win.open = true,
+                InspectorAction::AdLogin {
+                    client,
+                    user,
+                    password,
+                } => self.ad_login(ctx, client, user, password),
                 InspectorAction::OpenAudit => self.ssh.audit_open = true,
                 InspectorAction::OpenWaf => self.waf.open = true,
                 InspectorAction::Kommandorad(n) => self.term.win.open(n),

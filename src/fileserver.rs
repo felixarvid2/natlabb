@@ -390,6 +390,27 @@ pub fn setup_argv(n: &Node, index: usize, lab: &str) -> Vec<String> {
     v
 }
 
+/// Samma som [`setup_argv`] för en filserver i domänen `dom`: bara
+/// `smb.conf` och utdelningarna. Användarna kommer från domänen.
+pub fn member_setup_argv(n: &Node, index: usize, lab: &str, dom: &crate::ad::Domain) -> Vec<String> {
+    let s = &n.ns.services[index];
+    let d = crate::services::paths(&n.name, index).dir;
+    let mut v = setup_argv(n, index, lab)[..7].to_vec();
+    v.push("smb.conf".to_string());
+    v.push(crate::services::base64(&crate::ad::member_conf(
+        s, &n.name, dom, &d,
+    )));
+    for sh in shares(s) {
+        v.push(format!("share.{}", sh.name.trim()));
+        v.push(crate::services::base64(&format!(
+            "Utdelningen {} på {}.\n",
+            sh.name.trim(),
+            n.name
+        )));
+    }
+    v
+}
+
 /// Sambas startskript: en egen mountnamnrymd med labbets konton, och väntan
 /// tills porten lyssnar.
 pub fn samba_start_script() -> &'static str {
@@ -514,6 +535,10 @@ pub fn problems(s: &Service) -> Vec<String> {
             ));
         }
         seen.push(name);
+        // I en domän prövas namnen mot domänen (se `crate::ad`).
+        if crate::ad::is_member(s) {
+            continue;
+        }
         if s.engine == ServiceEngine::Ganesha {
             if !sh.users.is_empty() {
                 out.push(format!(
@@ -545,7 +570,10 @@ pub fn problems(s: &Service) -> Vec<String> {
             "Högst {MAX_SHARES} utdelningar används; resten hoppas över."
         ));
     }
-    if s.engine != ServiceEngine::Ganesha {
+    if s.engine == ServiceEngine::Ganesha && !s.ad_realm.trim().is_empty() {
+        out.push("NFS kan inte gå med i en domän, så domänen gäller inte.".into());
+    }
+    if s.engine != ServiceEngine::Ganesha && !crate::ad::is_member(s) {
         out.extend(crate::mail::account_problems(s, "användare"));
         if s.accounts
             .iter()

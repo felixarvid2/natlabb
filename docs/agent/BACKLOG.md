@@ -1541,7 +1541,12 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: DoT och DoH på Bind9 med certifikat från labbets CA, dnsdist som vidarebefordrare i datorn, DNS-regler på routern (spärr, omstyrning, vem som försökt), kanariedomänen, mallen doh. Begränsningar: DoH spärras bara mot kända adresser, omstyrningen är IPv4, paketflödet visar inga DNS-uppslag (skillnaden syns i fångst), försöken är inte sedda med data på skärm. tests/real_kryptdns.rs körd på 6.8 och 7.0.
 - [x] Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
   Klart: styrenhet (egen Modbus TCP-server, tank, transportband, värme), operatörspanel, fönstret Industrinät, zoner, Modbusfilter, CLI, MCP, mallen industri och Academy-kursen. Riktigt test tests/real_modbus.rs godkänt på 6.8 och 7.0. Gränser: bara IPv4, inget registerkrav i Labbtest, paketflödet visar inte Modbus för sig, inte över flera datorer eller i Ansible/containerlab-exporten.
-- [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
+- [x] Active Directory med Samba: domän, inloggning och grupper.
+  Klart: tjänsten och enhetstypen Domänkontrollant (Samba AD DC med egen DNS), användare, grupper och OU:er utan ombyggd domän, datorer som
+  medlemmar med krb5.conf och Prova inloggning (biljett och grupper), Samba-filservern som medlemsserver med winbind och utdelningar styrda av
+  domängrupper, mallen `ad`. Gränser: en domän per dator, bara IPv4, inga grupprinciper, förtroenden eller flera DC, ingen PAM-inloggning eller
+  maskinkonto för datorerna, ingen Windows-klient provad, gruppmedlemskapet i provet läses med NTLM (biljetten med Kerberos).
+  Riktigt test `tests/real_ad.rs` kört och grönt i VM med kärna 6.8 och 7.0.
 - [x] AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
   Klart: enhet AWS EC2, fönster, inspektor, `natlabb aws`, MCP och assistenten (ändringar kräver
   godkännande), delad kod i `src/cloud.rs`. Gränser: bara Linux med publik IPv4 och SSM; UDP-porten

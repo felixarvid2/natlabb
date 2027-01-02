@@ -7,6 +7,7 @@
 //! /var/lib/natlabb/data/<data-id>/
 //!     filer/namn, shares/<utdelning>/
 //!     brev/namn, mail/<domän>/<brevlåda>/ (även Dovecots index), spool/ (Postfix kö)
+//!     ad/namn, private/, state/ (domändatabasen), shares/<utdelning>/
 //! ```
 //!
 //! Katalogerna binds in över de vanliga sökvägarna i tjänstens egen
@@ -45,6 +46,7 @@ pub fn kind(s: &Service) -> Option<&'static str> {
     match s.kind {
         ServiceKind::Fileserver => Some("filer"),
         ServiceKind::Mail => Some("brev"),
+        ServiceKind::DomainController => Some("ad"),
         _ => None,
     }
 }
@@ -111,7 +113,7 @@ pub fn dir_ok(d: &str) -> bool {
     d.strip_prefix(ROOT)
         .and_then(|r| r.strip_prefix('/'))
         .and_then(|r| r.split_once('/'))
-        .is_some_and(|(id, kind)| id_ok(id) && matches!(kind, "filer" | "brev"))
+        .is_some_and(|(id, kind)| id_ok(id) && matches!(kind, "filer" | "brev" | "ad"))
 }
 
 /// Namnet `labb/enhet` som listan visar: labbets nyckel utan kontrollsumman.
@@ -159,10 +161,10 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<String> {
             out.push(format!(
                 "En annan tjänst har samma data_id, så de delar {}. Ta bort data_id i labbfilen för \
                  den ena.",
-                if s.kind == ServiceKind::Mail {
-                    "brev"
-                } else {
-                    "filer"
+                match s.kind {
+                    ServiceKind::Mail => "brev",
+                    ServiceKind::DomainController => "domän",
+                    _ => "filer",
                 }
             ));
         }
@@ -190,7 +192,7 @@ cmd="$1"
 shift
 case "$cmd" in
 list)
-    for p in "$r"/*/filer "$r"/*/brev; do
+    for p in "$r"/*/filer "$r"/*/brev "$r"/*/ad; do
         show "$p"
     done
     ;;
@@ -218,6 +220,9 @@ clear)
             */brev)
                 if [ -d "$p/mail" ] && [ ! -L "$p/mail" ]; then find "$p/mail" -mindepth 1 -delete; fi
                 if [ -d "$p/spool" ] && [ ! -L "$p/spool" ]; then find "$p/spool" -type f -delete; fi
+                ;;
+            */ad)
+                echo "Nätlabb: domänen används, riv nätet först: $p" >&2
                 ;;
             esac
         else

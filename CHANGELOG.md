@@ -19,6 +19,7 @@
 - **SRv6:** Segment Routing över IPv6, med styrda vägar och L3VPN per VRF.
 - **IPv6-prefix från leverantören (DHCPv6-PD):** kundens router får ett prefix och delar ut ett eget /64 på varje LAN.
 - **AWS:** Linux-instanser i Amazon EC2 kan kopplas in i ritningen som en Azure-VM (fönstret AWS, `natlabb aws` och MCP). Anslutningsskriptet lämnar inte längre kvar en provlänk i maskinen, inte heller i Azure.
+- **Active Directory med Samba:** domänkontrollant med användare, grupper och OU:er, filserver i domänen med utdelningar efter grupp, och datorer som medlemmar med Prova inloggning. Mallen `ad`.
 - **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 

@@ -2475,6 +2475,22 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // Domänens namn, lösenord, användare och grupper.
+            if s.kind == crate::model::ServiceKind::DomainController {
+                for message in crate::ad::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            if crate::ad::is_member(s) && !crate::ad::member_installed() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    "winbind är inte installerat, så filservern kan inte gå med i domänen. Installera \
+                     paketen winbind och libnss-winbind."
+                        .into(),
+                );
+            }
             // Filserverns utdelningar, användare och nät.
             if s.kind == crate::model::ServiceKind::Fileserver {
                 for message in crate::fileserver::problems(s) {
@@ -2519,6 +2535,19 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+        }
+        for message in crate::ad::node_problems(t, n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if crate::ad::is_client(n) && !crate::ad::client_installed() {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                "kinit är inte installerat, så datorn kan inte logga in i domänen. Installera paketet \
+                 krb5-user."
+                    .into(),
+            );
         }
         for message in crate::svcdata::problems(t, n) {
             warning(out, Some(n.id), None, message);

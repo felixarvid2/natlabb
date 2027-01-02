@@ -255,8 +255,13 @@ pub fn run_argv(n: &Node, mark: Option<&str>) -> Vec<String> {
 /// att hämta en avbild kan ta minuter.
 pub fn timeout_secs(argv: &[String]) -> Option<u64> {
     match argv {
+        [ip, netns, exec, _, rest @ ..] if ip == "ip" && netns == "netns" && exec == "exec" => {
+            timeout_secs(rest)
+        }
         [sh, c, _, name, ..] if sh == "sh" && c == "-c" && name == PULL_NAME => Some(600),
-        [sh, c, _, name, ..] if sh == "sh" && c == "-c" => crate::k8s::timeout_secs(name),
+        [sh, c, _, name, ..] if sh == "sh" && c == "-c" => {
+            crate::ad::timeout_secs(name).or_else(|| crate::k8s::timeout_secs(name))
+        }
         [e, run, ..] if run == "run" && Engine::from_program(e).is_some() => Some(120),
         _ => None,
     }

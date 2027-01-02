@@ -1251,6 +1251,7 @@ pub(super) fn port_security_section(
 
 /// Tjänster på en nod: motor, port och egen HTML, samt läget, de senaste
 /// loggraderna och en knapp som startar om tjänsten.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn services_section(
     ui: &mut egui::Ui,
     n: &mut Node,
@@ -1259,6 +1260,7 @@ pub(super) fn services_section(
     roa_hints: &(Vec<crate::rpki::Roa>, Vec<String>),
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
+    domains: &[super::ad_section::Choice],
 ) {
     heading(ui, tr("Tjänster"));
     ui.weak(tr(
@@ -1293,7 +1295,10 @@ pub(super) fn services_section(
                     }
                     if matches!(
                         s.kind,
-                        ServiceKind::Fileserver | ServiceKind::Radius | ServiceKind::Tacacs
+                        ServiceKind::Fileserver
+                            | ServiceKind::Radius
+                            | ServiceKind::Tacacs
+                            | ServiceKind::DomainController
                     ) {
                         ui.label(tr("Port"));
                         ui.label(s.engine.port().to_string());
@@ -1350,7 +1355,14 @@ pub(super) fn services_section(
                 ServiceKind::Monitor => mon::monitor_fields(ui, s),
                 ServiceKind::Mail => mail_fields(ui, s, id, i),
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
-                ServiceKind::Fileserver => share_fields(ui, s, id, i),
+                ServiceKind::Fileserver => {
+                    if !super::ad_section::member_fields(ui, s, id, i, domains) {
+                        share_fields(ui, s, id, i);
+                    }
+                }
+                ServiceKind::DomainController => {
+                    super::ad_section::dc_fields(ui, s, &node, id, i, info, actions);
+                }
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::Tacacs => tacacs_fields(ui, &mut s.tacacs, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
@@ -1572,6 +1584,10 @@ pub(super) fn services_section(
                     engine: ServiceEngine::Slapd,
                     ..Service::default()
                 });
+            }
+            if ui.button(tr("Domänkontrollant")).clicked() {
+                ui.close();
+                n.ns.services.push(crate::ad::new_service());
             }
             if ui.button(tr("Filserver")).clicked() {
                 ui.close();
@@ -1913,7 +1929,7 @@ fn mail_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
 }
 
 /// En rad per konto: namn, eventuellt fullständigt namn och lösenord.
-fn account_fields(
+pub(super) fn account_fields(
     ui: &mut egui::Ui,
     accounts: &mut Vec<Account>,
     id: NodeId,

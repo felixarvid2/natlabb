@@ -804,6 +804,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::pppoe::RUN_DIR
                     || d == crate::nat64::RUN_DIR
                     || d == crate::wifi::RUN_DIR
+                    || d == crate::ad::CLIENT_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
@@ -2667,6 +2668,19 @@ fn dot1x_log_ok(p: &str) -> bool {
         || (crate::dot1x::dir_ok(dir, 'c') && file.strip_suffix(".log").is_some_and(crate::dot1x::iface_ok))
 }
 
+/// En dators mapp för Kerberos-filer: ett enda ofarligt namn under
+/// `crate::ad::CLIENT_DIR`.
+fn ad_client_dir_ok(d: &str) -> bool {
+    d.strip_prefix(crate::ad::CLIENT_DIR)
+        .and_then(|r| r.strip_prefix('/'))
+        .is_some_and(|n| {
+            !n.is_empty()
+                && !n.starts_with(['-', '.'])
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
 fn rm(args: &[String]) -> R {
     let dir = crate::dhcp::RUN_DIR;
     let svc = crate::services::RUN_DIR;
@@ -2704,6 +2718,7 @@ fn rm(args: &[String]) -> R {
                     || d == crate::zerotrust::CLIENT_DIR
                     || crate::pxe::node_dir_ok(d)
                     || netns_ssl_ok(d)
+                    || ad_client_dir_ok(d)
                     || crate::portsecurity::path_ok(d)
                     || crate::dot1x::dir_ok(d, 's')
                     || crate::dot1x::dir_ok(d, 'c')) =>
@@ -3151,6 +3166,12 @@ enum Script {
     MailStart,
     LdapSetup,
     LdapStart,
+    AdSetup,
+    AdStart,
+    AdClient,
+    AdMemberSetup,
+    AdMemberStart,
+    AdLogin,
     RadiusSetup,
     TacacsSetup,
     RadiusStart,
@@ -3550,6 +3571,16 @@ fn scripts() -> &'static [(String, Script)] {
             Script::LdapStart,
         );
         add(crate::svcdata::list_argv(), Script::Data);
+        for (script, kind) in [
+            (crate::ad::setup_script(), Script::AdSetup),
+            (crate::ad::start_script(), Script::AdStart),
+            (crate::ad::client_script(), Script::AdClient),
+            (crate::ad::member_setup_script(), Script::AdMemberSetup),
+            (crate::ad::member_start_script(), Script::AdMemberStart),
+            (crate::ad::login_script(), Script::AdLogin),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::fileserver::setup_script()]
                 .map(String::from)
@@ -4443,6 +4474,64 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 need_num("Porten", port)
             }
             _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
+        },
+        Script::AdSetup => {
+            let [n, dir, data, _name, pairs @ ..] = rest else {
+                return Err(
+                    "domänskriptet tar katalog, datamapp, namn och par av filnamn och innehåll".into(),
+                );
+            };
+            if n != crate::ad::SETUP_NAME
+                || !crate::services::dir_ok(dir)
+                || !crate::svcdata::dir_ok(data)
+                || !data.ends_with("/ad")
+                || pairs.len() % 2 != 0
+            {
+                return Err("domänskriptet tar en tjänstekatalog, en domänmapp och par".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::ad::file_ok(&pair[0]) {
+                    return Err(format!("domänskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::AdStart => match rest {
+            [n, dir] if n == crate::ad::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("domänkontrollantens startskript tar en tjänstekatalog".into()),
+        },
+        Script::AdClient => match rest {
+            [n, dir, conf] if n == crate::ad::CLIENT_NAME && ad_client_dir_ok(dir) => base64_ok(conf),
+            _ => Err("domänklientens skript tar datorns mapp och en fil".into()),
+        },
+        Script::AdMemberSetup => match rest {
+            [n, dir, krb5, resolv, join]
+                if n == crate::ad::MEMBER_SETUP_NAME && crate::services::dir_ok(dir) =>
+            {
+                base64_ok(krb5)?;
+                base64_ok(resolv)?;
+                base64_ok(join)
+            }
+            _ => Err("domänfilserverns skript tar en tjänstekatalog och tre filer".into()),
+        },
+        Script::AdMemberStart => match rest {
+            [n, dir] if n == crate::ad::MEMBER_START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("domänfilserverns startskript tar en tjänstekatalog".into()),
+        },
+        Script::AdLogin => match rest {
+            [n, dir, user, realm, server, password]
+                if n == crate::ad::LOGIN_NAME
+                    && ad_client_dir_ok(dir)
+                    && (crate::ad::name_ok(user) || user == "administrator")
+                    && crate::ad::realm_ok(&realm.to_ascii_lowercase())
+                    && server
+                        .strip_suffix(&format!(".{}", realm.to_ascii_lowercase()))
+                        .is_some_and(|h| h == crate::ad::host_name(h)) =>
+            {
+                base64_ok(password)
+            }
+            _ => Err("inloggningsprovet tar datorns mapp, användare, domän, server och lösenord".into()),
         },
         Script::PbxSetup => {
             let [n, dir, pairs @ ..] = rest else {
@@ -8260,6 +8349,67 @@ mod tests {
             *bad.last_mut().unwrap() = "/etc".into();
             assert!(check(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn ad_commands_are_allowed() {
+        let t = (crate::templates::all()
+            .iter()
+            .find(|t| t.id == "ad")
+            .unwrap()
+            .build)();
+        let node = |name: &str| t.nodes.iter().find(|n| n.name == name).unwrap();
+        let (dc, fil, pc) = (node("dc1"), node("fil1"), node("pc1"));
+        let dom = crate::ad::find(&t, "labb.test").unwrap();
+        let setup = crate::ad::setup_argv(&t, dc, 0, "labb");
+        let start = in_ns("dc1", crate::ad::start_argv(dc, 0));
+        let client = crate::ad::client_argv(&t, pc).unwrap();
+        let member = crate::fileserver::member_setup_argv(fil, 0, "labb", &dom);
+        let join = crate::ad::member_setup_argv(fil, 0, &dom);
+        let member_start = in_ns("fil1", crate::ad::member_start_argv(fil, 0));
+        let login = in_ns("pc1", crate::ad::login_argv("pc1", &dom, "anna", "Natlabb123!"));
+        all_ok(
+            "domän",
+            &[
+                setup.clone(),
+                start.clone(),
+                client.clone(),
+                member,
+                join.clone(),
+                member_start.clone(),
+                login.clone(),
+            ],
+        );
+        let denied = |argv: &Vec<String>, i: usize, value: &str| {
+            let mut bad = argv.clone();
+            let i = bad.len() - i;
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        };
+        // Räknat bakifrån, så att `ip netns exec` framför inte spelar någon roll.
+        denied(&start, 1, "/var/lib/samba");
+        denied(&start, 2, "natlabb-annat");
+        denied(&member_start, 1, "/etc");
+        denied(&client, 2, "/etc");
+        denied(&client, 1, "inte base64!");
+        denied(&login, 1, "inte base64!");
+        denied(&login, 2, "server.annan.test");
+        denied(&login, 3, "labb.test; rm");
+        denied(&login, 4, "anna; rm -rf /");
+        denied(&login, 4, "-k");
+        denied(&login, 5, "/etc");
+        let mut bad = setup.clone();
+        bad[5] = "/var/lib/samba".into();
+        assert!(check(&bad).is_err());
+        for (i, value) in [(1, "inte base64!"), (2, "../smb.conf")] {
+            denied(&setup, i, value);
+        }
+        denied(&join, 1, "inte base64!");
+        // Bara skripten som Nätlabb själv skickar.
+        let mut bad = start.clone();
+        let i = bad.len() - 3;
+        bad[i].push_str("\nid");
+        assert!(check(&bad).is_err());
     }
 
     #[test]

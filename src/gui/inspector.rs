@@ -13,6 +13,8 @@ use crate::mstp::{Instance, Mstp};
 
 #[path = "inspector_acl.rs"]
 mod acl_ui;
+#[path = "inspector_ad.rs"]
+pub(super) mod ad_section;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
@@ -159,6 +161,12 @@ pub enum InspectorAction {
     OpenOverview,
     /// Öppna fönstret Zero trust.
     OpenZeroTrust,
+    /// Prova att `user` loggar in i domänen från datorn `client`.
+    AdLogin {
+        client: String,
+        user: String,
+        password: String,
+    },
     /// Öppna kommandologgen (vem körde vad över SSH).
     OpenAudit,
     /// Öppna fönstret Webbrandvägg.
@@ -998,6 +1006,10 @@ fn node_view(
             );
         }
     }
+    let ad_domains = ad_section::choices(topo);
+    if let Some(n) = topo.node_mut(id) {
+        ad_section::client_section(ui, n, id, &ad_domains, info, actions);
+    }
     k8s_section::section(ui, topo, id, info, actions);
     if !info.guest {
         ssh_ui::section(ui, topo, id, info, actions);
@@ -1026,7 +1038,7 @@ fn node_view(
                     Appliance::None | Appliance::Iptelefon | Appliance::Sensor | Appliance::Styrdon
                 )
         {
-            live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
+            live::services_section(ui, n, id, &candidates, &roa_hints, info, actions, &ad_domains);
         }
         iot_section::broker_section(ui, n, id, &sensors, &actuators);
         if n.creates_netns() || n.kind.is_switch() {

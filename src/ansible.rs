@@ -551,6 +551,10 @@ fn add_services(
             skipped.push(format!("{}: telefonväxeln (Asterisk) sätts inte upp", n.name));
             continue;
         }
+        if svc.kind == ServiceKind::DomainController || crate::ad::is_member(svc) {
+            skipped.push(format!("{}: Active Directory sätts inte upp", n.name));
+            continue;
+        }
         p.packages
             .extend(e.package().split_whitespace().map(String::from));
         let port = services::port(svc);

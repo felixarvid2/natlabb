@@ -322,6 +322,12 @@ pub fn all() -> Vec<Template> {
             build: hsrp,
         },
         Template {
+            id: "ad",
+            title: "Active Directory med Samba",
+            description: "En domänkontrollant, en filserver i domänen och två datorer. Bara användaren i gruppen larare kommer åt utdelningen prov. Kräver paketen samba, winbind och krb5-user.",
+            build: ad,
+        },
+        Template {
             id: "gre",
             title: "GRE-tunnel mellan två kontor",
             description: "Två kontorsroutrar och en leverantör mellan dem. En GRE-tunnel bär OSPF mellan kontorens nät. Kräver paketet frr.",
@@ -2854,6 +2860,76 @@ fn hsrp() -> Topology {
     t
 }
 
+/// En domän `labb.test` med domänkontrollant, en filserver i domänen och två
+/// datorer. Anna är lärare och kommer åt utdelningen `prov`, Bo gör det inte.
+fn ad() -> Topology {
+    use crate::model::{Account, LdapGroup, Share};
+    const DC: &str = "10.70.0.1";
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let dc = t.add_appliance(Appliance::Domankontrollant, [160.0, 360.0]);
+    t.node_mut(dc).unwrap().name = "dc1".into();
+    let fil = t.add_appliance(Appliance::Filserver, [320.0, 360.0]);
+    t.node_mut(fil).unwrap().name = "fil1".into();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [480.0, 360.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [640.0, 360.0]);
+    for (n, addr) in [
+        (dc, "10.70.0.1/24"),
+        (fil, "10.70.0.2/24"),
+        (pc1, "10.70.0.11/24"),
+        (pc2, "10.70.0.12/24"),
+    ] {
+        let l = t.add_link(n, sw);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let s = &mut t.node_mut(dc).unwrap().ns.services[0];
+    s.accounts = ["anna", "bo"]
+        .map(|name| Account {
+            name: name.into(),
+            ..Account::default()
+        })
+        .to_vec();
+    s.groups = vec![
+        LdapGroup {
+            name: "larare".into(),
+            members: vec!["anna".into()],
+        },
+        LdapGroup {
+            name: "elever".into(),
+            members: vec!["bo".into()],
+        },
+    ];
+    let s = &mut t.node_mut(fil).unwrap().ns.services[0];
+    s.ad_realm = crate::ad::DEFAULT_REALM.into();
+    s.accounts.clear();
+    s.shares = vec![
+        Share {
+            name: "prov".into(),
+            users: vec!["larare".into()],
+            ..Share::default()
+        },
+        Share {
+            name: "public".into(),
+            ..Share::default()
+        },
+    ];
+    for id in [fil, pc1, pc2] {
+        t.node_mut(id).unwrap().ns.nameservers = vec![DC.into()];
+    }
+    for id in [pc1, pc2] {
+        t.node_mut(id).unwrap().ns.ad_realm = crate::ad::DEFAULT_REALM.into();
+    }
+    t.name = "Active Directory med Samba".into();
+    t.notes = "dc1 är domänkontrollant för labb.test, fil1 är filserver i domänen och pc1 och pc2 är \
+               datorer i den. Alla lösenord är Natlabb123!. Det tar en stund att skapa domänen första \
+               gången. Markera pc1 och tryck på Prova inloggning för anna och bo. I pc1:s kommandorad: \
+               export KRB5_CONFIG=/run/natlabb/ad/pc1/krb5.conf, kinit anna och smbclient \
+               //fil1.labb.test/prov --use-kerberos=required -c ls. Anna är i gruppen larare och kommer \
+               åt utdelningen prov, Bo gör det inte. Båda kommer åt public."
+        .into();
+    t
+}
+
 /// Två routrar i AS 65001 och 65002 med en dator bakom varje.
 fn bgp() -> Topology {
     let mut t = Topology::default();
@@ -5086,6 +5162,7 @@ mod tests {
                 "nat64",
                 "vrrp",
                 "hsrp",
+                "ad",
                 "gre",
                 "dmvpn",
                 "sdwan",

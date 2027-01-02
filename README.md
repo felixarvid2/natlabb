@@ -403,6 +403,7 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | Databasserver | PostgreSQL | [Databasserver](#databasserver) |
 | E-postserver | Postfix och Dovecot | [E-postserver](#e-postserver) |
 | Katalogserver | OpenLDAP | [Katalogserver](#katalogserver) |
+| Domänkontrollant | Active Directory med Samba | [Active Directory](#active-directory-samba) |
 | Proxyserver | Squid eller Tinyproxy | [Proxyserver](#proxyserver) |
 | VPN-gateway | WireGuard eller OpenVPN | [VPN-gateway](#vpn-gateway-wireguard-och-openvpn) |
 | IPsec | IKEv2 med strongSwan mellan två gateways | [IPsec](#ipsec-strongswan-ikev2) |
@@ -891,6 +892,20 @@ ldapsearch -x -H ldap://10.0.0.10 -D uid=anna,ou=users,dc=skolan,dc=lab -W \
 Bara den som har loggat in får söka, och lösenorden kan aldrig läsas, bara användas för inloggning. De skrivs som saltade hashar. Katalogen byggs från labbfilen med `slapadd` vid varje start, så ändringar gjorda med `ldapadd` försvinner (det finns inget administratörskonto). Förbindelsen är okrypterad (ett labb, ingen TLS).
 
 slapd körs i en egen mountnamnrymd där tjänstens filer ligger över `/var/lib/ldap`, så att Ubuntus AppArmor-profil för slapd gäller utan ändringar. En AI-assistent sätter fälten med `service_base_dn`, `service_accounts` och `service_groups`. Kräver paketen `slapd` och `ldap-utils`. Riktigt test i `tests/real_ldap.rs`.
+
+## Active Directory (Samba)
+
+Palettposten **Domänkontrollant** skapar en dator med en domänkontrollant (Samba AD DC): Kerberos, LDAP, SMB och DNS. Inspektorn har fälten **Domän** (t.ex. `labb.test`, inte `.local`), **NetBIOS-namn**, **Adminlösenord**, **Användare** (högst 30), **Grupper** (högst 15), **Organisationsenheter** (högst 10) och **Utdelningar**, visar de senaste inloggningarna ur loggen och har på medlemsdatorerna knappen **Prova inloggning** (biljett och gruppmedlemskap). Lösenorden måste uppfylla Windows-reglerna (minst 7 tecken, tre av fyra teckenslag, inte användarnamnet); tomt fält ger `Natlabb123!`. Mallen **ad** har en domänkontrollant, en filserver i domänen och två datorer där bara den ena användaren kommer åt utdelningen `prov`.
+
+Så hänger det ihop:
+
+- **DNS** är Sambas egen. Datorer i domänen (och filservern) ska ha domänkontrollantens adress som **namnserver**; ingen vidarebefordran från labbets DNS-server behövs. Okända namn skickas vidare till `service_forwarders` om sådana är satta. Filservern och datorerna får A-poster i domänen.
+- **Datorer** (fältet *Med i domänen*) får en `krb5.conf` under `/run/natlabb/ad/<namn>/`. I datorns kommandorad: `export KRB5_CONFIG=/run/natlabb/ad/pc1/krb5.conf`, sedan `kinit anna` och `smbclient //fil1.labb.test/prov --use-kerberos=required`. Datorn får inget maskinkonto och ingen PAM-inloggning.
+- **Filservern** (Samba, fältet *Domän*) går med i domänen med `net ads join` och kör winbind, så att utdelningar begränsas med domängrupper och domänanvändare. NFS kan inte gå med. Anslutningen görs om när tjänsten byggs om.
+- Domänen skapas första gången (några sekunder upp till flera minuter på en långsam dator) och ligger i tjänstens katalog under `/var/lib/natlabb/data/`. Den skapas om bara när domännamnet, NetBIOS-namnet, datorns namn eller adress ändras; nya användare, grupper och enheter läggs in utan att domänen byggs om. Databasen ligger kvar när nätet rivs, töm den med `natlabb data clear`.
+- Allt körs i egna mount-, pid- och nätnamnrymder: datorns `/etc/samba`, `/var/lib/samba`, `krb5.conf` och `nsswitch.conf` rörs inte, och tjänsten lyssnar bara i nodens nät. Lösenorden skickas aldrig som kommandoradsargument i klartext, syns inte i förhandsgranskningen och visas inte för AI-assistenten.
+
+Begränsningar: en domän per dator, bara IPv4, inga grupprinciper, förtroenden eller flera domänkontrollanter, och ingen Windows-klient är provad. En AI-assistent sätter fälten med `service_engine sambaad`, `service_realm`, `service_netbios`, `service_admin_password`, `service_ous`, `service_ad_realm` och `ad_realm`. Kräver paketen `samba-ad-dc`, `winbind`, `libnss-winbind` och `krb5-user`. `libnss-winbind` lägger till `winbind` i datorns `/etc/nsswitch.conf` vid installationen; det går att ta bort, labbet har en egen. Riktigt test i `tests/real_ad.rs`.
 
 ## Filserver (Samba och NFS)
 
