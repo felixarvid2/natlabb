@@ -1,5 +1,5 @@
 //! Den enda kommandotabellen: hjälpen (`?`), Tab och körningen läser här, och
-//! README:s tabell kontrolleras mot den.
+//! Handbokens tabell kontrolleras mot den.
 //!
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
@@ -68,7 +68,7 @@ impl Dev {
         }
     }
 
-    /// Ordet i tabellen i README.
+    /// Ordet i tabellen i handboken.
     pub fn label(self) -> &'static str {
         match self {
             Dev::Any => "båda",
@@ -115,7 +115,7 @@ const fn set(modes: u32, dev: Dev, syntax: &'static str, help: &'static str, run
 
 use Dev::{Any, Router, Switch};
 
-/// Alla kommandon. Ordningen avgör vid lika träff, och är tabellen i README.
+/// Alla kommandon. Ordningen avgör vid lika träff, och är tabellen i handboken.
 #[rustfmt::skip]
 pub static COMMANDS: &[Cmd] = &[
     // Lägen.
@@ -664,7 +664,7 @@ pub(crate) fn unsupported(mode: &Mode, words: Vec<String>) -> Option<&'static st
     })
 }
 
-/// Lägenas namn i README:s tabell.
+/// Lägenas namn i handbokens tabell.
 fn mode_names(bits: u32) -> String {
     if bits == CONFIG | SUB {
         return "alla config-lägen".into();
@@ -699,7 +699,7 @@ fn mode_names(bits: u32) -> String {
     .join(", ")
 }
 
-/// README:s tabell över kommandona.
+/// Handbokens tabell över kommandona.
 pub fn readme_table() -> String {
     let mut out = String::from("| Kommando | Läge | Enhet | Vad det gör |\n| --- | --- | --- | --- |\n");
     for c in COMMANDS {

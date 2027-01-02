@@ -45,7 +45,7 @@
  "kabeln {} och {}": "the cable between {} and {}",
  "har markerat {what}": "has selected {what}",
  "Gå till": "Go to",
- "Gästen loggar in på den här datorn med ssh som du. Läs i README hur en nyckel låses till bara delningen.": "The guest logs in to this computer with ssh as you. See the README for how to lock a key to sharing only.",
+ "Gästen loggar in på den här datorn med ssh som du. Handboken visar under Rita tillsammans hur en nyckel låses till bara delningen.": "The guest logs in to this computer with ssh as you. The handbook (in Swedish) shows how to lock a key to sharing only, under Rita tillsammans.",
  "Dela ritningen": "Share the drawing",
  "Anslut till en delad ritning": "Join a shared drawing",
  "Andra kan då rita med dig från sina egna datorer. De loggar in med ssh som samma användare som du, och du godkänner var och en. Ingen nätverksport öppnas.": "Others can then draw with you from their own computers. They log in with ssh as the same user as you, and you approve each one. No network port is opened.",

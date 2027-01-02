@@ -803,7 +803,7 @@ pub fn explain(error: &str) -> String {
     } else if error.contains("Host key verification failed") {
         "Anslut en gång för hand med ssh och godkänn datorns nyckel."
     } else if error.contains("a password is required") || error.contains("a terminal is required") {
-        "sudo frågar efter lösenord på den andra datorn. Lägg till en rad för natlabb helper i sudoers, se README."
+        "sudo frågar efter lösenord på den andra datorn. Lägg till en rad för natlabb helper i sudoers, se handboken: Ett labb över flera datorer."
     } else if error.contains("command not found") || error.contains("No such file") {
         "Installera samma version av Nätlabb på den andra datorn."
     } else {

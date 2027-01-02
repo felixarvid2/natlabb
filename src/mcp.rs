@@ -1767,10 +1767,10 @@ mod tests {
         }
     }
 
-    /// README säger hur många verktyg som finns.
+    /// Handboken säger hur många verktyg som finns.
     #[test]
     fn readme_raknar_verktygen_ratt() {
-        let readme = include_str!("../README.md");
+        let readme = include_str!("../docs/handbok/ai-och-skript.md");
         let n = tools().len();
         assert!(readme.contains(&format!("Det finns {n} verktyg.")), "{n} verktyg");
     }

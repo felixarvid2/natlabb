@@ -1,6 +1,7 @@
 # Att arbeta i det här repot
 
-Nätlabb är ett Rust-program (egui) som bygger riktiga virtuella nät i Linux. Se README.md.
+Nätlabb är ett Rust-program (egui) som bygger riktiga virtuella nät i Linux. Se README.md, och handboken i
+`docs/handbok/` för varje funktion.
 
 - Kör `cargo test` och `cargo clippy --all-targets` före varje commit.
 - Programmet ändrar datorns nät som root. Städa alltid efter riktiga tester (`ip netns list`, `ovs-vsctl list-br`).

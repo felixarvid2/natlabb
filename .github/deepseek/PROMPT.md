@@ -24,7 +24,7 @@ Read `README.md` and `CLAUDE.md` before you change anything, and the modules you
 3. Implement the task completely, with tests.
 4. Tick the task off in `BACKLOG.md` (`- [x]`) and add an indented line `Klart: ...` under it that
    says in Swedish what was done.
-5. Update `README.md` and other docs where the change makes them inaccurate. Add a line to
+5. Update the handbook (`docs/handbok/`), `README.md` and other docs where the change makes them inaccurate. Add a line to
    `CHANGELOG.md` only if the task asks for it.
 6. Run the checks below. Fix every failure.
 7. Write a one-line PR title (Swedish) to `$AGENT_OUT/PR_TITLE.txt`. Write a PR body (Swedish) to

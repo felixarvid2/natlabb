@@ -717,7 +717,7 @@ impl App {
                 if hosting {
                     ui.separator();
                     ui.weak(tr(
-                        "Gästen loggar in på den här datorn med ssh som du. Läs i README hur en nyckel låses till bara delningen.",
+                        "Gästen loggar in på den här datorn med ssh som du. Handboken visar under Rita tillsammans hur en nyckel låses till bara delningen.",
                     ));
                 }
             });
