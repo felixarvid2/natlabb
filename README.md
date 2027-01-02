@@ -1555,7 +1555,7 @@ EIGRP sätts i inspektorn under **EIGRP**, med `router eigrp` i kommandoraden el
 - Bara IPv4, ingen autentisering (MD5 går inte att kontrollera mot RFC 7868, så den finns inte alls), ingen summering, ingen stub, ingen bred metrik, ingen VRF och ingen namngiven konfiguration. En annonserad tredje parts next hop används inte.
 - Alla på ett nät kan bli grannar. Släpp bara in EIGRP på gränssnitt du litar på, och gör övriga passiva.
 - Rutterna får metriken 19 (interna) och 21 (externa) i kärnan. Anslutna och statiska rutter vinner alltid, interna EIGRP-rutter går före OSPF, RIP och BGP och externa efter dem. På Cisco vinner eBGP (AD 20) över interna EIGRP-rutter; här gör EIGRP det.
-- Provat mot FRR:s `eigrpd` 8.4.4, inte mot riktig Cisco-utrustning. Omkoppling med `eigrpd` i grannskapet går inte att lita på.
+- Provat mot FRR:s `eigrpd` 8.4.4, inte mot riktig Cisco-utrustning. Omkoppling med `eigrpd` i grannskapet går inte att lita på: den kan svara med en väg den just förlorat, och då blir ett borttaget nät kvar som en slinga hos grannarna.
 - Exporten till Ansible och containerlab tar inte med EIGRP, och säger det.
 
 ## VRF (flera routingtabeller)
