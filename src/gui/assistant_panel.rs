@@ -93,6 +93,8 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::Diagnose { .. }
         | Request::AzureStatus
         | Request::AzureListVms { .. }
+        | Request::AwsStatus { .. }
+        | Request::AwsListInstances { .. }
         | Request::ListContainers { .. }
         | Request::Kubernetes { .. }
         | Request::Sdwan
@@ -173,6 +175,14 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         Request::AzureDisconnect { device } => confirm(trf(format!("Ta bort tunneln för {device} i Azure?"))),
         Request::AzureStartVm { device } => confirm(trf(format!("Starta VM:en bakom {device} i Azure?"))),
         Request::AzureStopVm { device } => confirm(trf(format!("Stänga av VM:en bakom {device} i Azure?"))),
+        Request::AwsConnect { device } => confirm(trf(format!(
+            "Koppla in {device} i AWS? Det öppnar en UDP-port från alla adresser i säkerhetsgruppen, installerar tunneln i instansen och bygger nätet."
+        ))),
+        Request::AwsDisconnect { device } => confirm(trf(format!("Ta bort tunneln och porten för {device} i AWS?"))),
+        Request::AwsStartInstance { device } => confirm(trf(format!(
+            "Starta instansen bakom {device} i AWS? Startade instanser kostar pengar."
+        ))),
+        Request::AwsStopInstance { device } => confirm(trf(format!("Stänga av instansen bakom {device} i AWS?"))),
     };
     if mode == EditMode::Read {
         return Gate::Refuse(
@@ -1196,6 +1206,10 @@ mod tests {
             Request::AzureDisconnect { device: device() },
             Request::AzureStartVm { device: device() },
             Request::AzureStopVm { device: device() },
+            Request::AwsConnect { device: device() },
+            Request::AwsDisconnect { device: device() },
+            Request::AwsStartInstance { device: device() },
+            Request::AwsStopInstance { device: device() },
         ] {
             assert!(
                 matches!(

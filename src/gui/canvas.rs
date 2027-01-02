@@ -875,11 +875,16 @@ pub fn show(
                 8.0 * z.max(0.6),
                 5.0 * z.max(0.6),
             ));
-        } else if topo.node(l.a.node).is_some_and(|n| n.kind == NodeKind::Azure)
-            || topo.node(l.b.node).is_some_and(|n| n.kind == NodeKind::Azure)
+        } else if let Some(cloud) = [l.a.node, l.b.node]
+            .iter()
+            .find_map(|&n| topo.node(n).map(|n| n.kind).filter(|k| k.is_cloud()))
         {
-            // Tunnel till Azure: streckad, i Azures blå färg.
-            let blue = Color32::from_rgb(0, 137, 214);
+            // Tunnel till molnet: streckad, i Azures blå eller AWS orange färg.
+            let blue = if cloud == NodeKind::Aws {
+                Color32::from_rgb(232, 120, 40)
+            } else {
+                Color32::from_rgb(0, 137, 214)
+            };
             painter.extend(Shape::dashed_line(
                 &poly.pts,
                 Stroke::new(width, if selected { accent } else { blue }),
@@ -2163,7 +2168,7 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
                 painter.rect_filled(rr(x, 0.7, x + 0.06, 0.84), 0, color);
             }
         }
-        NodeKind::Azure => {
+        NodeKind::Azure | NodeKind::Aws => {
             // Ett moln som en enda form: konturen är unionen av tre cirklar och
             // en rundad botten. Formen är stjärnformad kring `c`, så den fylls
             // med en triangelsolfjäder och ritas runt med en enda linje.
@@ -2218,7 +2223,12 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
             }
             painter.add(mesh);
             painter.add(egui::Shape::closed_line(pts, st));
-            painter.text(p(0.52, 0.63), Align2::CENTER_CENTER, tr("AZ"), font(0.2), color);
+            let (text, size) = if kind == NodeKind::Aws {
+                ("AWS", 0.17)
+            } else {
+                (tr("AZ"), 0.2)
+            };
+            painter.text(p(0.52, 0.63), Align2::CENTER_CENTER, text, font(size), color);
         }
     }
 }

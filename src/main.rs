@@ -415,6 +415,11 @@ enum Command {
         #[command(subcommand)]
         cmd: AzureCmd,
     },
+    /// Koppla EC2-instanser i AWS till nätet (kräver aws; kör som vanlig användare).
+    Aws {
+        #[command(subcommand)]
+        cmd: AwsCmd,
+    },
     /// Feltest i det byggda nätet (kräver root): inför ett fel, mät avbrottet och återställ.
     ///
     ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
@@ -886,6 +891,48 @@ enum AzureCmd {
     Disconnect { file: PathBuf, device: String },
 }
 
+/// Profil och region för `natlabb aws`.
+#[derive(clap::Args)]
+struct AwsPlace {
+    /// Profil i AWS CLI. Utan: den som gäller annars.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Region, t.ex. eu-north-1. Utan: profilens.
+    #[arg(long)]
+    region: Option<String>,
+}
+
+/// Kommandon för EC2-instanser (kräver aws, AWS CLI).
+#[derive(Subcommand)]
+enum AwsCmd {
+    /// Visa om aws finns och vem som är inloggad.
+    Status {
+        #[command(flatten)]
+        place: AwsPlace,
+    },
+    /// Logga in med AWS IAM Identity Center (aws sso login). Kör som vanlig användare.
+    Login {
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Lista dina EC2-instanser och om de går att koppla in.
+    List {
+        #[command(flatten)]
+        place: AwsPlace,
+    },
+    /// Förbered instansen för enheten DEVICE i FIL och spara nycklarna i filen.
+    /// Frågar först, eftersom en UDP-port öppnas. Bygg sedan med `sudo natlabb apply FIL`.
+    Connect {
+        file: PathBuf,
+        device: String,
+        /// Öppna porten utan att fråga.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Ta bort tunneln för enheten DEVICE i FIL, i AWS och i filen.
+    Disconnect { file: PathBuf, device: String },
+}
+
 #[derive(Subcommand)]
 enum KlassrumCmd {
     /// Rätta alla inlämningar (.natsvar) i MAPP mot lärarfilen UPPDRAG.
@@ -1196,7 +1243,7 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AdressplanCmd, AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd,
+        AdressplanCmd, AwsCmd, AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd,
         MachinesCmd, RecordingCmd, SamtidCmd, SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
@@ -1738,16 +1785,21 @@ mod natlabb_cli {
             tr("PUBLIK IP"),
             "OS",
             tr("PROBLEM"),
-        ]
-        .map(String::from);
-        let mut width = [0usize; 7];
-        for r in std::iter::once(&head).chain(rows.iter()) {
+        ];
+        columns(head, &rows)
+    }
+
+    /// Rader under rubriker, med jämna kolumner.
+    fn columns<const N: usize>(head: [&str; N], rows: &[[String; N]]) -> String {
+        let head = head.map(String::from);
+        let mut width = [0usize; N];
+        for r in std::iter::once(&head).chain(rows) {
             for (w, c) in width.iter_mut().zip(r) {
                 *w = (*w).max(c.chars().count());
             }
         }
         let mut out = String::new();
-        for r in std::iter::once(&head).chain(rows.iter()) {
+        for r in std::iter::once(&head).chain(rows) {
             let line: Vec<String> = r
                 .iter()
                 .zip(width)
@@ -1757,6 +1809,45 @@ mod natlabb_cli {
             out.push('\n');
         }
         out
+    }
+
+    /// Tabellen som `natlabb aws list` skriver.
+    pub fn instance_table(list: &[natlabb::aws::Instance]) -> String {
+        let dash = |s: &str| {
+            if s.is_empty() {
+                "-".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        let rows: Vec<[String; 9]> = list
+            .iter()
+            .map(|i| {
+                [
+                    dash(&i.name),
+                    i.id.clone(),
+                    i.state.clone(),
+                    dash(&i.instance_type),
+                    dash(&i.public_ip),
+                    dash(&i.private_ip),
+                    dash(&i.vpc_id),
+                    dash(&i.system),
+                    i.problem().map_or_else(|| "-".into(), |p| trl(&p).into_owned()),
+                ]
+            })
+            .collect();
+        let head = [
+            tr("NAMN"),
+            "ID",
+            tr("LÄGE"),
+            tr("TYP"),
+            tr("PUBLIK IP"),
+            tr("PRIVAT IP"),
+            "VPC",
+            tr("SYSTEM"),
+            tr("PROBLEM"),
+        ];
+        columns(head, &rows)
     }
 
     fn azure_node(t: &Topology, device: &str) -> anyhow::Result<natlabb::model::NodeId> {
@@ -1797,6 +1888,133 @@ mod natlabb_cli {
             say_err!(
                 "Obs: du kör som root, så az sparar inloggningen i roots hemkatalog (/root/.azure). Kör som vanlig användare i stället."
             );
+        }
+    }
+
+    fn aws_node(t: &Topology, device: &str) -> anyhow::Result<natlabb::model::NodeId> {
+        let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
+            let names: Vec<&str> = t
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Aws)
+                .map(|n| n.name.as_str())
+                .collect();
+            bail!(
+                "det finns ingen enhet som heter \"{device}\" i filen (AWS-enheter: {})",
+                if names.is_empty() {
+                    tr("inga").into()
+                } else {
+                    names.join(", ")
+                }
+            );
+        };
+        if n.kind != NodeKind::Aws {
+            bail!("\"{device}\" är ingen AWS-enhet utan en {}", n.kind.label());
+        }
+        if !n.aws.chosen() {
+            bail!("\"{device}\" har ingen instans vald (instans-id saknas i filen)");
+        }
+        Ok(n.id)
+    }
+
+    fn need_aws() -> anyhow::Result<()> {
+        if !natlabb::aws::installed() {
+            bail!("{}", natlabb::aws::install_help());
+        }
+        Ok(())
+    }
+
+    fn aws(cmd: AwsCmd) -> anyhow::Result<()> {
+        use natlabb::aws;
+        match cmd {
+            AwsCmd::Status { place } => {
+                if !aws::installed() {
+                    say!("AWS CLI (aws): finns inte");
+                    say!("{}", aws::install_help());
+                    return Ok(());
+                }
+                say!("AWS CLI (aws): installerat");
+                let (p, r) = (
+                    place.profile.unwrap_or_default(),
+                    place.region.unwrap_or_default(),
+                );
+                match aws::identity(&p, &r) {
+                    Ok(i) => {
+                        say!("Konto:          {}", i.account);
+                        say!("Inloggad som:   {}", i.arn);
+                    }
+                    Err(e) => {
+                        say!("Inte inloggad: {e:#}");
+                        say!("{}", aws::login_help());
+                    }
+                }
+                Ok(())
+            }
+            AwsCmd::Login { profile } => {
+                need_aws()?;
+                if unsafe { libc::geteuid() } == 0 {
+                    bail!("Nätlabb kör aldrig aws som root. Kör det som din vanliga användare.");
+                }
+                say!("{}", aws::login_help());
+                let mut c = std::process::Command::new(aws::aws_cmd());
+                c.args(["sso", "login"]);
+                if let Some(p) = profile {
+                    if !aws::valid_profile(&p) {
+                        bail!("Profilnamnet `{}` är inte tillåtet.", aws::clean(&p));
+                    }
+                    c.arg(format!("--profile={p}"));
+                }
+                if !c.status().context("kunde inte starta aws")?.success() {
+                    bail!("inloggningen misslyckades");
+                }
+                Ok(())
+            }
+            AwsCmd::List { place } => {
+                need_aws()?;
+                let list = aws::list_instances(
+                    place.profile.as_deref().unwrap_or(""),
+                    place.region.as_deref().unwrap_or(""),
+                )?;
+                if list.is_empty() {
+                    say!("Inga instanser i regionen.");
+                } else {
+                    print!("{}", instance_table(&list));
+                }
+                say!("Startade instanser kostar pengar hos AWS.");
+                Ok(())
+            }
+            AwsCmd::Connect { file, device, yes } => {
+                need_aws()?;
+                let mut t = Topology::load(&file)?;
+                let id = aws_node(&t, &device)?;
+                let question = aws::port_question(&t.node(id).unwrap().aws);
+                if !yes && !confirm(&question) {
+                    say!("{}", question);
+                    bail!("Inget ändrades. Kör med --yes för att öppna porten utan att fråga.");
+                }
+                let c = aws::connect(&t, id, &|s| say!("{s}"))?;
+                let n = t.node_mut(id).unwrap();
+                n.aws.remote_pubkey = c.remote_pubkey;
+                n.aws.public_ip = c.public_ip;
+                t.save(&file)?;
+                say!("AWS-sidan är klar och sparad i {}.", file.display());
+                say!("Nästa steg: sudo natlabb apply {}", file.display());
+                Ok(())
+            }
+            AwsCmd::Disconnect { file, device } => {
+                need_aws()?;
+                let mut t = Topology::load(&file)?;
+                let id = aws_node(&t, &device)?;
+                aws::disconnect(&t.node(id).unwrap().aws.clone(), &|s| say!("{s}"))?;
+                t.node_mut(id).unwrap().aws.remote_pubkey.clear();
+                t.save(&file)?;
+                say!("Tunneln i AWS är borttagen och sparad i {}.", file.display());
+                say!(
+                    "Riv det som byggts här med: sudo natlabb teardown {}",
+                    file.display()
+                );
+                Ok(())
+            }
         }
     }
 
@@ -1930,6 +2148,7 @@ mod natlabb_cli {
             Command::OppnaSkydd { file, out } => natlabb::skydd::cli::unprotect(&file, out.as_deref()),
             Command::UtanHemligheter { file, out } => natlabb::skydd::cli::strip(&file, &out),
             Command::Update { check } => update(check),
+            Command::Aws { cmd } => aws(cmd),
             Command::Azure { cmd } => azure(cmd),
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
@@ -3985,6 +4204,33 @@ mod tests {
                 Some(Command::Trace { .. })
             ));
         });
+    }
+
+    #[test]
+    fn aws_args() {
+        assert!(matches!(
+            parse(&["aws", "status", "--profile", "skola"]).unwrap().cmd,
+            Some(Command::Aws {
+                cmd: AwsCmd::Status { .. }
+            })
+        ));
+        assert!(parse(&["aws", "login"]).is_ok());
+        match parse(&["aws", "list", "--region", "eu-north-1"]).unwrap().cmd {
+            Some(Command::Aws {
+                cmd: AwsCmd::List { place },
+            }) => assert_eq!(place.region.as_deref(), Some("eu-north-1")),
+            _ => panic!(),
+        }
+        assert!(matches!(
+            parse(&["aws", "connect", "lab.json", "aws1", "--yes"])
+                .unwrap()
+                .cmd,
+            Some(Command::Aws {
+                cmd: AwsCmd::Connect { yes: true, .. }
+            })
+        ));
+        assert!(parse(&["aws", "connect", "lab.json"]).is_err());
+        assert!(parse(&["aws", "disconnect", "lab.json", "aws1"]).is_ok());
     }
 
     #[test]

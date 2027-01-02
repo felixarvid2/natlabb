@@ -17,11 +17,18 @@ enum AzMsg {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum JobKind {
+pub(super) enum JobKind {
     Connect,
     Disconnect,
     Start,
     Stop,
+}
+
+/// Molnmaskinen ett jobb gäller.
+#[derive(Clone)]
+enum CloudCfg {
+    Azure(crate::model::AzureConfig),
+    Aws(crate::model::AwsConfig),
 }
 
 struct AzJob {
@@ -49,7 +56,7 @@ pub(super) struct AzState {
     vms_loaded: bool,
     pub win: AzureWindow,
     /// Svar som väntar på att ett jobb ska bli klart (AI-förfrågningar).
-    replies: Vec<(NodeId, Pending)>,
+    pub(super) replies: Vec<(NodeId, Pending)>,
     pub busy: HashMap<NodeId, String>,
     pub progress: HashMap<NodeId, Vec<String>>,
     jobs: Vec<AzJob>,
@@ -209,11 +216,16 @@ impl App {
             .map(|n| n.azure.clone())
     }
 
-    fn az_job_start(&mut self, id: NodeId, kind: JobKind, label: &str) -> bool {
+    /// Startar ett jobb i bakgrunden för en Azure-VM eller EC2-instans.
+    pub(super) fn az_job_start(&mut self, id: NodeId, kind: JobKind, label: &str) -> bool {
         if self.az.busy.contains_key(&id) {
             return false;
         }
-        let Some(cfg) = self.az_node_cfg(id) else {
+        let Some(cfg) = self.topo.node(id).and_then(|n| match n.kind {
+            NodeKind::Azure => Some(CloudCfg::Azure(n.azure.clone())),
+            NodeKind::Aws => Some(CloudCfg::Aws(n.aws.clone())),
+            _ => None,
+        }) else {
             return false;
         };
         let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
@@ -223,35 +235,52 @@ impl App {
         let progress = move |l: &str| {
             let _ = t2.send(AzMsg::Line(l.to_string()));
         };
-        let title = match kind {
-            JobKind::Connect => trf(format!("Azure: ansluter {name} ({})", cfg.vm_name)),
-            JobKind::Disconnect => trf(format!("Azure: kopplar från {name}")),
-            JobKind::Start => trf(format!("Azure: startar {}", cfg.vm_name)),
-            JobKind::Stop => trf(format!("Azure: stoppar {}", cfg.vm_name)),
+        let title = match &cfg {
+            CloudCfg::Azure(cfg) => match kind {
+                JobKind::Connect => trf(format!("Azure: ansluter {name} ({})", cfg.vm_name)),
+                JobKind::Disconnect => trf(format!("Azure: kopplar från {name}")),
+                JobKind::Start => trf(format!("Azure: startar {}", cfg.vm_name)),
+                JobKind::Stop => trf(format!("Azure: stoppar {}", cfg.vm_name)),
+            },
+            CloudCfg::Aws(cfg) => {
+                let vm = crate::aws::clean(&cfg.instance_id);
+                match kind {
+                    JobKind::Connect => trf(format!("AWS: ansluter {name} ({vm})")),
+                    JobKind::Disconnect => trf(format!("AWS: kopplar från {name}")),
+                    JobKind::Start => trf(format!("AWS: startar {vm}")),
+                    JobKind::Stop => trf(format!("AWS: stoppar {vm}")),
+                }
+            }
         };
         let log_key = self.bottom.push_log(title, LogStatus::Running);
         std::thread::spawn(move || {
             // az kan krascha eller saknas: fånga det som ett fel i stället för att dö tyst.
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
-                JobKind::Connect => {
-                    let r = azure::connect(&topo, id, &progress).map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(AzMsg::Connected(r));
-                }
-                JobKind::Disconnect => {
-                    let r = azure::disconnect(&cfg, &progress).map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(AzMsg::Finished(r));
-                }
-                JobKind::Start => {
-                    let r = azure::start_vm(&cfg).map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(AzMsg::Finished(r));
-                }
-                JobKind::Stop => {
-                    let r = azure::stop_vm(&cfg).map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(AzMsg::Finished(r));
-                }
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let done = |r: anyhow::Result<()>| AzMsg::Finished(r.map_err(|e| format!("{e:#}")));
+                let msg = match (kind, &cfg) {
+                    (JobKind::Connect, cfg) => {
+                        let r = match cfg {
+                            CloudCfg::Azure(_) => azure::connect(&topo, id, &progress),
+                            CloudCfg::Aws(_) => crate::aws::connect(&topo, id, &progress),
+                        };
+                        AzMsg::Connected(r.map_err(|e| format!("{e:#}")))
+                    }
+                    (JobKind::Disconnect, CloudCfg::Azure(c)) => done(azure::disconnect(c, &progress)),
+                    (JobKind::Disconnect, CloudCfg::Aws(c)) => done(crate::aws::disconnect(c, &progress)),
+                    (JobKind::Start, CloudCfg::Azure(c)) => done(azure::start_vm(c)),
+                    (JobKind::Start, CloudCfg::Aws(c)) => done(crate::aws::start_instance(c)),
+                    (JobKind::Stop, CloudCfg::Azure(c)) => done(azure::stop_vm(c)),
+                    (JobKind::Stop, CloudCfg::Aws(c)) => done(crate::aws::stop_instance(c)),
+                };
+                let _ = tx.send(msg);
             }));
             if run.is_err() {
-                let _ = tx.send(AzMsg::Finished(Err(tr("az gick inte att köra").into())));
+                let failed = if matches!(cfg, CloudCfg::Aws(_)) {
+                    tr("aws gick inte att köra")
+                } else {
+                    tr("az gick inte att köra")
+                };
+                let _ = tx.send(AzMsg::Finished(Err(failed.into())));
             }
         });
         self.az.busy.insert(id, label.to_string());
@@ -334,10 +363,16 @@ impl App {
             return;
         }
         if self.topo.links_of(id).next().is_none() {
-            self.message(
-                tr("Dra en kabel först"),
-                tr("Dra en kabel från Azure-VM:en till en switch (eller en dator) innan du ansluter. Då vet programmet var tunneln ska sitta."),
-            );
+            let text = if self.topo.node(id).is_some_and(|n| n.kind == NodeKind::Aws) {
+                tr(
+                    "Dra en kabel från AWS-instansen till en switch (eller en dator) innan du ansluter. Då vet programmet var tunneln ska sitta.",
+                )
+            } else {
+                tr(
+                    "Dra en kabel från Azure-VM:en till en switch (eller en dator) innan du ansluter. Då vet programmet var tunneln ska sitta.",
+                )
+            };
+            self.message(tr("Dra en kabel först"), text);
             return;
         }
         self.az_job_start(id, JobKind::Connect, tr("Ansluter… det tar någon minut"));
@@ -363,6 +398,7 @@ impl App {
         let id = job.node;
         self.az.busy.remove(&id);
         let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
+        let aws = self.topo.node(id).is_some_and(|n| n.kind == NodeKind::Aws);
         let mut outcome: (bool, String) = (true, String::new());
         let set_status = |app: &mut App, ok: bool, out: Option<String>| {
             if let Some(e) = app.bottom.log_mut(job.log_key) {
@@ -379,35 +415,53 @@ impl App {
                 if self.topo.node(id).is_some() {
                     self.last_edit = None;
                     if let Some(n) = self.topo.node_mut(id) {
-                        n.azure.remote_pubkey = c.remote_pubkey;
-                        n.azure.public_ip = c.public_ip;
+                        if aws {
+                            n.aws.remote_pubkey = c.remote_pubkey;
+                            n.aws.public_ip = c.public_ip;
+                        } else {
+                            n.azure.remote_pubkey = c.remote_pubkey;
+                            n.azure.public_ip = c.public_ip;
+                        }
                     }
                     self.az.hs.remove(&id);
                     self.az.tunnel.remove(&id);
-                    self.event(trf(format!("{name} är förberedd i Azure. Tunneln byggs nu.")));
-                    if self.mode == Mode::Manual {
-                        self.toast(tr(
-                            "Azure-sidan är klar. Tryck på Bygg (F5) för att bygga tunneln.",
-                        ));
+                    self.event(if aws {
+                        trf(format!("{name} är förberedd i AWS. Tunneln byggs nu."))
                     } else {
-                        self.toast(tr("Azure-sidan är klar. Tunneln byggs."));
-                    }
+                        trf(format!("{name} är förberedd i Azure. Tunneln byggs nu."))
+                    });
+                    self.toast(match (self.mode == Mode::Manual, aws) {
+                        (true, false) => tr("Azure-sidan är klar. Tryck på Bygg (F5) för att bygga tunneln."),
+                        (true, true) => tr("AWS-sidan är klar. Tryck på Bygg (F5) för att bygga tunneln."),
+                        (false, false) => tr("Azure-sidan är klar. Tunneln byggs."),
+                        (false, true) => tr("AWS-sidan är klar. Tunneln byggs."),
+                    });
                 }
             }
             (JobKind::Connect, AzMsg::Connected(Err(e))) => {
                 outcome = (false, e.clone());
                 set_status(self, false, Some(e.clone()));
-                self.message(
-                    tr("Det gick inte att ansluta"),
-                    trf(format!("{e}\n\nKontrollera att du är inloggad (Nät, Azure), att VM:en är igång och att den har en publik adress. Se fliken Logg för detaljer.")),
-                );
+                let text = if aws {
+                    trf(format!(
+                        "{e}\n\nKontrollera att du är inloggad (Nät, AWS), att instansen är igång, har en publik adress och svarar i SSM. Se fliken Logg för detaljer."
+                    ))
+                } else {
+                    trf(format!(
+                        "{e}\n\nKontrollera att du är inloggad (Nät, Azure), att VM:en är igång och att den har en publik adress. Se fliken Logg för detaljer."
+                    ))
+                };
+                self.message(tr("Det gick inte att ansluta"), text);
             }
             (JobKind::Disconnect, AzMsg::Finished(r)) => {
                 // Tunneln här tas bort även om Azure-sidan inte nåddes (t.ex. avstängd VM).
                 if self.topo.node(id).is_some() {
                     self.last_edit = None;
                     if let Some(n) = self.topo.node_mut(id) {
-                        n.azure.remote_pubkey.clear();
+                        if aws {
+                            n.aws.remote_pubkey.clear();
+                        } else {
+                            n.azure.remote_pubkey.clear();
+                        }
                     }
                 }
                 self.az.hs.remove(&id);
@@ -416,6 +470,17 @@ impl App {
                     Ok(()) => {
                         set_status(self, true, None);
                         self.toast(tr("Frånkopplad."));
+                    }
+                    Err(e) if aws => {
+                        outcome = (
+                            true,
+                            trf(format!("Frånkopplad här, men AWS-sidan städades inte: {e}")),
+                        );
+                        set_status(self, false, Some(e.clone()));
+                        self.message(
+                            tr("Frånkopplad här, men AWS-sidan städades inte"),
+                            trf(format!("{e}\n\nTunneln på den här datorn är borta. Kontrollera säkerhetsgruppen i AWS-konsolen: UDP-porten kan fortfarande vara öppen.")),
+                        );
                     }
                     Err(e) => {
                         outcome = (
@@ -434,19 +499,29 @@ impl App {
                 match r {
                     Ok(()) => {
                         set_status(self, true, None);
-                        self.toast(if job.kind == JobKind::Start {
-                            tr("VM:en i Azure är startad.")
-                        } else {
-                            tr("VM:en i Azure är stoppad.")
+                        self.toast(match (job.kind == JobKind::Start, aws) {
+                            (true, false) => tr("VM:en i Azure är startad."),
+                            (false, false) => tr("VM:en i Azure är stoppad."),
+                            (true, true) => tr("Instansen i AWS är startad."),
+                            (false, true) => tr("Instansen i AWS är stoppad."),
                         });
                     }
                     Err(e) => {
                         outcome = (false, e.clone());
                         set_status(self, false, Some(e.clone()));
-                        self.message(tr("Azure-kommandot misslyckades"), e);
+                        let title = if aws {
+                            tr("AWS-kommandot misslyckades")
+                        } else {
+                            tr("Azure-kommandot misslyckades")
+                        };
+                        self.message(title, e);
                     }
                 }
-                self.az.vms_loaded = false;
+                if aws {
+                    self.aw.win.refresh();
+                } else {
+                    self.az.vms_loaded = false;
+                }
             }
             _ => {}
         }
@@ -464,9 +539,12 @@ impl App {
         for p in waiting {
             let (ok, m) = outcome.clone();
             let done_msg = match job.kind {
+                JobKind::Connect if aws => trf(format!("{name} är ansluten i AWS och tunneln byggs.")),
                 JobKind::Connect => trf(format!("{name} är ansluten i Azure och tunneln byggs.")),
                 JobKind::Disconnect => trf(format!("{name} är frånkopplad.")),
+                JobKind::Start if aws => trf(format!("Instansen för {name} är startad i AWS.")),
                 JobKind::Start => trf(format!("VM:en för {name} är startad i Azure.")),
+                JobKind::Stop if aws => trf(format!("Instansen för {name} är stoppad i AWS.")),
                 JobKind::Stop => trf(format!("VM:en för {name} är stoppad i Azure.")),
             };
             if ok && job.kind == JobKind::Connect {
@@ -577,12 +655,8 @@ impl App {
     fn az_poll_tunnels(&mut self, ctx: &egui::Context) {
         let mut live: Vec<(NodeId, String, bool)> = Vec::new();
         if let Some(a) = &self.applied {
-            for n in a
-                .nodes
-                .iter()
-                .filter(|n| n.kind == NodeKind::Azure && n.azure.connected())
-            {
-                if let Some(ov) = azure::overlay(a, n.id) {
+            for n in a.nodes.iter().filter(|n| n.cloud().is_some_and(|c| c.connected)) {
+                if let Some(ov) = crate::cloud::overlay(a, n.id) {
                     live.push((n.id, ov.local_wg, true));
                 }
             }

@@ -650,7 +650,10 @@ fn ends_are_up(applied: &Topology, from: &str, to: &str, ip: &str, run: &Runner)
         return Ok(());
     };
     let name = &n.name;
-    if matches!(n.kind, NodeKind::Vm | NodeKind::Azure | NodeKind::External) {
+    if matches!(
+        n.kind,
+        NodeKind::Vm | NodeKind::Azure | NodeKind::Aws | NodeKind::External
+    ) {
         return Err(format!("Det går inte att kontrollera att {name} är igång."));
     }
     let Some(ns) = applied.node_ns(n.id) else {
@@ -712,10 +715,13 @@ fn probe_once(applied: &Topology, c: &Check, run: &Runner) -> Part {
         _ => None,
     };
     if let Some(s) = source
-        && applied
-            .nodes
-            .iter()
-            .any(|n| n.name == *s && matches!(n.kind, NodeKind::Vm | NodeKind::Azure | NodeKind::External))
+        && applied.nodes.iter().any(|n| {
+            n.name == *s
+                && matches!(
+                    n.kind,
+                    NodeKind::Vm | NodeKind::Azure | NodeKind::Aws | NodeKind::External
+                )
+        })
     {
         return Part::unknown(format!(
             "Det går inte att köra kommandon inne i {s} (virtuella maskiner, Azure-VM och befintliga gränssnitt). Testet provas bara mot ritningen."

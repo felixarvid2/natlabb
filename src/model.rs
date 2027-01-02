@@ -46,6 +46,9 @@ pub enum NodeKind {
     /// (WireGuard med VXLAN inuti, se `crate::azure`). Som `Vm` har den ett
     /// enda gränssnitt (VXLAN-enheten) som hamnar hos den andra sidan.
     Azure,
+    /// En virtuell maskin i Amazon EC2, kopplad på samma sätt som `Azure`
+    /// (se `crate::aws`).
+    Aws,
     /// En Docker- eller Podman-container. Containern startas med
     /// `--network none` (eller är en som redan finns), och dess namnrymd kopplas
     /// in med `ip netns attach`. Sedan byggs den som en `Pc`: veth-par,
@@ -54,7 +57,7 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 9] = [
+    pub const ALL: [NodeKind; 10] = [
         NodeKind::Pc,
         NodeKind::Router,
         NodeKind::Switch,
@@ -63,6 +66,7 @@ impl NodeKind {
         NodeKind::Vm,
         NodeKind::External,
         NodeKind::Azure,
+        NodeKind::Aws,
         NodeKind::Container,
     ];
 
@@ -77,6 +81,7 @@ impl NodeKind {
             NodeKind::Vm => "Virtuell maskin",
             NodeKind::External => "Befintligt gränssnitt",
             NodeKind::Azure => "Azure-VM",
+            NodeKind::Aws => "AWS EC2",
             NodeKind::Container => "Container",
         }
     }
@@ -92,6 +97,7 @@ impl NodeKind {
             NodeKind::Vm => "vm",
             NodeKind::External => "ext",
             NodeKind::Azure => "az",
+            NodeKind::Aws => "aws",
             NodeKind::Container => "ct",
         }
     }
@@ -111,7 +117,12 @@ impl NodeKind {
 
     /// Har noden bara ett gränssnitt, som hamnar hos den andra sidan?
     pub fn is_single_iface(self) -> bool {
-        matches!(self, NodeKind::Vm | NodeKind::External | NodeKind::Azure)
+        matches!(self, NodeKind::Vm | NodeKind::External) || self.is_cloud()
+    }
+
+    /// Är noden en maskin i ett moln, kopplad genom en tunnel?
+    pub fn is_cloud(self) -> bool {
+        matches!(self, NodeKind::Azure | NodeKind::Aws)
     }
 }
 
@@ -1877,6 +1888,9 @@ pub struct Node {
     /// För `Azure`.
     #[serde(default, skip_serializing_if = "AzureConfig::is_empty")]
     pub azure: AzureConfig,
+    /// För `Aws`.
+    #[serde(default, skip_serializing_if = "AwsConfig::is_empty")]
+    pub aws: AwsConfig,
     /// För `Container`.
     #[serde(default, skip_serializing_if = "ContainerConfig::is_empty")]
     pub container: ContainerConfig,
@@ -2043,6 +2057,108 @@ impl AzureConfig {
     /// Är Azure-sidan förberedd (nycklar utbytta)? Först då kan tunneln byggas.
     pub fn connected(&self) -> bool {
         self.chosen() && !self.remote_pubkey.is_empty() && !self.public_ip.is_empty()
+    }
+}
+
+/// En EC2-instans som kopplas in i nätet, på samma sätt som `AzureConfig`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AwsConfig {
+    /// Profil i AWS CLI. Tom = den som gäller annars (`default` eller `AWS_PROFILE`).
+    #[serde(default)]
+    pub profile: String,
+    /// Region, t.ex. `eu-north-1`. Tom = profilens.
+    #[serde(default)]
+    pub region: String,
+    /// Instansens id, `i-...`.
+    #[serde(default)]
+    pub instance_id: String,
+    /// Name-taggen, bara för att visa.
+    #[serde(default)]
+    pub name: String,
+    /// Publik IPv4-adress (tunnelns andra ände). Uppdateras vid Anslut.
+    #[serde(default)]
+    pub public_ip: String,
+    /// Labbadresser på instansens VXLAN-gränssnitt (`vx-natlabb`).
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    /// Extra rutter i instansen. Aldrig en standardrutt.
+    #[serde(default)]
+    pub routes: Vec<String>,
+    /// UDP-port för WireGuard i instansen. 0 = `cloud::DEFAULT_PORT`.
+    #[serde(default)]
+    pub port: u16,
+    /// Instansens publika WireGuard-nyckel. Sätts av Anslut; tom = inte ansluten än.
+    #[serde(default)]
+    pub remote_pubkey: String,
+}
+
+impl AwsConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == AwsConfig::default()
+    }
+
+    /// Har användaren valt en instans?
+    pub fn chosen(&self) -> bool {
+        !self.instance_id.is_empty()
+    }
+
+    /// Är instansen förberedd (nycklar utbytta)? Först då kan tunneln byggas.
+    pub fn connected(&self) -> bool {
+        self.chosen() && !self.remote_pubkey.is_empty() && !self.public_ip.is_empty()
+    }
+}
+
+/// Det tunneln behöver veta om en molnmaskin, vilket moln det än är.
+#[derive(Clone, Copy, Debug)]
+pub struct CloudLink<'a> {
+    pub public_ip: &'a str,
+    pub remote_pubkey: &'a str,
+    pub addrs: &'a [String],
+    pub routes: &'a [String],
+    pub port: u16,
+    pub chosen: bool,
+    pub connected: bool,
+}
+
+impl Node {
+    /// Molninställningen för en Azure-VM eller EC2-instans.
+    pub fn cloud(&self) -> Option<CloudLink<'_>> {
+        match self.kind {
+            NodeKind::Azure => {
+                let c = &self.azure;
+                Some(CloudLink {
+                    public_ip: &c.public_ip,
+                    remote_pubkey: &c.remote_pubkey,
+                    addrs: &c.addrs,
+                    routes: &c.routes,
+                    port: c.port,
+                    chosen: c.chosen(),
+                    connected: c.connected(),
+                })
+            }
+            NodeKind::Aws => {
+                let c = &self.aws;
+                Some(CloudLink {
+                    public_ip: &c.public_ip,
+                    remote_pubkey: &c.remote_pubkey,
+                    addrs: &c.addrs,
+                    routes: &c.routes,
+                    port: c.port,
+                    chosen: c.chosen(),
+                    connected: c.connected(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Labbadresserna inuti molnmaskinen.
+    pub fn cloud_addrs_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self.kind {
+            NodeKind::Azure => Some(&mut self.azure.addrs),
+            NodeKind::Aws => Some(&mut self.aws.addrs),
+            _ => None,
+        }
     }
 }
 
@@ -3334,6 +3450,7 @@ impl Topology {
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
             azure: AzureConfig::default(),
+            aws: AwsConfig::default(),
             container: if kind == NodeKind::Container {
                 ContainerConfig {
                     image: "alpine:latest".into(),
@@ -3520,7 +3637,7 @@ impl Topology {
                 s
             }
             NodeKind::External => n.name.clone(),
-            NodeKind::Azure => {
+            NodeKind::Azure | NodeKind::Aws => {
                 let mut s = format!("vx-{}", n.name);
                 s.truncate(MAX_IFNAME);
                 s
@@ -3573,8 +3690,8 @@ impl Topology {
     /// Namnrymden en nod lever i (`None` = värdens).
     pub fn node_ns(&self, id: NodeId) -> Option<String> {
         let n = self.node(id)?;
-        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure) {
-            // En VM:s TAP (och en Azure-VM:s VXLAN-enhet) ligger hos den andra sidan.
+        if n.kind == NodeKind::Vm || n.kind.is_cloud() {
+            // En VM:s TAP (och en molnmaskins VXLAN-enhet) ligger hos den andra sidan.
             let l = self.links_of(id).next()?;
             let other = self.node(l.other(id))?;
             return other.netns().map(String::from);

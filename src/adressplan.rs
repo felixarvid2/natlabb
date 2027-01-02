@@ -1665,10 +1665,10 @@ pub fn plan(t: &Topology, o: &Options) -> Result<Plan, String> {
         );
     }
     for n in &t.nodes {
-        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure)
+        if (n.kind == NodeKind::Vm || n.kind.is_cloud())
             && result
                 .node(n.id)
-                .is_some_and(|r| r.vm.addrs != n.vm.addrs || r.azure != n.azure)
+                .is_some_and(|r| r.vm.addrs != n.vm.addrs || r.azure != n.azure || r.aws != n.aws)
         {
             review.insert(trf(format!(
                 "{}: ställ in de nya adresserna inne i den virtuella maskinen.",
@@ -1745,9 +1745,9 @@ fn add_address(
                 n.vm.addrs.push(addr.clone());
             }
         }
-        Some(NodeKind::Azure) => {
-            if let Some(n) = result.node_mut(node) {
-                n.azure.addrs.push(addr.clone());
+        Some(NodeKind::Azure | NodeKind::Aws) => {
+            if let Some(addrs) = result.node_mut(node).and_then(|n| n.cloud_addrs_mut()) {
+                addrs.push(addr.clone());
             }
         }
         _ => {

@@ -411,7 +411,7 @@ fn kernel_ifname(t: &Topology, link: LinkId, node: NodeId) -> String {
         return String::new();
     };
     match t.node(node).map(|n| n.kind) {
-        Some(NodeKind::Vm | NodeKind::Azure) => "eth0".into(),
+        Some(NodeKind::Vm | NodeKind::Azure | NodeKind::Aws) => "eth0".into(),
         _ => t
             .placement(ep, peer)
             .map(|p| p.ifname)

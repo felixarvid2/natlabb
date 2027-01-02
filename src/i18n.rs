@@ -123,6 +123,7 @@ catalog![
     "hemlig",
     "fonster",
     "hsrp",
+    "aws",
     "klassrum",
     "telefoni",
     "iot",

@@ -58,6 +58,7 @@ pub enum Cmd {
     LasIn,
     GeAdresser,
     Azure,
+    Aws,
     Containrar,
     Datorer,
     AutoAdress,
@@ -76,6 +77,7 @@ pub enum Cmd {
     Valkommen,
     Academy,
     HjalpAzure,
+    HjalpAws,
     HjalpVm,
     HjalpDhcp,
     KopplaAi,
@@ -289,6 +291,7 @@ pub const DEFS: &[Def] = &[
     d(Cmd::GeAdresser, "ge_adresser", "Ge adresser automatiskt")
         .hover("Ger alla datorer, routrar och VM:ar som saknar adress en ledig adress"),
     d(Cmd::Azure, "azure", "Azure…").hover("Logga in i Azure och koppla in dina VM:ar i nätet"),
+    d(Cmd::Aws, "aws", "AWS…").hover("Koppla in dina EC2-instanser i nätet"),
     d(Cmd::Containrar, "containrar", "Containrar…")
         .hover("Docker- och Podman-containrar: lägg till en befintlig eller skapa en ny"),
     d(Cmd::DelaRitningen, "dela_ritningen", "Dela ritningen…")
@@ -318,6 +321,7 @@ pub const DEFS: &[Def] = &[
     d(Cmd::Valkommen, "valkommen", "Välkommen och guide"),
     d(Cmd::Academy, "academy", "Nätlabb Academy (övningar)…"),
     d(Cmd::HjalpAzure, "hjalp_azure", "Så kopplar du in Azure"),
+    d(Cmd::HjalpAws, "hjalp_aws", "Så kopplar du in AWS"),
     d(Cmd::HjalpVm, "hjalp_vm", "Så kör du en VM"),
     d(Cmd::HjalpDhcp, "hjalp_dhcp", "Så fungerar DHCP i Nätlabb"),
     d(Cmd::KopplaAi, "koppla_ai", "Koppla en AI (MCP)…"),
@@ -434,6 +438,7 @@ pub const MENUS: &[Menu] = &[
             Line,
             C(Cmd::GeAdresser),
             C(Cmd::Azure),
+            C(Cmd::Aws),
             C(Cmd::Containrar),
             C(Cmd::Datorer),
             C(Cmd::AutoAdress),
@@ -467,6 +472,7 @@ pub const MENUS: &[Menu] = &[
             C(Cmd::Valkommen),
             C(Cmd::Academy),
             C(Cmd::HjalpAzure),
+            C(Cmd::HjalpAws),
             C(Cmd::HjalpVm),
             C(Cmd::HjalpDhcp),
             C(Cmd::KopplaAi),

@@ -145,6 +145,17 @@ impl App {
                 {
                     self.az.win.open = true;
                 }
+                if !narrow {
+                    let aws = RichText::new("AWS").color(kind_color(NodeKind::Aws, self.theme()));
+                    if ui
+                        .add_enabled(!guest, egui::Button::new(aws))
+                        .on_hover_text(tr("Koppla in dina EC2-instanser i nätet"))
+                        .on_disabled_hover_text(why)
+                        .clicked()
+                    {
+                        self.aw.win.open = true;
+                    }
+                }
                 if !narrow
                     && direct
                     && let Some(c) = &self.last_change

@@ -443,7 +443,7 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
                 format!("{}: datorn finns inte i listan.", n.name),
             );
         }
-        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure) {
+        if n.kind == NodeKind::Vm || n.kind.is_cloud() {
             problem(
                 out,
                 Error,

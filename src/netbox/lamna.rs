@@ -205,7 +205,10 @@ impl Wanted {
             }
         }
         for n in &t.nodes {
-            if matches!(n.kind, NodeKind::Vm | NodeKind::Azure | NodeKind::External) {
+            if matches!(
+                n.kind,
+                NodeKind::Vm | NodeKind::Azure | NodeKind::Aws | NodeKind::External
+            ) {
                 continue;
             }
             w.devices.entry(n.name.clone()).or_default();

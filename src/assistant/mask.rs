@@ -878,7 +878,7 @@ pub(crate) mod tests {
         // Publika nycklar och BGP:s communities är inga hemligheter.
         // IoT-agentens inställningar byggs ur ritningen och sparas inte i den.
         // `Spec` är VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
-        const OPEN: [(&str, &str); 8] = [
+        const OPEN: [(&str, &str); 9] = [
             // En klients ändring, som `Edit`: maskeras där ändringar maskeras.
             ("SshSettings", "enable_secret"),
             // Publika nycklar.
@@ -887,6 +887,7 @@ pub(crate) mod tests {
             ("DeviceConfig", "password"),
             ("EngineConfig", "password"),
             ("AzureConfig", "remote_pubkey"),
+            ("AwsConfig", "remote_pubkey"),
             ("Rule", "community"),
             ("VpnLive", "public_key"),
         ];

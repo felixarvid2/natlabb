@@ -14,6 +14,7 @@ pub mod allow;
 pub mod annotate;
 pub mod ansible;
 pub mod assistant;
+pub mod aws;
 pub mod azure;
 pub mod backend;
 pub mod balance;
@@ -26,6 +27,7 @@ pub mod import;
 /// Det gamla namnet på [`import`].
 pub use import as cisco_import;
 pub mod clab;
+pub mod cloud;
 pub mod company;
 pub mod container;
 pub mod control;

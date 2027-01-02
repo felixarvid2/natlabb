@@ -677,6 +677,7 @@ fn menyer_och_etiketter_har_engelska() {
     all.extend(scenario::FaultKind::ALL.iter().map(|k| k.label()));
     let same = [
         "Azure…",
+        "AWS…",
         "Svenska",
         "English",
         "Router",

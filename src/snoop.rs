@@ -226,8 +226,8 @@ fn static_addrs(t: &Topology, n: &Node, iface: &str) -> Vec<Ipv4Addr> {
     if matches!(n.kind, NodeKind::Vm) {
         out.extend(n.vm.addrs.iter().filter_map(|a| v4(a)));
     }
-    if n.kind == NodeKind::Azure {
-        out.extend(n.azure.addrs.iter().filter_map(|a| v4(a)));
+    if let Some(cloud) = n.cloud() {
+        out.extend(cloud.addrs.iter().filter_map(|a| v4(a)));
     }
     for (e, _) in t.links_of(n.id).filter_map(|l| l.ends_for(n.id)) {
         if e.iface.name != iface {

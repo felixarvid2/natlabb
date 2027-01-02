@@ -174,7 +174,7 @@ fn attach(
             sw: None,
         },
         NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => Attach::L3,
-        NodeKind::Vm | NodeKind::Azure => Attach::Guest,
+        NodeKind::Vm | NodeKind::Azure | NodeKind::Aws => Attach::Guest,
         NodeKind::External => Attach::Other,
     }
 }
@@ -456,6 +456,7 @@ fn end_addrs(t: &Topology, link: LinkId, node: NodeId) -> Vec<String> {
     match n.kind {
         NodeKind::Vm if n.system().is_none() => return n.vm.addrs.clone(),
         NodeKind::Azure => return n.azure.addrs.clone(),
+        NodeKind::Aws => return n.aws.addrs.clone(),
         _ => {}
     }
     t.link(link)
@@ -481,6 +482,7 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
     for n in &t.nodes {
         n.vm.addrs.iter().for_each(&mut add);
         n.azure.addrs.iter().for_each(&mut add);
+        n.aws.addrs.iter().for_each(&mut add);
         n.ns.vrrp.iter().for_each(|v| add(&v.address));
         n.ns.hsrp.iter().for_each(|g| add(&g.address));
     }
@@ -642,8 +644,10 @@ fn set_addr(t: &mut Topology, link: LinkId, node: NodeId, addr: String) {
         .is_some_and(|n| n.kind == NodeKind::Vm && n.system().is_none())
     {
         t.node_mut(node).unwrap().vm.addrs = vec![addr];
-    } else if t.node(node).is_some_and(|n| n.kind == NodeKind::Azure) {
-        t.node_mut(node).unwrap().azure.addrs = vec![addr];
+    } else if t.node(node).is_some_and(|n| n.kind.is_cloud()) {
+        if let Some(addrs) = t.node_mut(node).and_then(|n| n.cloud_addrs_mut()) {
+            *addrs = vec![addr];
+        }
     } else if let Some(l) = t.link_mut(link) {
         let ep = if l.a.node == node { &mut l.a } else { &mut l.b };
         ep.iface.addrs = vec![addr];
@@ -671,7 +675,7 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
     for (l, n) in todo {
         let Some(addr) = suggest(t, l, n) else { continue };
         let node = t.node(n).unwrap();
-        let what = if matches!(node.kind, NodeKind::Vm | NodeKind::Azure) && node.system().is_none() {
+        let what = if (node.kind == NodeKind::Vm || node.kind.is_cloud()) && node.system().is_none() {
             node.name.clone()
         } else {
             let ifname = t
