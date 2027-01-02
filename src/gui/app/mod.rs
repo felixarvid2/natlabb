@@ -30,6 +30,8 @@ use crate::validate::{self, Problem};
 #[path = "../ai_feat.rs"]
 mod ai_feat;
 mod alarms;
+#[path = "../aws_feat.rs"]
+mod aws_feat;
 #[path = "../azure_feat.rs"]
 mod azure_feat;
 #[path = "../capture_feat.rs"]
@@ -220,6 +222,7 @@ impl eframe::App for App {
                         problems: &self.problems,
                         reads: &self.live.out,
                         az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
+                        aws: aws_feat::aws_ui(&self.aw.win),
                         vm: inspector::VmUi {
                             downloads: &self.feat.dl_view,
                             running: &self.feat.run_set,
@@ -329,6 +332,7 @@ impl eframe::App for App {
         self.feat_tick(&ctx);
         if !guest {
             self.az_tick(&ctx);
+            self.aws_tick(&ctx);
             self.alarm_tick();
             self.live_tick(&ctx);
         }
@@ -354,6 +358,8 @@ impl eframe::App for App {
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
+        self.aws_help_window(&ctx);
+        self.aws_window(&ctx);
         if !guest {
             self.ct_windows(&ctx);
             self.k8s_tick(&ctx);

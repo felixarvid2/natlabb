@@ -59,6 +59,7 @@ pub fn kind_rgb(kind: NodeKind, theme: SvgTheme) -> [u8; 3] {
             NodeKind::Vm => [245, 125, 175],
             NodeKind::External => [175, 190, 200],
             NodeKind::Azure => [0, 150, 235],
+            NodeKind::Aws => [240, 110, 75],
             NodeKind::Container => [45, 200, 195],
         },
         SvgTheme::Light => match kind {
@@ -70,6 +71,7 @@ pub fn kind_rgb(kind: NodeKind, theme: SvgTheme) -> [u8; 3] {
             NodeKind::Vm => [200, 40, 120],
             NodeKind::External => [95, 110, 125],
             NodeKind::Azure => [0, 100, 180],
+            NodeKind::Aws => [175, 60, 25],
             NodeKind::Container => [0, 125, 125],
         },
         SvgTheme::HighContrast => match kind {
@@ -81,6 +83,7 @@ pub fn kind_rgb(kind: NodeKind, theme: SvgTheme) -> [u8; 3] {
             NodeKind::Vm => [255, 90, 190],
             NodeKind::External => [255, 255, 255],
             NodeKind::Azure => [0, 220, 255],
+            NodeKind::Aws => [255, 95, 55],
             NodeKind::Container => [0, 240, 210],
         },
     }
@@ -228,7 +231,7 @@ fn icon(kind: NodeKind, color: &str, p: &Pal, o: &mut String) {
                 r#"<rect x="-19" y="-17" width="38" height="24" rx="2" fill="{panel}" stroke="{color}" stroke-width="{sw}"/><path d="M-12 7V16M-6 7V16M0 7V16M6 7V16M12 7V16" stroke="{color}" stroke-width="3" stroke-linecap="round"/><rect x="-11" y="-11" width="22" height="9" fill="{color}" fill-opacity="0.3"/>"#
             );
         }
-        NodeKind::Azure => {
+        NodeKind::Azure | NodeKind::Aws => {
             let _ = write!(
                 o,
                 r#"<path d="M-15 15C-26 15-26-3-14-4C-12-17 5-19 9-7C22-9 26 13 13 15Z" fill="{color}" fill-opacity="0.22" stroke="{color}" stroke-width="{sw}" stroke-linejoin="round"/>"#
@@ -357,7 +360,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         .chain(crate::gre::overlays(t))
         .chain(crate::k8s::overlays(t))
         .collect();
-    let has_tunnel = !tun.is_empty() || t.nodes.iter().any(|n| n.kind == NodeKind::Azure);
+    let has_tunnel = !tun.is_empty() || t.nodes.iter().any(|n| n.kind.is_cloud());
     let has_down = t.links.iter().any(|l| !l.a.iface.up || !l.b.iface.up);
     let mut legend: Vec<Leg> = NodeKind::ALL
         .iter()
@@ -505,7 +508,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
             b = (b.0 + nx, b.1 + ny);
         }
         let down = !l.a.iface.up || !l.b.iface.up;
-        let tunnel = na.kind == NodeKind::Azure || nb.kind == NodeKind::Azure;
+        let tunnel = na.kind.is_cloud() || nb.kind.is_cloud();
         let (color, w, dash) = if down {
             (p.down, 2.5, Some("3 3"))
         } else if tunnel {
@@ -630,6 +633,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
                     &vm
                 }
                 NodeKind::Azure => &n.azure.addrs,
+                NodeKind::Aws => &n.aws.addrs,
                 _ => &[],
             };
             for (i, a) in addrs.iter().take(3).enumerate() {
@@ -949,7 +953,7 @@ mod tests {
         let svg = to_svg(&t, &SvgOpts::default());
         check_xml(&svg);
         assert!(svg.contains("Trunk"));
-        // Varje slag har en egen ikon: ritar alla nio utan fel.
+        // Varje slag har en egen ikon: ritar alla tio utan fel.
         let mut t = Topology::default();
         for (i, k) in NodeKind::ALL.iter().enumerate() {
             t.add_node(*k, [i as f32 * 120.0, 0.0]);
@@ -957,7 +961,7 @@ mod tests {
         let svg = to_svg(&t, &SvgOpts::default());
         check_xml(&svg);
         assert!(svg.contains("OVS") && svg.contains(">VM<"));
-        assert_eq!(kinds_in(&t).len(), 9);
+        assert_eq!(kinds_in(&t).len(), 10);
     }
 
     #[test]

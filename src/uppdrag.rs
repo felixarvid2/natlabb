@@ -918,6 +918,7 @@ fn forbidden(t: &Topology) -> Result<()> {
         let what = match n.kind {
             NodeKind::External => Some("ett av datorns egna gränssnitt"),
             NodeKind::Azure => Some("en Azure-VM"),
+            NodeKind::Aws => Some("en EC2-instans"),
             NodeKind::Vm if !n.vm.disk.trim().is_empty() => Some("en egen diskfil till en VM"),
             NodeKind::Vm if !n.vm.extra_args.trim().is_empty() => Some("egna argument till QEMU"),
             NodeKind::Container if n.container.existing => Some("en redan befintlig container"),

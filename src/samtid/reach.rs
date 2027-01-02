@@ -76,7 +76,7 @@ fn is_root(n: &Node) -> bool {
 /// Når enheten utanför labbet av sig själv?
 fn leaves_lab(n: &Node) -> bool {
     match n.kind {
-        NodeKind::External | NodeKind::Azure => true,
+        NodeKind::External | NodeKind::Azure | NodeKind::Aws => true,
         // En befintlig container har kvar sina egna nät. En ny startas utan nät.
         NodeKind::Container => n.container.existing,
         // Egna QEMU-argument kan ge maskinen fler nätverkskort.

@@ -341,18 +341,14 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                         gw: None,
                     })
                 }
-                NodeKind::Vm | NodeKind::Azure => out.push(If3 {
+                NodeKind::Vm | NodeKind::Azure | NodeKind::Aws => out.push(If3 {
                     node: n.id,
                     link: l.id,
                     vid: None,
                     name: "eth0".into(),
                     vrf: String::new(),
                     parent: "eth0".into(),
-                    addrs: parse_addrs(if n.kind == NodeKind::Vm {
-                        &n.vm.addrs
-                    } else {
-                        &n.azure.addrs
-                    }),
+                    addrs: parse_addrs(n.cloud().map_or(&n.vm.addrs[..], |c| c.addrs)),
                     up: true,
                     live_down: None,
                     dhcp: false,
@@ -665,6 +661,10 @@ fn set_device(
         azure_addrs: None,
         azure_routes: None,
         azure_port: None,
+        aws_instance: None,
+        aws_addrs: None,
+        aws_routes: None,
+        aws_port: None,
         engine: None,
         image: None,
         command: None,
@@ -1657,7 +1657,12 @@ impl<'a> Ctx<'a> {
                 && self.t.node(f.node).is_some_and(|x| {
                     matches!(
                         x.kind,
-                        NodeKind::Pc | NodeKind::Host | NodeKind::Container | NodeKind::Vm | NodeKind::Azure
+                        NodeKind::Pc
+                            | NodeKind::Host
+                            | NodeKind::Container
+                            | NodeKind::Vm
+                            | NodeKind::Azure
+                            | NodeKind::Aws
                     )
                 })
                 && f.addrs.iter().any(|a| net_of(a.0, a.1) == net && a.1 == len)
@@ -1950,8 +1955,8 @@ impl<'a> Ctx<'a> {
                     add("default", Some(g), None, "gateway", "");
                 }
             }
-            NodeKind::Azure => {
-                for r in &node.azure.routes {
+            NodeKind::Azure | NodeKind::Aws => {
+                for r in node.cloud().map_or(&[][..], |c| c.routes) {
                     let mut it = r.split_whitespace();
                     let (Some(d), Some("via"), Some(g)) = (it.next(), it.next(), it.next()) else {
                         continue;

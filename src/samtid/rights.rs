@@ -252,6 +252,18 @@ fn private(t: &mut Topology) {
             hide(v);
         }
         a.addrs.iter_mut().chain(&mut a.routes).for_each(&hide);
+        let a = &mut n.aws;
+        for v in [
+            &mut a.profile,
+            &mut a.region,
+            &mut a.instance_id,
+            &mut a.name,
+            &mut a.public_ip,
+            &mut a.remote_pubkey,
+        ] {
+            hide(v);
+        }
+        a.addrs.iter_mut().chain(&mut a.routes).for_each(&hide);
     }
 }
 
@@ -603,7 +615,7 @@ const CABLES: &str = "kablar till befintliga kort, Azure-maskiner, containrar el
 
 /// Enheter som når värddatorn: en gäst får bara flytta dem, inte koppla i dem eller ta bort dem.
 fn locked(v: &Value) -> bool {
-    matches!(kind(v), "External" | "Azure" | "Container") || in_root(v)
+    matches!(kind(v), "External" | "Azure" | "Aws" | "Container") || in_root(v)
 }
 
 /// Det som försvinner: varken en enhet som når värddatorn eller en kabel till en sådan.
@@ -670,7 +682,7 @@ fn check_node(old: Option<&Value>, new: &Value, host_ifaces: &HashSet<String>) -
     let was = match old {
         Some(o) => o,
         None => {
-            if matches!(kind, "External" | "Azure" | "Container") {
+            if matches!(kind, "External" | "Azure" | "Aws" | "Container") {
                 return Err(denied("befintliga kort, Azure-maskiner eller containrar"));
             }
             base = fresh(new).ok_or_else(|| "Den sortens enhet får en gäst inte lägga till.".to_string())?;

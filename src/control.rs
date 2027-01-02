@@ -590,6 +590,15 @@ pub enum Edit {
         azure_routes: Option<Vec<String>>,
         /// Bara för Azure-VM: UDP-port för WireGuard i VM:en (0 = standard).
         azure_port: Option<u16>,
+        /// Bara för AWS: vilken EC2-instans enheten är. Byter man instans glöms
+        /// den gamla anslutningen (publik nyckel och adress).
+        aws_instance: Option<AwsInstance>,
+        /// Bara för AWS: labbadresser inuti instansen (`192.168.1.50/24`).
+        aws_addrs: Option<Vec<String>>,
+        /// Bara för AWS: extra rutter inuti instansen.
+        aws_routes: Option<Vec<String>>,
+        /// Bara för AWS: UDP-port för WireGuard i instansen (0 = standard).
+        aws_port: Option<u16>,
         /// Bara för Container: `docker` eller `podman`.
         engine: Option<Engine>,
         /// Bara för Container: avbild (`alpine:latest`).
@@ -1209,6 +1218,18 @@ pub struct AzureVm {
     pub vm_name: String,
 }
 
+/// En EC2-instans, som den anges i `Edit::SetDevice`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AwsInstance {
+    /// Profil i AWS CLI. Tom/saknas = den som gäller annars.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Region. Tom/saknas = profilens.
+    #[serde(default)]
+    pub region: Option<String>,
+    pub instance_id: String,
+}
+
 /// Förfrågningar från `natlabb mcp` till programmet.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "req", rename_all = "snake_case")]
@@ -1399,6 +1420,29 @@ pub enum Request {
     AzureStartVm { device: String },
     /// Stäng av och avallokera VM:en i Azure (kostar då inget).
     AzureStopVm { device: String },
+    /// Är aws installerat och vem är inloggad? Svar: `data` = `{installed, identity}`.
+    AwsStatus {
+        #[serde(default)]
+        profile: Option<String>,
+        #[serde(default)]
+        region: Option<String>,
+    },
+    /// Användarens EC2-instanser (`data` = lista med `problem` per instans).
+    AwsListInstances {
+        #[serde(default)]
+        profile: Option<String>,
+        #[serde(default)]
+        region: Option<String>,
+    },
+    /// Förbered instansen för en AWS-enhet (öppnar en UDP-port), spara i
+    /// ritningen och bygg.
+    AwsConnect { device: String },
+    /// Ta bort tunneln och porten för en AWS-enhet.
+    AwsDisconnect { device: String },
+    /// Starta instansen (kostar pengar).
+    AwsStartInstance { device: String },
+    /// Stäng av instansen.
+    AwsStopInstance { device: String },
     /// Containrar hos Docker och Podman (som root, samma lista som i
     /// gränssnittet). `data` = lista från `container::list_json`.
     ListContainers {
@@ -2987,6 +3031,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             azure_addrs,
             azure_routes,
             azure_port,
+            aws_instance,
+            aws_addrs,
+            aws_routes,
+            aws_port,
             engine,
             image,
             command,
@@ -4343,6 +4391,42 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Porten {p} är för låg; välj 1024-65535, eller 0 för standardporten.");
             }
+            if (aws_instance.is_some() || aws_addrs.is_some() || aws_routes.is_some() || aws_port.is_some())
+                && kind != NodeKind::Aws
+            {
+                bail!(
+                    "aws_instance, aws_addrs, aws_routes och aws_port gäller bara en AWS-enhet, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(v) = aws_instance {
+                let opt = |v: &Option<String>| v.as_deref().unwrap_or("").trim().to_string();
+                let (profile, region) = (opt(&v.profile), opt(&v.region));
+                if !crate::aws::valid_instance_id(v.instance_id.trim())
+                    || (!profile.is_empty() && !crate::aws::valid_profile(&profile))
+                    || (!region.is_empty() && !crate::aws::valid_region(&region))
+                {
+                    bail!(
+                        "aws_instance behöver ett instans-id (i-...) och eventuellt giltig profil och region (se natlabb_aws_list_instances)."
+                    );
+                }
+            }
+            if let Some(a) = aws_addrs {
+                for x in a {
+                    check_cidr(x)?;
+                }
+            }
+            if let Some(r) = aws_routes {
+                for x in r {
+                    check_azure_route(x)?;
+                }
+            }
+            if let Some(p) = aws_port
+                && *p != 0
+                && *p < 1024
+            {
+                bail!("Porten {p} är för låg; välj 1024-65535, eller 0 för standardporten.");
+            }
             if let Some(g) = gateway
                 && !g.trim().is_empty()
                 && g.trim().parse::<std::net::IpAddr>().is_err()
@@ -4694,6 +4778,31 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             if let Some(p) = azure_port {
                 n.azure.port = *p;
+                parts.push(format!("port {p}"));
+            }
+            if let Some(v) = aws_instance {
+                let opt = |v: &Option<String>| v.as_deref().unwrap_or("").trim().to_string();
+                let (profile, region, id) = (opt(&v.profile), opt(&v.region), v.instance_id.trim());
+                let a = &mut n.aws;
+                if a.profile != profile || a.region != region || a.instance_id != id {
+                    // En annan instans: den gamla anslutningen gäller inte längre.
+                    a.remote_pubkey.clear();
+                    a.public_ip.clear();
+                    a.name.clear();
+                }
+                (a.profile, a.region, a.instance_id) = (profile, region, id.to_string());
+                parts.push(format!("AWS-instans {id}"));
+            }
+            if let Some(a) = aws_addrs {
+                n.aws.addrs = a.iter().map(|x| x.trim().to_string()).collect();
+                parts.push("AWS-instansens adresser".into());
+            }
+            if let Some(r) = aws_routes {
+                n.aws.routes = r.iter().map(|x| x.trim().to_string()).collect();
+                parts.push("AWS-instansens rutter".into());
+            }
+            if let Some(p) = aws_port {
+                n.aws.port = *p;
                 parts.push(format!("port {p}"));
             }
             if let Some(e) = engine {
@@ -6323,7 +6432,7 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
     let row = |k: NodeKind| match k {
         NodeKind::Router | NodeKind::External => 0,
         NodeKind::Switch | NodeKind::OvsSwitch | NodeKind::Host => 1,
-        NodeKind::Pc | NodeKind::Container | NodeKind::Vm | NodeKind::Azure => 2,
+        NodeKind::Pc | NodeKind::Container | NodeKind::Vm | NodeKind::Azure | NodeKind::Aws => 2,
     };
     let base_y = 120.0 + row(kind) as f32 * DY;
     let max_x = t
@@ -9201,7 +9310,7 @@ mod tests {
         apply(&mut t, json!({"op": "auto_address"})).unwrap();
         apply(&mut t, json!({"op": "clear"})).unwrap();
         assert!(t.nodes.is_empty() && t.links.is_empty());
-        assert_eq!(NodeKind::ALL.len(), 9);
+        assert_eq!(NodeKind::ALL.len(), 10);
     }
 
     #[test]

@@ -525,6 +525,7 @@ pub fn duplicate_addrs(t: &Topology) -> Vec<(IpAddr, Vec<NodeId>)> {
         match n.kind {
             NodeKind::Vm => list = vec![(String::new(), n.vm.addrs.clone())],
             NodeKind::Azure => list = vec![(String::new(), n.azure.addrs.clone())],
+            NodeKind::Aws => list = vec![(String::new(), n.aws.addrs.clone())],
             NodeKind::External => list.clear(),
             _ => {}
         }

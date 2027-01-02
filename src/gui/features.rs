@@ -747,6 +747,7 @@ impl App {
                     }
                     NodeKind::Vm => !n.vm.addrs.is_empty(),
                     NodeKind::Azure => !n.azure.addrs.is_empty(),
+                    NodeKind::Aws => !n.aws.addrs.is_empty(),
                     _ => true,
                 };
                 if has {
@@ -771,9 +772,9 @@ impl App {
                             n.vm.addrs = vec![a.clone()];
                         }
                     }
-                    NodeKind::Azure => {
-                        if let Some(n) = self.topo.node_mut(node) {
-                            n.azure.addrs = vec![a.clone()];
+                    NodeKind::Azure | NodeKind::Aws => {
+                        if let Some(addrs) = self.topo.node_mut(node).and_then(|n| n.cloud_addrs_mut()) {
+                            *addrs = vec![a.clone()];
                         }
                     }
                     _ => {}
@@ -1309,6 +1310,8 @@ impl App {
             Request::Diagnose { device, command } => Some(trf(format!("{command} i {device}"))),
             Request::AzureStatus => Some(tr("Azure-status").to_string()),
             Request::AzureListVms { .. } => Some(tr("Azure-VM:ar").to_string()),
+            Request::AwsStatus { .. } => Some(tr("AWS-status").to_string()),
+            Request::AwsListInstances { .. } => Some(tr("EC2-instanser").to_string()),
             Request::ListContainers { .. } => Some(tr("containrar").to_string()),
             Request::Kubernetes { .. } => Some("Kubernetes".to_string()),
             Request::Sdwan => Some("SD-WAN".to_string()),
@@ -1603,6 +1606,71 @@ impl App {
                 });
                 self.feat.diag.push((rx, p));
             }
+            Request::AwsStatus { profile, region } => {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let profile = profile.unwrap_or_default();
+                    let region = region.unwrap_or_default();
+                    let installed = std::panic::catch_unwind(crate::aws::installed).unwrap_or(false);
+                    let who = installed.then(|| crate::aws::identity(&profile, &region));
+                    let (message, identity) = match who {
+                        None => (
+                            trl(crate::aws::install_help()).into_owned(),
+                            serde_json::Value::Null,
+                        ),
+                        Some(Ok(i)) => (
+                            trf(format!("Inloggad i konto {} som {}", i.account, i.arn)),
+                            serde_json::json!({"account": i.account, "arn": i.arn, "user_id": i.user_id}),
+                        ),
+                        Some(Err(e)) => (
+                            format!("{} {}", trl(&format!("{e:#}")), trl(crate::aws::login_help())),
+                            serde_json::Value::Null,
+                        ),
+                    };
+                    let _ = tx.send(Response {
+                        ok: true,
+                        message,
+                        data: serde_json::json!({ "installed": installed, "identity": identity }),
+                    });
+                });
+                self.feat.diag.push((rx, p));
+            }
+            Request::AwsListInstances { profile, region } => {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let r = crate::aws::list_instances(
+                        profile.as_deref().unwrap_or(""),
+                        region.as_deref().unwrap_or(""),
+                    );
+                    let resp = match r {
+                        Ok(list) => {
+                            let data: Vec<_> = list
+                                .iter()
+                                .map(|v| {
+                                    serde_json::json!({
+                                        "instance_id": v.id, "name": v.name, "state": v.state,
+                                        "instance_type": v.instance_type, "public_ip": v.public_ip,
+                                        "private_ip": v.private_ip, "vpc_id": v.vpc_id, "zone": v.zone,
+                                        "system": v.system, "problem": v.problem(),
+                                    })
+                                })
+                                .collect();
+                            Response {
+                                ok: true,
+                                message: trf(format!("{} instanser.", data.len())),
+                                data: serde_json::json!(data),
+                            }
+                        }
+                        Err(e) => resp(false, format!("{e:#}")),
+                    };
+                    let _ = tx.send(resp);
+                });
+                self.feat.diag.push((rx, p));
+            }
+            Request::AwsConnect { device } => self.aws_request(&device, "connect", p),
+            Request::AwsDisconnect { device } => self.aws_request(&device, "disconnect", p),
+            Request::AwsStartInstance { device } => self.aws_request(&device, "start", p),
+            Request::AwsStopInstance { device } => self.aws_request(&device, "stop", p),
             Request::AzureConnect { device } => self.az_request(&device, "connect", p),
             Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
             Request::ListContainers { engine } => self.ct_ai_list(engine, p),
@@ -1677,9 +1745,9 @@ impl App {
                             "Dra en kabel: välj verktyget Kabel, klicka på {nm} och sedan på en annan enhet."
                         ));
                     }
-                    if let Some(a) = self.topo.node(n).filter(|x| x.kind == NodeKind::Azure) {
-                        if a.azure.connected() {
-                            return match a.azure.addrs.first() {
+                    if let Some(a) = self.topo.node(n).and_then(crate::model::Node::cloud) {
+                        if a.connected {
+                            return match a.addrs.first() {
                                 Some(ad) => trf(format!(
                                     "{nm} är ansluten. Dubbelklicka på en dator och pinga {}.",
                                     ad.split('/').next().unwrap_or(ad)
@@ -1689,7 +1757,12 @@ impl App {
                                 )),
                             };
                         }
-                        return tr("Följ stegen i panelen till höger: logga in, välj VM, ge adress och tryck på Anslut.").into();
+                        let aws = self.topo.node(n).is_some_and(|x| x.kind == NodeKind::Aws);
+                        return if aws {
+                            tr("Följ stegen i panelen till höger: logga in, välj instans, ge adress och tryck på Anslut.").into()
+                        } else {
+                            tr("Följ stegen i panelen till höger: logga in, välj VM, ge adress och tryck på Anslut.").into()
+                        };
                     }
                     if let Some(v) = self.topo.node(n).filter(|x| x.kind == NodeKind::Vm) {
                         if self.feat.run_set.contains(&n) {
@@ -1825,6 +1898,10 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
         NodeKind::Azure => (
             tr("VM i Microsoft Azure"),
             tr("En VM i Azure som kopplas in genom en tunnel (kräver az)"),
+        ),
+        NodeKind::Aws => (
+            tr("instans i Amazon EC2"),
+            tr("En EC2-instans som kopplas in genom en tunnel (kräver aws)"),
         ),
         NodeKind::Container => (
             tr("Docker eller Podman"),

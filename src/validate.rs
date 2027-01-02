@@ -659,7 +659,7 @@ fn check_netem(out: &mut Vec<Problem>, link: LinkId, q: &Netem, a: &Node, b: &No
     let has = |k: NodeKind| a.kind == k || b.kind == k;
     let note = if has(NodeKind::External) {
         "egenskaperna sätts inte, eftersom Nätlabb aldrig lägger en kö på datorns egna gränssnitt."
-    } else if has(NodeKind::Vm) || has(NodeKind::Azure) {
+    } else if has(NodeKind::Vm) || has(NodeKind::Azure) || has(NodeKind::Aws) {
         "egenskaperna gäller bara trafiken mot den virtuella maskinen, inte från den."
     } else {
         return;
@@ -1135,8 +1135,11 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
         check_vm_guest(t, out, n, &mut all_addrs);
     }
 
-    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
-        for a in &n.azure.addrs {
+    for n in &t.nodes {
+        let Some(cloud) = n.cloud() else {
+            continue;
+        };
+        for a in cloud.addrs {
             match parse_cidr(a) {
                 Some((ip, _)) => all_addrs.entry(ip).or_default().push(n.id),
                 None => error(
@@ -1151,19 +1154,22 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
             }
         }
     }
-    // Tunnlarna till Azure använder 10.254.0.0/16 för sina egna adresser.
-    if t.nodes.iter().any(|n| n.kind == NodeKind::Azure) {
+    // Tunnlarna till molnet använder 10.254.0.0/16 för sina egna adresser.
+    if t.nodes.iter().any(|n| n.kind.is_cloud()) {
         let overlay: IpAddr = "10.254.0.0".parse().unwrap();
+        let azure = t.nodes.iter().any(|n| n.kind == NodeKind::Azure);
         for (ip, nodes) in &all_addrs {
             if subnet_contains(overlay, 16, *ip) {
-                warning(
-                    out,
-                    nodes.first().copied(),
-                    None,
+                let text = if azure {
                     format!(
                         "Adressen {ip} ligger i 10.254.0.0/16, som Nätlabb använder inuti tunnlarna till Azure. Välj ett annat nät, t.ex. 192.168.1.0/24."
-                    ),
-                );
+                    )
+                } else {
+                    format!(
+                        "Adressen {ip} ligger i 10.254.0.0/16, som Nätlabb använder inuti tunnlarna till AWS. Välj ett annat nät, t.ex. 192.168.1.0/24."
+                    )
+                };
+                warning(out, nodes.first().copied(), None, text);
             }
         }
     }
@@ -1968,6 +1974,27 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
     }
+    let ec2: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Aws && n.aws.chosen())
+        .collect();
+    for (i, a) in ec2.iter().enumerate() {
+        if ec2[..i]
+            .iter()
+            .any(|b| b.aws.instance_id == a.aws.instance_id && b.aws.region == a.aws.region)
+        {
+            error(
+                out,
+                Some(a.id),
+                None,
+                format!(
+                    "Instansen `{}` är redan vald i en annan nod. Varje EC2-instans kan bara finnas en gång i nätet.",
+                    a.aws.instance_id
+                ),
+            );
+        }
+    }
     for n in &t.nodes {
         if n.kind != NodeKind::Host && n.ns.in_root {
             warning(
@@ -1979,7 +2006,7 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
         }
         let links: Vec<_> = t.links_of(n.id).filter(|l| l.a.node != l.b.node).collect();
         match n.kind {
-            NodeKind::Azure => check_azure(out, n, links.len()),
+            NodeKind::Azure | NodeKind::Aws => check_cloud(out, n, links.len()),
             // Ett nätverkssystem har en port per kabel och egna kontroller.
             NodeKind::Vm if n.system().is_some() => {
                 if let Some(sys) = n.system() {
@@ -2121,8 +2148,12 @@ fn check_container(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
     }
 }
 
-fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
+fn check_cloud(out: &mut Vec<Problem>, n: &Node, cables: usize) {
     let name = &n.name;
+    let ec2 = n.kind == NodeKind::Aws;
+    let Some(cfg) = n.cloud() else {
+        return;
+    };
     match cables {
         0 => warning(
             out,
@@ -2135,28 +2166,65 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
             out,
             Some(n.id),
             None,
-            format!("Azure-VM:en `{name}` har {k} kablar men får bara ha en. Ta bort de andra."),
+            if ec2 {
+                format!("EC2-instansen `{name}` har {k} kablar men får bara ha en. Ta bort de andra.")
+            } else {
+                format!("Azure-VM:en `{name}` har {k} kablar men får bara ha en. Ta bort de andra.")
+            },
         ),
     }
-    let cfg = &n.azure;
-    if !cfg.chosen() {
+    if ec2 {
+        let a = &n.aws;
+        let bad = [
+            (!a.instance_id.is_empty() && !crate::aws::valid_instance_id(&a.instance_id))
+                .then_some(&a.instance_id),
+            (!a.region.is_empty() && !crate::aws::valid_region(&a.region)).then_some(&a.region),
+            (!a.profile.is_empty() && !crate::aws::valid_profile(&a.profile)).then_some(&a.profile),
+        ];
+        for v in bad.into_iter().flatten() {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "`{}` i {name} är inget giltigt instans-id, region eller profil.",
+                    crate::aws::clean(v)
+                ),
+            );
+        }
+    }
+    if !cfg.chosen {
         warning(
             out,
             Some(n.id),
             None,
-            format!(
-                "Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."
-            ),
+            if ec2 {
+                format!(
+                    "Välj vilken EC2-instans {name} är: klicka på {name} och välj en instans under AWS i panelen till höger."
+                )
+            } else {
+                format!(
+                    "Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."
+                )
+            },
         );
-    } else if !cfg.connected() {
+    } else if !cfg.connected {
         warning(
             out,
             Some(n.id),
             None,
-            format!("Tryck på Anslut under {name} så förbereds Azure-VM:en. Tills dess byggs ingen tunnel."),
+            if ec2 {
+                format!(
+                    "Tryck på Anslut under {name} så förbereds EC2-instansen. Tills dess byggs ingen tunnel."
+                )
+            } else {
+                format!(
+                    "Tryck på Anslut under {name} så förbereds Azure-VM:en. Tills dess byggs ingen tunnel."
+                )
+            },
         );
     }
-    for r in &cfg.routes {
+    for r in cfg.routes {
         let mut it = r.split_whitespace();
         let dest = it.next().unwrap_or("");
         if dest == "default" || dest == "0.0.0.0/0" || dest == "::/0" {
@@ -2164,9 +2232,15 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
                 out,
                 Some(n.id),
                 None,
-                format!(
-                    "Rutten `{r}` i {name} är en standardrutt. Då skulle Azure-VM:en skicka all sin trafik, även den till Azure, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
-                ),
+                if ec2 {
+                    format!(
+                        "Rutten `{r}` i {name} är en standardrutt. Då skulle instansen skicka all sin trafik, även den till AWS, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
+                    )
+                } else {
+                    format!(
+                        "Rutten `{r}` i {name} är en standardrutt. Då skulle Azure-VM:en skicka all sin trafik, även den till Azure, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
+                    )
+                },
             );
             continue;
         }

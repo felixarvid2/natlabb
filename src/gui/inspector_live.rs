@@ -314,7 +314,7 @@ pub(super) fn tables_section(
     if n.system().is_some() {
         return;
     }
-    if !(n.kind.has_netns() || matches!(n.kind, NodeKind::Vm | NodeKind::Azure)) {
+    if !(n.kind.has_netns() || n.kind == NodeKind::Vm || n.kind.is_cloud()) {
         return;
     }
     let ns = topo.node_ns(id);

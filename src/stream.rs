@@ -255,7 +255,7 @@ pub fn leaves_lab(t: &Topology, from: NodeId) -> Option<String> {
     let mut queue = VecDeque::from([from]);
     while let Some(id) = queue.pop_front() {
         let Some(n) = t.node(id) else { continue };
-        if matches!(n.kind, NodeKind::External | NodeKind::Azure) {
+        if n.kind == NodeKind::External || n.kind.is_cloud() {
             return Some(format!("`{}` går ut ur labbet", n.name));
         }
         if n.kind.is_switch() && !n.switch.vxlans.is_empty() {

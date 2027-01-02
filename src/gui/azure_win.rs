@@ -10,8 +10,9 @@ use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Color32, RichText, Sense, vec2};
+use eframe::egui::{self, Align2, Color32, RichText};
 
+use super::cloud_table::{self, Cell, Clicked, Row};
 use crate::azure::{self, Account, AzVm, LoginJob, LoginState, Subscription};
 use crate::model::AzureConfig;
 
@@ -530,71 +531,37 @@ impl AzureWindow {
             return;
         }
         let vms = self.vms.clone();
-        egui::Grid::new("azure_vms")
-            .striped(true)
-            .num_columns(6)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                for h in [
-                    tr("Namn"),
-                    tr("Resursgrupp"),
-                    tr("Läge"),
-                    tr("Publik IP"),
-                    tr("OS"),
-                    "",
-                ] {
-                    ui.label(RichText::new(h).strong());
-                }
-                ui.end_row();
-                for vm in &vms {
-                    let k = key(vm);
-                    let busy = self.pending.contains(&k);
-                    // Plats och storlek visas när man håller över namnet, så att
-                    // tabellen och knapparna får plats i fönstret.
-                    ui.label(RichText::new(&vm.name).strong())
-                        .on_hover_text(format!("{} i {}", vm.size, vm.location));
-                    ui.label(&vm.resource_group);
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                        let c = if vm.running() {
-                            Color32::from_rgb(80, 200, 110)
-                        } else {
-                            Color32::from_gray(130)
-                        };
-                        ui.painter().circle_filled(r.center(), 4.5, c);
-                        ui.label(vm.power_state.trim_start_matches("VM "));
-                    });
-                    ui.label(if vm.public_ip.is_empty() {
-                        "\u{2013}"
-                    } else {
-                        &vm.public_ip
-                    });
-                    ui.label(&vm.os_type);
-                    ui.horizontal(|ui| {
-                        let problem = vm.problem();
-                        let add = ui.add_enabled(vm.is_linux(), egui::Button::new(tr("Lägg till")));
-                        let add = match &problem {
-                            Some(p) => add.on_hover_text(trl(p)).on_disabled_hover_text(trl(p)),
-                            None => add.on_hover_text(tr(
-                                "Lägger VM:en i ritningen, så att du kan dra en kabel till den",
-                            )),
-                        };
-                        if add.clicked() {
-                            intents.push(Intent::Add(vm.clone()));
-                        }
-                        if busy {
-                            ui.spinner();
-                        } else if vm.running() {
-                            if ui.button(tr("Stoppa")).clicked() {
-                                intents.push(Intent::AskStop(k.clone()));
-                            }
-                        } else if ui.button(tr("Starta")).clicked() {
-                            intents.push(Intent::Start(vm.clone()));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
+        let rows: Vec<Row> = vms
+            .iter()
+            .map(|vm| Row {
+                name: vm.name.clone(),
+                hover: format!("{} i {}", vm.size, vm.location),
+                cells: vec![
+                    Cell::Text(vm.resource_group.clone()),
+                    Cell::State(vm.power_state.trim_start_matches("VM ").to_string()),
+                    Cell::Text(vm.public_ip.clone()),
+                    Cell::Text(vm.os_type.clone()),
+                ],
+                running: vm.running(),
+                can_add: vm.is_linux(),
+                problem: vm.problem(),
+                busy: self.pending.contains(&key(vm)),
+            })
+            .collect();
+        let headers = [
+            tr("Namn"),
+            tr("Resursgrupp"),
+            tr("Läge"),
+            tr("Publik IP"),
+            tr("OS"),
+        ];
+        let add_hover = tr("Lägger VM:en i ritningen, så att du kan dra en kabel till den");
+        match cloud_table::show(ui, "azure_vms", &headers, &rows, add_hover) {
+            Some(Clicked::Add(i)) => intents.push(Intent::Add(vms[i].clone())),
+            Some(Clicked::Start(i)) => intents.push(Intent::Start(vms[i].clone())),
+            Some(Clicked::Stop(i)) => intents.push(Intent::AskStop(key(&vms[i]))),
+            None => {}
+        }
         for vm in &vms {
             if let Some(p) = vm.problem() {
                 ui.colored_label(

@@ -1542,7 +1542,11 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [x] Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
   Klart: styrenhet (egen Modbus TCP-server, tank, transportband, värme), operatörspanel, fönstret Industrinät, zoner, Modbusfilter, CLI, MCP, mallen industri och Academy-kursen. Riktigt test tests/real_modbus.rs godkänt på 6.8 och 7.0. Gränser: bara IPv4, inget registerkrav i Labbtest, paketflödet visar inte Modbus för sig, inte över flera datorer eller i Ansible/containerlab-exporten.
 - [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
-- [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
+- [x] AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
+  Klart: enhet AWS EC2, fönster, inspektor, `natlabb aws`, MCP och assistenten (ändringar kräver
+  godkännande), delad kod i `src/cloud.rs`. Gränser: bara Linux med publik IPv4 och SSM; UDP-porten
+  öppnas för 0.0.0.0/0 (som `az vm open-port`); instanser i samma säkerhetsgrupp delar regeln.
+  Provat mot `tests/fake-aws` (`tests/real_aws.rs`), aldrig mot ett riktigt AWS-konto.
 - [x] Paket för arm64, till exempel för Raspberry Pi.
   Klart: releasen bygger `.deb` för amd64 och arm64 och publicerar båda samtidigt, uppdateringskontrollen väljer rätt, och CI-jobbet
   `arm64` kör enhetstester, installerar paketet och kör ett urval av nättesterna. Gränser: virtuella maskiner är x86 och emuleras;

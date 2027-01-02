@@ -763,6 +763,7 @@ mod tests {
             switch: crate::model::SwitchConfig::default(),
             vm: crate::model::VmConfig::default(),
             azure: crate::model::AzureConfig::default(),
+            aws: Default::default(),
             container: crate::model::ContainerConfig::default(),
         };
         n.ns.forwarding = true;

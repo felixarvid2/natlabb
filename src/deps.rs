@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 75] = [
+static TOOLS: [Tool; 76] = [
     tool(
         "ip",
         "iproute2",
@@ -435,6 +435,13 @@ static TOOLS: [Tool; 75] = [
         "WireGuard i användarläge för Azure-tunnlar när kärnan saknar WireGuard",
         false,
     ),
+    Tool {
+        cmd: "aws",
+        package: "",
+        why: "kopplar EC2-instanser i AWS till nätet (AWS CLI, installeras enligt Amazons anvisning)",
+        required: false,
+        manual: true,
+    },
     Tool {
         cmd: "az",
         package: "",

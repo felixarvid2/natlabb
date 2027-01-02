@@ -6,9 +6,9 @@
 
 use std::collections::HashSet;
 
-use crate::azure::{self, Overlay};
 use crate::bond::{self, BondMode};
 use crate::bondwatch;
+use crate::cloud::{self, Overlay};
 use crate::container;
 use crate::dhclient;
 use crate::dhcp;
@@ -62,6 +62,7 @@ use crate::wifi;
 use crate::wifi_enterprise;
 use crate::wifi_roam;
 use crate::zerotrust;
+use crate::{aws, azure};
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -747,10 +748,10 @@ fn is_root_host(n: &Node) -> bool {
     n.kind == NodeKind::Host && n.ns.in_root
 }
 
-/// En Azure-nod vars tunnel ska byggas: förberedd (nycklar utbytta) och med
+/// En molnnod vars tunnel ska byggas: förberedd (nycklar utbytta) och med
 /// exakt en kabel till en nod med eget gränssnitt. Ger kabeln och overlay-adresserna.
-fn azure_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
-    if n.kind != NodeKind::Azure || !n.azure.connected() {
+fn cloud_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
+    if !n.cloud().is_some_and(|c| c.connected) {
         return None;
     }
     let mut links = t.links_of(n.id).filter(|l| l.a.node != l.b.node);
@@ -761,14 +762,25 @@ fn azure_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
     if t.node(l.other(n.id)).is_none_or(|p| p.kind.is_single_iface()) {
         return None;
     }
-    Some((l.id, azure::overlay(t, n.id)?))
+    Some((l.id, cloud::overlay(t, n.id)?))
 }
 
-/// Kommandona som skapar WireGuard och VXLAN mot en Azure-VM. VXLAN-enheten
+/// Var den här datorns privata nyckel för molnnoden ligger.
+fn cloud_key_path(n: &Node) -> std::path::PathBuf {
+    match n.kind {
+        NodeKind::Aws => aws::local_key_path(&n.aws),
+        _ => azure::local_key_path(&n.azure),
+    }
+}
+
+/// Kommandona som skapar WireGuard och VXLAN mot en molnmaskin. VXLAN-enheten
 /// `vx` hamnar sedan där en TAP skulle ha hamnat (se "Kablar" och "Gränssnitt").
-fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> {
+fn cloud_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> {
     let wg = ov.local_wg.as_str();
-    let key = azure::local_key_path(&n.azure);
+    let key = cloud_key_path(n);
+    let Some(remote) = n.cloud() else {
+        return Vec::new();
+    };
     let mut c = Vec::new();
     if opts.wg_userspace {
         c.push(cmd(&["wireguard-go", wg]));
@@ -782,9 +794,9 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
         "private-key".into(),
         key.to_string_lossy().into_owned(),
         "peer".into(),
-        n.azure.remote_pubkey.clone(),
+        remote.remote_pubkey.to_string(),
         "endpoint".into(),
-        format!("{}:{}", n.azure.public_ip, ov.port),
+        format!("{}:{}", remote.public_ip, ov.port),
         "allowed-ips".into(),
         format!("{}/32", ov.remote),
         "persistent-keepalive".into(),
@@ -824,7 +836,7 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
         "set".into(),
         vx.into(),
         "mtu".into(),
-        azure::VX_MTU.to_string(),
+        cloud::VX_MTU.to_string(),
     ]));
     c
 }
@@ -1074,29 +1086,38 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         steps.extend(step("MLAG-filter", mlag_filter(phys, false)));
     }
 
-    // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
-    let mut c = Vec::new();
-    let mut keys = Vec::new();
-    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
-        let Some((lid, ov)) = azure_active(t, n) else {
-            continue;
-        };
-        if !sel.link(lid) {
-            continue;
+    // Molnet: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
+    for kind in [NodeKind::Azure, NodeKind::Aws] {
+        let mut c = Vec::new();
+        let mut keys = Vec::new();
+        for n in t.nodes.iter().filter(|n| n.kind == kind) {
+            let Some((lid, ov)) = cloud_active(t, n) else {
+                continue;
+            };
+            if !sel.link(lid) {
+                continue;
+            }
+            let vx = t
+                .link(lid)
+                .and_then(|l| l.ends_for(n.id))
+                .map(|(me, _)| me.iface.name.clone())
+                .unwrap_or_default();
+            keys.push(cloud_key_path(n).display().to_string());
+            c.extend(cloud_cmds(opts, n, &ov, &vx));
         }
-        let vx = t
-            .link(lid)
-            .and_then(|l| l.ends_for(n.id))
-            .map(|(me, _)| me.iface.name.clone())
-            .unwrap_or_default();
-        keys.push(azure::local_key_path(&n.azure).display().to_string());
-        c.extend(azure_cmds(opts, n, &ov, &vx));
+        let title = if kind == NodeKind::Aws {
+            format!(
+                "AWS-tunnlar (AWS-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
+                keys.join(", ")
+            )
+        } else {
+            format!(
+                "Azure-tunnlar (Azure-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
+                keys.join(", ")
+            )
+        };
+        steps.extend(step(&title, c));
     }
-    let title = format!(
-        "Azure-tunnlar (Azure-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
-        keys.join(", ")
-    );
-    steps.extend(step(&title, c));
 
     // Radiokorten skapas i accesspunktens namnrymd och flyttas sedan till
     // datorerna, så att datorns egna namnrymd aldrig ser dem. En roaminggrupps
@@ -1199,9 +1220,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let Some(p) = t.placement(owner, single) else {
                     continue;
                 };
-                // En Azure-nod utan byggd tunnel har inget gränssnitt att placera.
+                // En molnnod utan byggd tunnel har inget gränssnitt att placera.
                 if t.node(single.node)
-                    .is_some_and(|n| n.kind == NodeKind::Azure && azure_active(t, n).is_none())
+                    .is_some_and(|n| n.kind.is_cloud() && cloud_active(t, n).is_none())
                 {
                     continue;
                 }
@@ -3201,7 +3222,7 @@ pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::mod
             .collect(),
         LinkKind::Single { owner, single } => {
             let built = t.node(single.node).is_some_and(|n| {
-                n.kind == NodeKind::Vm || (n.kind == NodeKind::Azure && azure_active(t, n).is_some())
+                n.kind == NodeKind::Vm || (n.kind.is_cloud() && cloud_active(t, n).is_some())
             });
             t.placement(owner, single).filter(|_| built).into_iter().collect()
         }
@@ -3584,6 +3605,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
+                o2.aws.addrs = n.aws.addrs.clone();
+                o2.aws.routes = n.aws.routes.clone();
+                o2.aws.name = n.aws.name.clone();
                 // Det mesta om en VM gäller först när den startas. Bara det som
                 // nätet bygger på byter ut noden, annars tappar en VM som kör
                 // sina nätkort när till exempel minnet ändras.
@@ -5407,7 +5431,8 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 if !(dirty(owner.node) && is_container(t, owner)) {
                     continue;
                 }
-                if is_kind(t, single, NodeKind::Vm) || is_kind(t, single, NodeKind::Azure) {
+                if is_kind(t, single, NodeKind::Vm) || t.node(single.node).is_some_and(|n| n.kind.is_cloud())
+                {
                     c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                 } else {
                     // Ett befintligt kort flyttas tillbaka till datorns namnrymd.
@@ -5556,12 +5581,13 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                     continue;
                 };
                 if t.node(single.node)
-                    .is_some_and(|n| n.kind == NodeKind::Azure && azure_active(t, n).is_none())
+                    .is_some_and(|n| n.kind.is_cloud() && cloud_active(t, n).is_none())
                 {
                     continue;
                 }
                 ovs_port(&mut c, owner, &p.ifname);
-                if is_kind(t, single, NodeKind::Vm) || is_kind(t, single, NodeKind::Azure) {
+                if is_kind(t, single, NodeKind::Vm) || t.node(single.node).is_some_and(|n| n.kind.is_cloud())
+                {
                     if !gone(owner) {
                         c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                     }
@@ -5575,7 +5601,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     // WireGuard i datorns egen namnrymd; att ta bort den avslutar också wireguard-go.
     for n in &t.nodes {
-        if let Some((lid, ov)) = azure_active(t, n)
+        if let Some((lid, ov)) = cloud_active(t, n)
             && sel.link(lid)
         {
             c.push(ign(cmd(&["ip", "link", "del", &ov.local_wg])));

@@ -63,7 +63,7 @@ command="natlabb samtid-bro",restrict ssh-ed25519 AAAA... gunnar
 
 Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spara filen. En gäst kan trycka **Föreslå bygge**. Medan ritningen delas är **Bygg direkt** avstängt, och förhandsgranskningen visas alltid när gäster har ändrat något. Allt som gästen ändrar kontrolleras mot en lista över tillåtna fält. Det här nekas (hela ändringen backas med ett meddelande):
 
-- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
+- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure- och AWS-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
 - egna nft-regler, SQL, mappar för sparade filer, egna IDS-regler, nätverksstart (PXE), VXLAN på switchar och "värden är datorn själv",
 - ritningens namn och anteckningar, datorer i delade labb och kluster,
 - listor som blir orimligt långa (över 1 000 poster, 16 tjänster på en enhet eller 64 konton i en tjänst),
@@ -71,7 +71,7 @@ Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spa
 
 **Det som når värdens riktiga nät är låst.** Nätlabb räknar ut vilka enheter och kablar som sitter i samma lager 2-nät som ett befintligt nätverkskort, en Azure-maskin, värden själv, en befintlig container, en virtuell maskin med egna QEMU-argument, en switchtunnel eller en VXLAN-tunnel till en adress utanför ritningen. Switchar, bryggade gränssnitt, VXLAN och EVPN med samma VNI, och allt trådlöst följs, och VLAN räknas inte som en gräns. Gästen får bara flytta det som sitter där, varken ändra eller ta bort det eller koppla något nytt dit. En router i det nätet är låst, men näten på dess andra ben går att ändra. Det som ett DHCP-relä där skickar vidare till är också låst. Varje switch ligger på värddatorn, som tar emot router advertisements, så de får en gäst inte ändra på ett nät med en switch.
 
-Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen, liksom datorerna i delade labb (ssh-mål och adresser) och Azure-uppgifterna. Gästen kan inte kopiera QEMU-kommandon eller libvirt-XML. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Har värden en hemlighet inskriven i fri text stryks den där också, även efter att den bytts eller tagits bort. Det gästen själv skriver visas som skrivet, så att det inte går att gissa hemligheter genom att se vad som blir dolt. Blir det fler än 2 000 olika hemligheter under en delning avslutas den. Det gäster ändrat minns Nätlabb tills nätet är byggt som ritningen, även efter att delningen slutat. Så länge visas förhandsgranskningen alltid, AI:n frågar före varje ändring och bygge, och knappar som kör kommandon (omstart av en tjänst, Starta VM, återställning av en port med flera) använder det byggda nätet. Värdens egen AI ändrar annars ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
+Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen, liksom datorerna i delade labb (ssh-mål och adresser) och Azure- och AWS-uppgifterna. Gästen kan inte kopiera QEMU-kommandon eller libvirt-XML. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Har värden en hemlighet inskriven i fri text stryks den där också, även efter att den bytts eller tagits bort. Det gästen själv skriver visas som skrivet, så att det inte går att gissa hemligheter genom att se vad som blir dolt. Blir det fler än 2 000 olika hemligheter under en delning avslutas den. Det gäster ändrat minns Nätlabb tills nätet är byggt som ritningen, även efter att delningen slutat. Så länge visas förhandsgranskningen alltid, AI:n frågar före varje ändring och bygge, och knappar som kör kommandon (omstart av en tjänst, Starta VM, återställning av en port med flera) använder det byggda nätet. Värdens egen AI ändrar annars ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
 
 Två som ändrar olika fält får båda sina ändringar. Ändrar de samma fält vinner den sista, och den andra får ett meddelande. Tas en enhet bort medan någon annan ändrar den vinner borttagningen. **Ångra** backar bara de egna ändringarna och lämnar det som någon annan ändrat sedan dess. Tappas anslutningen försöker gästen igen och får hela ritningen; det som ritats under avbrottet skickas om där ingen annan ändrat samma sak. Gästens egen ritning läggs undan och kommer tillbaka när gästen lämnar.
 
@@ -2395,6 +2395,26 @@ Så här fungerar det:
 
 I terminalen finns samma sak: `natlabb azure status`, `natlabb azure login`, `natlabb azure list` och `natlabb azure connect FIL ENHET`.
 
+## AWS (EC2)
+
+Nätlabb kan koppla in dina Linux-instanser i Amazon EC2 på samma sätt som en Azure-VM: de hamnar på samma switch som resten av labben. **Startade instanser kostar pengar hos AWS.** Även avstängda kan kosta för diskar och fasta publika adresser.
+
+1. **Installera AWS CLI** (`aws`), helst version 2 enligt [Amazons anvisning](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). Version 1 går också.
+2. **Logga in själv** i en terminal som din vanliga användare: `aws configure`, eller `aws configure sso` en gång och sedan `aws sso login`. Nätlabb läser, sparar och visar aldrig några nycklar, och kör aldrig `aws` som root.
+3. **Lägg till instansen:** välj Nät → **AWS…**, välj profil och region, och tryck på **Lägg till**. Där kan du också starta och stoppa instanser.
+4. **Dra en kabel och ge en adress:** dra en kabel till en switch eller dator och ge instansen en labbadress under **3. Adress i instansen**.
+5. **Anslut:** tryck på **Anslut**. Programmet frågar först, eftersom det öppnar en UDP-port. Efter någon minut står tunneln uppe och du kan pinga instansen.
+
+Så här fungerar det:
+
+- **Tunneln** är densamma som för Azure: WireGuard till instansens publika IPv4-adress, med VXLAN inuti.
+- **Instansens sida** sätts upp med SSM (`aws ssm send-command`), utan SSH. Instansen behöver SSM-agenten (finns i Amazon Linux och Ubuntu) och en instansroll med `AmazonSSMManagedInstanceCore`.
+- **Säkerhetsgruppen:** bara UDP-porten (51820) öppnas, från alla adresser (`0.0.0.0/0`, som för Azure), i instansens första säkerhetsgrupp. Regeln märks `natlabb-tunnel <instans-id>`, och **Koppla från** tar bara bort sådana regler. En port som redan var öppen rörs inte. Delar flera instanser samma säkerhetsgrupp får alla porten öppen, och de med samma port delar regeln.
+- **Rättigheter:** `sts:GetCallerIdentity`, `ec2:DescribeInstances`, `ec2:DescribeRegions`, `ec2:DescribeSecurityGroupRules`, `ec2:AuthorizeSecurityGroupIngress`, `ec2:RevokeSecurityGroupIngress`, `ec2:StartInstances`, `ec2:StopInstances`, `ssm:DescribeInstanceInformation`, `ssm:SendCommand` och `ssm:GetCommandInvocation`.
+- **Krav:** Linux, publik IPv4-adress (den byts när instansen startas om, om du inte har en Elastic IP, så tryck på Anslut igen) och `wireguard-tools` på den här datorn.
+
+I terminalen: `natlabb aws status`, `natlabb aws login` (kör `aws sso login`), `natlabb aws list --region eu-north-1`, `natlabb aws connect FIL ENHET` (frågar om porten; `--yes` svarar ja) och `natlabb aws disconnect FIL ENHET`.
+
 ## AI-assistenten
 
 ![AI-assistenten har lagt till en webbserver i nätet, byggt det och testat sidan från en annan dator](docs/ai-assistent.png)
@@ -2454,9 +2474,10 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar och EC2-instanser (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 60 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, `natlabb_modbus`, `natlabb_modbus_write`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 65 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, `natlabb_modbus`, `natlabb_modbus_write`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+`natlabb_traffic_stop`, samt AWS-verktygen `natlabb_aws_status`, `natlabb_aws_list_instances`, `natlabb_aws_connect`, `natlabb_aws_disconnect` och `natlabb_aws_power`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -3088,6 +3109,8 @@ natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
 natlabb ai FIL "FRÅGA"               # AI-assistenten på en topologifil (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
 natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
+natlabb aws status|login|list        # AWS: inloggning och dina EC2-instanser
+natlabb aws connect FIL ENHET        # förbereder instansen för tunneln (frågar om porten)
 sudo natlabb container list [--engine docker|podman]  # Docker- och Podman-containrar
 natlabb container images             # avbilder som gränssnittet föreslår
 ```
@@ -3147,7 +3170,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 
 **Om en dator inte går att nå** byggs ingenting. Rivning tar bort det som går att nå och säger vad som ligger kvar. Riv igen när datorn svarar.
 
-**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller DNSSEC, eller som har certifikat (HTTPS eller IPsec), måste ligga på samma dator. En klient på en annan dator än webbservern litar inte på labbets CA. Den som tar emot en portspegling måste ligga på samma dator som switchen. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
+**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller DNSSEC, eller som har certifikat (HTTPS eller IPsec), måste ligga på samma dator. En klient på en annan dator än webbservern litar inte på labbets CA. Den som tar emot en portspegling måste ligga på samma dator som switchen. VM:ar, Azure- och AWS-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
 
 ## Säkra byggen: granska, återställning och märken
 
