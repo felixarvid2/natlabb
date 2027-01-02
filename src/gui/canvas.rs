@@ -1825,6 +1825,18 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             }
             painter.circle_stroke(top, s * 0.035, st);
         }
+        Appliance::Domankontrollant => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En trekant på skärmen: domänens träd.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let top = c - vec2(0.0, s * 0.11);
+            let left = c + vec2(-s * 0.12, s * 0.08);
+            let right = c + vec2(s * 0.12, s * 0.08);
+            painter.add(Shape::closed_line(vec![top, right, left], st));
+            painter.circle_filled(top, s * 0.03, color);
+        }
         Appliance::Filserver => {
             paint_icon(painter, rect, NodeKind::Pc, color);
             let s = rect.width().min(rect.height());

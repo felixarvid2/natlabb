@@ -570,6 +570,24 @@ pub enum Edit {
         service_blocked_domains: Option<Vec<String>>,
         /// Bara för en e-postserver: domänen, t.ex. `norr.lab` (tom = `natlabb.lab`).
         service_mail_domain: Option<String>,
+        /// Bara för en domänkontrollant: domännamnet, t.ex. `labb.test`.
+        #[serde(default)]
+        service_realm: Option<String>,
+        /// Bara för en domänkontrollant: NetBIOS-namnet (tomt = första ledet).
+        #[serde(default)]
+        service_netbios: Option<String>,
+        /// Bara för en domänkontrollant: Administratörens lösenord.
+        #[serde(default)]
+        service_admin_password: Option<String>,
+        /// Bara för en domänkontrollant: organisationsenheter med användare.
+        #[serde(default)]
+        service_ous: Option<Vec<LdapGroup>>,
+        /// Bara för en Samba-filserver: gå med i den här domänen (tomt = nej).
+        #[serde(default)]
+        service_ad_realm: Option<String>,
+        /// Datorn är med i den här domänen (tomt = nej).
+        #[serde(default)]
+        ad_realm: Option<String>,
         /// Bara för en e-postserver eller katalogserver: brevlådorna eller
         /// användarna (namn, fullständigt namn och lösenord). Ersätter listan.
         service_accounts: Option<Vec<Account>>,
@@ -2662,6 +2680,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_blocked_domains,
             service_sql,
             service_mail_domain,
+            service_realm,
+            service_netbios,
+            service_admin_password,
+            service_ous,
+            service_ad_realm,
+            ad_realm,
             service_accounts,
             service_base_dn,
             service_groups,
@@ -2795,9 +2819,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ipsec_auth.is_some()
                 || ipsec_cert.is_some();
             let kind = t.node(id).unwrap().kind;
+            // En domänkontrollant delar användare, grupper, utdelningar och
+            // vidarebefordran med andra tjänster.
+            let ad_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::DomainController,
+                None => {
+                    t.node(id).and_then(|n| n.ns.services.first()).map(|s| s.kind)
+                        == Some(ServiceKind::DomainController)
+                }
+            };
+            let ad_fields = service_realm.is_some()
+                || service_netbios.is_some()
+                || service_admin_password.is_some()
+                || service_ous.is_some()
+                || (ad_service
+                    && (service_accounts.is_some()
+                        || service_groups.is_some()
+                        || service_shares.is_some()
+                        || service_forwarders.is_some()
+                        || service_allowed_networks.is_some()));
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
-                || service_forwarders.is_some()
+                || (service_forwarders.is_some() && !ad_service)
                 || service_listen.is_some()
                 || service_dns64.is_some();
             let vpn_fields = service_vpn_mode.is_some()
@@ -2822,8 +2865,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 Some(e) => e.kind() == ServiceKind::Fileserver,
                 None => existing_kind == Some(ServiceKind::Fileserver),
             };
-            let files_fields = service_shares.is_some()
-                || (files_service && (service_accounts.is_some() || service_allowed_networks.is_some()));
+            let files_fields = !ad_fields
+                && (service_shares.is_some()
+                    || service_ad_realm.is_some()
+                    || (files_service && (service_accounts.is_some() || service_allowed_networks.is_some())));
             let radius_service = match service_engine {
                 Some(e) => e.kind() == ServiceKind::Radius,
                 None => existing_kind == Some(ServiceKind::Radius),
@@ -2886,7 +2931,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields && !files_fields && !ntp_nets)
+                || (service_allowed_networks.is_some()
+                    && !proxy_fields
+                    && !files_fields
+                    && !ad_fields
+                    && !ntp_nets)
                 || service_sql.is_some();
             // `service_accounts` gäller både e-post och katalog: motorn eller den
             // befintliga tjänsten avgör vilket.
@@ -2894,9 +2943,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 Some(e) => e.kind() == ServiceKind::Ldap,
                 None => existing_kind == Some(ServiceKind::Ldap),
             };
-            let ldap_fields = service_base_dn.is_some()
-                || service_groups.is_some()
-                || (service_accounts.is_some() && ldap_service);
+            let ldap_fields = !ad_fields
+                && (service_base_dn.is_some()
+                    || service_groups.is_some()
+                    || (service_accounts.is_some() && ldap_service));
             let mqtt_service = mqtt_anonymous.is_some()
                 || mqtt_acl.is_some()
                 || mqtt_rules.is_some()
@@ -2906,6 +2956,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 };
             let mail_fields = service_mail_domain.is_some()
                 || (service_accounts.is_some()
+                    && !ad_fields
                     && !ldap_fields
                     && !files_fields
                     && !radius_fields
@@ -2974,6 +3025,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || mail_fields
                 || ldap_fields
                 || files_fields
+                || ad_fields
                 || radius_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
@@ -2983,6 +3035,44 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if ad_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::DomainController
+                {
+                    bail!(
+                        "Domänens fält gäller en domänkontrollant, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!("Domänens fält kan inte sättas i samma ändring som en annan tjänsts fält.");
+                }
+                check_domain(
+                    service_realm.as_deref(),
+                    service_netbios.as_deref(),
+                    service_admin_password.as_deref(),
+                    service_accounts.as_deref(),
+                    service_groups.as_deref(),
+                    service_ous.as_deref(),
+                    service_shares.as_deref(),
+                )?;
+            }
+            for r in [service_ad_realm, ad_realm].into_iter().flatten() {
+                let r = r.trim().to_ascii_lowercase();
+                if !r.is_empty() && !crate::ad::realm_ok(&r) {
+                    bail!("\"{r}\" är inget giltigt domännamn (t.ex. labb.test).");
+                }
+            }
+            if ad_realm.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!("ad_realm gäller en nod med egen namnrymd.");
             }
             if mail_fields {
                 if let Some(e) = service_engine
@@ -4722,6 +4812,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.policy = list.clone();
                 parts.push(format!("{} regler", list.len()));
             }
+            if let Some(r) = ad_realm {
+                n.ns.ad_realm = r.trim().to_ascii_lowercase();
+                parts.push("domänmedlemskapet".into());
+            }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
                     .iter()
@@ -4826,6 +4920,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || mail_fields
                 || ldap_fields
                 || files_fields
+                || ad_fields
                 || radius_fields
                 || rpki_fields
             {
@@ -5126,11 +5221,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         s.accounts = a.clone();
                         parts.push("användarna".into());
                     }
+                } else if ad_fields {
+                    if s.kind != ServiceKind::DomainController {
+                        s.kind = ServiceKind::DomainController;
+                        s.engine = ServiceEngine::SambaAd;
+                        parts.push("tjänsten blir en domänkontrollant".into());
+                    }
+                    let mut ad = crate::ad::config(s);
+                    if let Some(v) = service_realm {
+                        ad.realm = v.trim().to_ascii_lowercase();
+                        parts.push("domännamnet".into());
+                    }
+                    if let Some(v) = service_netbios {
+                        ad.netbios = v.trim().to_ascii_uppercase();
+                        parts.push("NetBIOS-namnet".into());
+                    }
+                    if let Some(v) = service_admin_password {
+                        ad.admin_password = v.clone();
+                        parts.push("administratörens lösenord".into());
+                    }
+                    if let Some(v) = service_ous {
+                        ad.ous = v.clone();
+                        parts.push("organisationsenheterna".into());
+                    }
+                    s.ad = Some(Box::new(ad));
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                    if let Some(g) = service_groups {
+                        s.groups = g.clone();
+                        parts.push("grupperna".into());
+                    }
+                    if let Some(v) = service_shares {
+                        s.shares = v.clone();
+                        parts.push("utdelningarna".into());
+                    }
+                    if let Some(v) = service_forwarders {
+                        s.forwarders = v.clone();
+                        parts.push("vidarebefordran".into());
+                    }
+                    if let Some(nets) = service_allowed_networks {
+                        s.allowed_networks = nets.clone();
+                        parts.push("tillåtna nät".into());
+                    }
                 } else if files_fields {
                     if s.kind != ServiceKind::Fileserver {
                         s.kind = ServiceKind::Fileserver;
                         s.engine = ServiceEngine::Samba;
                         parts.push("tjänsten blir en filserver".into());
+                    }
+                    if let Some(v) = service_ad_realm {
+                        s.ad_realm = v.trim().to_ascii_lowercase();
+                        parts.push("domänen".into());
                     }
                     if let Some(v) = service_shares {
                         s.shares = v.clone();
@@ -5436,6 +5579,75 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
 
 /// Kontrollerar en kontolista (brevlådor eller användare). Lösenordet
 /// skrivs aldrig ut i felmeddelandet.
+/// Prövar domänkontrollantens fält innan något ändras.
+fn check_domain(
+    realm: Option<&str>,
+    netbios: Option<&str>,
+    admin: Option<&str>,
+    accounts: Option<&[Account]>,
+    groups: Option<&[LdapGroup]>,
+    ous: Option<&[LdapGroup]>,
+    shares: Option<&[Share]>,
+) -> anyhow::Result<()> {
+    use crate::ad;
+    if let Some(r) = realm.map(|r| r.trim().to_ascii_lowercase())
+        && !r.is_empty()
+        && !ad::realm_ok(&r)
+    {
+        anyhow::bail!("\"{r}\" är inget giltigt domännamn (t.ex. labb.test).");
+    }
+    if let Some(n) = netbios.map(|n| n.trim().to_ascii_uppercase())
+        && !n.is_empty()
+        && !ad::netbios_ok(&n)
+    {
+        anyhow::bail!("NetBIOS-namnet \"{n}\" är inte giltigt (högst 15 tecken: A-Z, 0-9 och -).");
+    }
+    if let Some(p) = admin
+        && !p.is_empty()
+        && let Some(why) = ad::password_problem("administrator", p)
+    {
+        anyhow::bail!("Administratörens lösenord godtas inte av domänen: {why}.");
+    }
+    let accounts = accounts.unwrap_or_default();
+    if accounts.len() > ad::MAX_USERS {
+        anyhow::bail!("Högst {} användare.", ad::MAX_USERS);
+    }
+    for (i, a) in accounts.iter().enumerate() {
+        let name = a.name.trim();
+        if !ad::name_ok(name) {
+            anyhow::bail!("\"{name}\" går inte att använda som användarnamn i en domän.");
+        }
+        if accounts[..i].iter().any(|b| b.name.trim() == name) {
+            anyhow::bail!("Kontot \"{name}\" finns två gånger.");
+        }
+        if !a.password.is_empty()
+            && let Some(why) = ad::password_problem(name, &a.password)
+        {
+            anyhow::bail!("Lösenordet för \"{name}\" godtas inte av domänen: {why}.");
+        }
+    }
+    for (list, max) in [(groups, ad::MAX_GROUPS), (ous, ad::MAX_OUS)] {
+        let list = list.unwrap_or_default();
+        if list.len() > max {
+            anyhow::bail!("Högst {max} grupper eller enheter.");
+        }
+        if let Some(g) = list.iter().find(|g| !ad::name_ok(g.name.trim())) {
+            anyhow::bail!("\"{}\" går inte att använda som namn i en domän.", g.name.trim());
+        }
+    }
+    if let Some(sh) = shares
+        .unwrap_or_default()
+        .iter()
+        .find(|sh| !crate::fileserver::share_ok(sh.name.trim()))
+    {
+        anyhow::bail!(
+            "\"{}\" är inget giltigt utdelningsnamn (gemener, siffror, - och _).",
+            sh.name.trim()
+        );
+    }
+    Ok(())
+}
+
 fn check_accounts(accounts: &[Account]) -> anyhow::Result<()> {
     if accounts.len() > crate::mail::MAX_ACCOUNTS {
         anyhow::bail!("Högst {} konton.", crate::mail::MAX_ACCOUNTS);
@@ -6656,6 +6868,29 @@ mod tests {
 
     fn apply(t: &mut Topology, v: serde_json::Value) -> anyhow::Result<String> {
         apply_edit(t, &ed(v))
+    }
+
+    #[test]
+    fn domanens_falt_satts_och_felaktiga_nekas() {
+        let mut t = Topology::default();
+        t.add_appliance(Appliance::Domankontrollant, [0.0, 0.0]);
+        let name = t.nodes[0].name.clone();
+        let set = |t: &mut Topology, key: &str, value: &str| {
+            apply(t, json!({"op": "set_device", "name": name.clone(), key: value}))
+        };
+        set(&mut t, "service_realm", "skolan.test").unwrap();
+        set(&mut t, "service_admin_password", "Hemligt-2027").unwrap();
+        for (key, value) in [
+            ("service_realm", "skolan"),
+            ("service_realm", "x.test\nrm"),
+            ("service_netbios", "två ord"),
+            ("service_admin_password", "kort"),
+        ] {
+            assert!(set(&mut t, key, value).is_err(), "{key} {value}");
+        }
+        let s = &node(&t, &name).ns.services[0];
+        assert_eq!(crate::ad::realm(s), "skolan.test");
+        assert_eq!(crate::ad::admin_password(s), "Hemligt-2027");
     }
 
     fn node<'a>(t: &'a Topology, name: &str) -> &'a crate::model::Node {

@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use crate::ad;
 use crate::azure::{self, Overlay};
 use crate::bond::{self, BondMode};
 use crate::bondwatch;
@@ -826,6 +827,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             c.push(cmd_v(a));
         }
         if let Some(a) = dns::search_argv(&n.name, &n.ns.nameservers, &n.ns.domain_name) {
+            c.push(cmd_v(a));
+        }
+    }
+    // Datorer i en domän får en krb5.conf.
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        if let Some(a) = ad::client_argv(t, n) {
             c.push(cmd_v(a));
         }
     }
@@ -2090,6 +2097,21 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
     });
     let mut dnssec_starts: Vec<Cmd> = Vec::new();
+    // Domänkontrollanterna startas först: filservrarna i domänen går med när
+    // de andra tjänsterna är igång.
+    let mut member_starts: Vec<Cmd> = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        for i in 0..n.ns.services.len() {
+            if ad::is_ad(&n.ns.services[i]) && can_run(ad::installed()) {
+                c.push(cmd_v(ad::setup_argv(t, n, i, &opts.data_lab)));
+                c.push(in_ns_v(n.netns(), ad::start_argv(n, i)));
+            }
+        }
+    }
     // Prometheus mål och regler skrivs före starten; en server som redan kör
     // läser om dem.
     for (id, index) in matvarden::servers(t) {
@@ -2177,6 +2199,22 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Domänkontrollanterna är redan startade.
+            if ad::is_ad(&n.ns.services[i]) {
+                continue;
+            }
+            // En filserver i en domän går med i den och startar sist. Utan
+            // domänkontrollant blir det inget kommando (validate varnar).
+            if ad::is_member(&n.ns.services[i]) {
+                if let Some(dom) = ad::find(t, &n.ns.services[i].ad_realm)
+                    && can_run(ad::member_installed())
+                {
+                    member_starts.push(cmd_v(fileserver::member_setup_argv(n, i, &opts.data_lab, &dom)));
+                    member_starts.push(cmd_v(ad::member_setup_argv(n, i, &dom)));
+                    member_starts.push(in_ns_v(n.netns(), ad::member_start_argv(n, i)));
+                }
+                continue;
+            }
             // Filservern hoppas över när programmet saknas (validate varnar).
             if fileserver::is_files(&n.ns.services[i]) {
                 if fileserver::installed(n.ns.services[i].engine) {
@@ -2218,6 +2256,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.push(cmd_v(dnssec_argv));
     }
     c.append(&mut dnssec_starts);
+    c.append(&mut member_starts);
     ipsec_starts.sort_by_key(|x| std::cmp::Reverse(x.0));
     c.extend(
         ipsec_starts
@@ -3988,6 +4027,26 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         })
         .map(|(_, n)| n.id)
         .collect();
+    // En ny domän (annat namn, annan domänkontrollant eller adress) gör att
+    // filservrarna i den måste gå med igen.
+    if ad::identities(old) != ad::identities(new) {
+        svc_changed.extend(
+            new.nodes
+                .iter()
+                .filter(|n| old.node(n.id).is_some() && !dn.contains(&n.id))
+                .filter(|n| n.ns.services.iter().any(ad::is_member))
+                .map(|n| n.id),
+        );
+    }
+    // Domänkontrollanten lägger in medlemmarnas namn i sin DNS när den startar.
+    for d in ad::domains(new) {
+        if !dn.contains(&d.node.id)
+            && old.node(d.node.id).is_some()
+            && ad::dns_hosts(old, &d.realm) != ad::dns_hosts(new, &d.realm)
+        {
+            svc_changed.insert(d.node.id);
+        }
+    }
     let flush: Vec<(NodeId, String)> = new
         .nodes
         .iter()
@@ -4934,6 +4993,18 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         // Katalogen skapades av skriptet; ta bort den om den är tom.
         c.push(ign(cmd(&["rmdir", &dns::resolv_dir(&n.name)])));
     }
+    let joined: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| ad::is_client(n) && dirty(n.id))
+        .collect();
+    for n in &joined {
+        c.push(ign(cmd(&["rm", "-rf", &ad::client_dir(&n.name)])));
+    }
+    if !joined.is_empty() {
+        c.push(ign(cmd(&["rmdir", ad::CLIENT_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
     steps.extend(step("DNS", c));
 
     // Att ta bort namnrymden tar också bort veth-ändar och TAP:ar i den.
@@ -5199,7 +5270,9 @@ pub(crate) fn can_run(installed: bool) -> bool {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 21] = [
+const SECRET_SCRIPTS: [&str; 23] = [
+    crate::ad::SETUP_NAME,
+    crate::ad::MEMBER_SETUP_NAME,
     crate::aaa::service::SETUP_NAME,
     crate::iot::broker::SETUP_NAME,
     crate::iot::device::SETUP_NAME,

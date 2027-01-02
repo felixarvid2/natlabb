@@ -2275,7 +2275,24 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push(tr("grupper"), groups.join(", "));
         }
+        ServiceKind::DomainController => {
+            push(tr("domän"), crate::ad::realm(s));
+            push(tr("användare"), accounts(s));
+            let list = |l: &[crate::model::LdapGroup]| -> String {
+                l.iter()
+                    .filter_map(|g| Some(format!("{} ({})", name(&g.name)?, names(&g.members))))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            push(tr("grupper"), list(&s.groups));
+            push(tr("enheter"), list(&crate::ad::config(s).ous));
+            let shares: Vec<String> = s.shares.iter().filter_map(|sh| name(&sh.name)).collect();
+            push(tr("utdelningar"), shares.join(", "));
+        }
         ServiceKind::Fileserver => {
+            if !s.ad_realm.is_empty() {
+                push(tr("med i domänen"), name(&s.ad_realm).unwrap_or_default());
+            }
             let shares: Vec<String> = s
                 .shares
                 .iter()
@@ -2816,6 +2833,14 @@ mod tests {
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
+        let dc = t.add_appliance(Appliance::Domankontrollant, [300.0, 100.0]);
+        let mut ad = crate::ad::AdConfig::default();
+        plant(&mut ad.admin_password, secret());
+        t.node_mut(dc).unwrap().ns.services[0].ad = Some(Box::new(ad));
+        plant(
+            &mut t.node_mut(dc).unwrap().ns.services[0].accounts[0].password,
+            secret(),
+        );
         let phone = t.add_appliance(Appliance::Iptelefon, [300.0, 200.0]);
         let sensor = t.add_appliance(Appliance::Sensor, [700.0, 200.0]);
         plant(

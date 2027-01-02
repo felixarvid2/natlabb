@@ -66,6 +66,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             f(&mut s.key);
         }
         for s in &mut n.ns.services {
+            if let Some(a) = &mut s.ad {
+                f(&mut a.admin_password);
+            }
             f(&mut s.tacacs.key);
             for u in &mut s.tacacs.users {
                 f(&mut u.password);
@@ -341,6 +344,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             ap,
             phone_password,
             iot_password,
+            service_admin_password,
             ..
         } => {
             let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
@@ -367,6 +371,13 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 (nft, Some(n.ns.nft.as_str())),
                 (phone_password, n.ns.phone.as_ref().map(|p| p.password.as_str())),
                 (iot_password, n.ns.iot.as_ref().map(|c| c.password.as_str())),
+                (
+                    service_admin_password,
+                    n.ns.services
+                        .iter()
+                        .find_map(|s| s.ad.as_ref())
+                        .map(|c| c.admin_password.as_str()),
+                ),
             ] {
                 if let Some(f) = field {
                     back(f, stored);
@@ -723,6 +734,11 @@ pub(crate) mod tests {
         let mail = t.add_appliance(Appliance::Epostserver, [400.0, 100.0]);
         let ldap = t.add_appliance(Appliance::Katalogserver, [400.0, 200.0]);
         let radius = t.add_appliance(Appliance::Radiusserver, [400.0, 300.0]);
+        let dc = t.add_appliance(Appliance::Domankontrollant, [400.0, 400.0]);
+        let mut ad = crate::ad::AdConfig::default();
+        plant(&mut ad.admin_password);
+        t.node_mut(dc).unwrap().ns.services[0].ad = Some(Box::new(ad));
+        plant(&mut t.node_mut(dc).unwrap().ns.services[0].accounts[0].password);
         for id in [mail, ldap, radius] {
             plant(&mut t.node_mut(id).unwrap().ns.services[0].accounts[0].password);
         }
@@ -845,7 +861,8 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 28] = [
+        const MASKED: [(&str, &str); 29] = [
+            ("AdConfig", "admin_password"),
             ("Ssh", "enable_secret"),
             ("SshUser", "password"),
             ("Server", "key"),
@@ -997,6 +1014,9 @@ pub(crate) mod tests {
                     if !v.is_empty() {
                         e[key] = v.clone().into();
                     }
+                }
+                if let Some(c) = &s.ad {
+                    e["service_admin_password"] = c.admin_password.clone().into();
                 }
                 if !s.accounts.is_empty() {
                     e["service_accounts"] = serde_json::to_value(&s.accounts).unwrap();

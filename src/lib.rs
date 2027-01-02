@@ -8,6 +8,7 @@ pub mod academy;
 pub mod academy_sakerhet;
 pub mod acl;
 pub mod actions;
+pub mod ad;
 pub mod addressing;
 pub mod adressplan;
 pub mod allow;

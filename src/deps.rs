@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 71] = [
+static TOOLS: [Tool; 74] = [
     tool(
         "ip",
         "iproute2",
@@ -316,6 +316,24 @@ static TOOLS: [Tool; 71] = [
         "smbd",
         "samba",
         "kör filserver-tjänsten med Samba (SMB) i labben",
+        false,
+    ),
+    tool(
+        "samba-tool",
+        "samba-ad-dc",
+        "kör domänkontrollanten (Active Directory) i labben",
+        false,
+    ),
+    tool(
+        "winbindd",
+        "winbind libnss-winbind",
+        "låter en Samba-filserver gå med i domänen",
+        false,
+    ),
+    tool(
+        "kinit",
+        "krb5-user",
+        "loggar in i domänen från labbets datorer",
         false,
     ),
     tool(

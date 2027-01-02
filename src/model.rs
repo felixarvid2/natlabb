@@ -204,6 +204,8 @@ pub enum Appliance {
     Katalogserver,
     /// En dator med en filserver (Samba).
     Filserver,
+    /// En dator som domänkontrollant (Samba AD).
+    Domankontrollant,
     /// En dator med en RADIUS-server (FreeRADIUS).
     Radiusserver,
     /// En dator med Nätlabbs TACACS+-server.
@@ -246,7 +248,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 27] = [
+    pub const ALL: [Appliance; 28] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -255,6 +257,7 @@ impl Appliance {
         Appliance::Epostserver,
         Appliance::Katalogserver,
         Appliance::Filserver,
+        Appliance::Domankontrollant,
         Appliance::Radiusserver,
         Appliance::Tacacsserver,
         Appliance::Telefonvaxel,
@@ -288,6 +291,7 @@ impl Appliance {
             Appliance::Epostserver => "E-postserver",
             Appliance::Katalogserver => "Katalogserver",
             Appliance::Filserver => "Filserver",
+            Appliance::Domankontrollant => "Domänkontrollant",
             Appliance::Radiusserver => "RADIUS-server",
             Appliance::Tacacsserver => "TACACS+-server",
             Appliance::Telefonvaxel => "Telefonväxel",
@@ -353,6 +357,11 @@ impl Appliance {
                 "dator med filserver",
                 "En dator med en filserver (Samba) med utdelningar och användare. Kom åt filerna med \
                  smbclient från en annan dator; NFS går att välja som motor i panelen",
+            ),
+            Appliance::Domankontrollant => (
+                "Active Directory",
+                "En dator med en domänkontrollant (Samba AD) med användare, grupper och egen DNS. \
+                 Ge den en fast adress, sätt den som namnserver på datorerna och ange domänen på dem",
             ),
             Appliance::Radiusserver => (
                 "dator med RADIUS",
@@ -469,6 +478,7 @@ impl Appliance {
             | Appliance::Epostserver
             | Appliance::Katalogserver
             | Appliance::Filserver
+            | Appliance::Domankontrollant
             | Appliance::Radiusserver
             | Appliance::Tacacsserver
             | Appliance::Telefonvaxel
@@ -614,6 +624,7 @@ impl Appliance {
                 }],
                 ..Service::default()
             }),
+            Appliance::Domankontrollant => n.ns.services.push(crate::ad::new_service()),
             Appliance::Tacacsserver => n.ns.services.push(Service {
                 kind: ServiceKind::Tacacs,
                 engine: ServiceEngine::Tacacs,
@@ -756,10 +767,12 @@ pub enum ServiceKind {
     Mqtt,
     /// Nätlabbs TACACS+-server (se `crate::aaa`).
     Tacacs,
+    /// En domänkontrollant med Samba (se `crate::ad`).
+    DomainController,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 23] = [
+    pub const ALL: [ServiceKind; 24] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -783,6 +796,7 @@ impl ServiceKind {
         ServiceKind::Prometheus,
         ServiceKind::Mqtt,
         ServiceKind::Tacacs,
+        ServiceKind::DomainController,
     ];
 
     pub fn label(self) -> &'static str {
@@ -810,6 +824,7 @@ impl ServiceKind {
             ServiceKind::Prometheus => "Prometheus-servern",
             ServiceKind::Mqtt => "MQTT-mäklaren",
             ServiceKind::Tacacs => "TACACS+-servern",
+            ServiceKind::DomainController => "domänkontrollanten",
         }
     }
 
@@ -841,6 +856,7 @@ impl ServiceKind {
             ServiceKind::Prometheus => crate::matvarden::PROMETHEUS_PORT,
             ServiceKind::Mqtt => crate::iot::PORT,
             ServiceKind::Tacacs => 49,
+            ServiceKind::DomainController => 88,
         }
     }
 }
@@ -987,10 +1003,12 @@ pub enum ServiceEngine {
     Mosquitto,
     /// Nätlabbs egen TACACS+-server.
     Tacacs,
+    /// Samba som domänkontrollant (`samba`).
+    SambaAd,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 29] = [
+    pub const ALL: [ServiceEngine; 30] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -1020,6 +1038,7 @@ impl ServiceEngine {
         ServiceEngine::Prometheus,
         ServiceEngine::Mosquitto,
         ServiceEngine::Tacacs,
+        ServiceEngine::SambaAd,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -1053,6 +1072,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "prometheus",
             ServiceEngine::Mosquitto => "mosquitto",
+            ServiceEngine::SambaAd => "samba",
         }
     }
 
@@ -1086,6 +1106,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "prometheus",
             ServiceEngine::Mosquitto => "mosquitto",
+            ServiceEngine::SambaAd => "samba-ad-dc winbind krb5-user",
         }
     }
 
@@ -1118,6 +1139,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "Prometheus",
             ServiceEngine::Mosquitto => "Mosquitto",
+            ServiceEngine::SambaAd => "Samba AD",
         }
     }
 
@@ -1158,6 +1180,7 @@ impl ServiceEngine {
             ServiceEngine::Prometheus => ServiceKind::Prometheus,
             ServiceEngine::Mosquitto => ServiceKind::Mqtt,
             ServiceEngine::Tacacs => ServiceKind::Tacacs,
+            ServiceEngine::SambaAd => ServiceKind::DomainController,
         }
     }
 
@@ -1193,6 +1216,7 @@ impl ServiceEngine {
             ServiceEngine::Prometheus => kind == ServiceKind::Prometheus,
             ServiceEngine::Mosquitto => kind == ServiceKind::Mqtt,
             ServiceEngine::Tacacs => kind == ServiceKind::Tacacs,
+            ServiceEngine::SambaAd => kind == ServiceKind::DomainController,
         }
     }
 
@@ -1733,6 +1757,12 @@ pub struct Service {
     /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_rules: Vec<crate::siem::Rule>,
+    /// Domänkontrollantens domän, se `crate::ad`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ad: Option<Box<crate::ad::AdConfig>>,
+    /// Filservern (Samba) går med i den här domänen. Tom = fristående.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ad_realm: String,
     /// Inställningarna för en Prometheus-server, se `crate::matvarden`.
     #[serde(default, skip_serializing_if = "crate::matvarden::PromSettings::is_default")]
     pub prometheus: crate::matvarden::PromSettings,
@@ -1793,6 +1823,8 @@ impl Default for Service {
             zt: None,
             siem_rules: Vec::new(),
             prometheus: Default::default(),
+            ad: None,
+            ad_realm: String::new(),
         }
     }
 }
@@ -2161,6 +2193,10 @@ pub struct NsConfig {
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nameservers: Vec<String>,
+    /// Datorn är med i domänen (Active Directory) med det här namnet. Tom =
+    /// inte med. Se `crate::ad`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ad_realm: String,
     /// Tidsservrar (IPv4) noden synkar mot med en egen `chronyd`, som aldrig
     /// ändrar klockan. Se `crate::ntp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2343,6 +2379,7 @@ impl Default for NsConfig {
             ra: Vec::new(),
             portals: Vec::new(),
             nameservers: Vec::new(),
+            ad_realm: String::new(),
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
             syslog_tcp: false,
