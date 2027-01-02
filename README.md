@@ -1542,6 +1542,22 @@ Tjänsten öppnar uttagen som root, byter sedan till `nobody` och behåller bara
 - IP-trafik till den virtuella MAC-adressen skickas in på det riktiga gränssnittet (`tc`), så att access-listor, brandväggens zoner och policyregler gäller som vanligt. ARP för den virtuella adressen kommer in på `hsrp0`.
 - Ritningen visar inte vem som är Active, precis som för VRRP: titta i inspektorn.
 
+## EIGRP
+
+Routrarna kan köra EIGRP (RFC 7868) för IPv4 med den klassiska metriken. FRR:s `eigrpd` går inte att lita på vid omkoppling, så Nätlabb kör en egen liten tjänst (`natlabb eigrp-vakt`) i routerns namnrymd. Den öppnar uttagen för IP-protokoll 88 som root, byter sedan till `nobody` och behåller bara rätten att ändra nät (CAP_NET_ADMIN). Konfiguration, läge och logg ligger i `/run/natlabb/eigrp/<nod>/`.
+
+Det som stöds: AS-nummer, `network` med jokertecken, router-id, passiva gränssnitt, `bandwidth` och `delay` per gränssnitt, hello och hold, K-värden, omfördelning av anslutna nät och statiska rutter (externa, AD 170), lika dyra vägar (`maximum-paths`, 4 som förval) och `variance`. DUAL har feasible successor, frågor och svar samt stuck-in-active. Rutterna läggs i kärnan med `proto eigrp` och tas bort när tjänsten stoppas.
+
+EIGRP sätts i inspektorn under **EIGRP**, med `router eigrp` i kommandoraden eller med `set_device` och `eigrp` i `natlabb mcp`. **EIGRP-status** visar grannar och topologi, och kommandoraden har `show ip eigrp neighbors`, `topology` och `interfaces` (`D` och `D EX` i `show ip route`). Vägspårningen och ”Vad händer om?” räknar ut rutterna utan att nätet är byggt. Feltest kan stoppa tjänsten (grannarna får veta det direkt) eller krascha den (de väntar ut hold-tiden). Mallen `eigrp` har tre routrar i en triangel och två datorer. Riktigt test i `tests/real_eigrp.rs`.
+
+**Gränser:**
+
+- Bara IPv4, ingen autentisering (MD5 går inte att kontrollera mot RFC 7868, så den finns inte alls), ingen summering, ingen stub, ingen bred metrik, ingen VRF och ingen namngiven konfiguration. En annonserad tredje parts next hop används inte.
+- Alla på ett nät kan bli grannar. Släpp bara in EIGRP på gränssnitt du litar på, och gör övriga passiva.
+- Rutterna får metriken 19 (interna) och 21 (externa) i kärnan. Anslutna och statiska rutter vinner alltid, interna EIGRP-rutter går före OSPF, RIP och BGP och externa efter dem. På Cisco vinner eBGP (AD 20) över interna EIGRP-rutter; här gör EIGRP det.
+- Provat mot FRR:s `eigrpd` 8.4.4, inte mot riktig Cisco-utrustning. Omkoppling med `eigrpd` i grannskapet går inte att lita på.
+- Exporten till Ansible och containerlab tar inte med EIGRP, och säger det.
+
 ## VRF (flera routingtabeller)
 
 En router (eller en dator eller värd med egen namnrymd) kan ha flera skilda routingtabeller, en VRF per kund eller nät. Skriv namnen under **VRF** i inspektorn (`kund-a, kund-b`) och välj sedan **VRF** på varje gränssnitt, även VLAN-undergränssnitt, genom att markera kabeln. Varje VRF får ett tabellnummer (1000-1999) som ligger kvar även om listan ändras. Samma adresser får användas i olika VRF:er men inte två gånger i samma.
@@ -2400,6 +2416,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show rpki prefix-table` | >, # | router | ROA:erna från RPKI-servern |
 | `show rpki cache-connection` | >, # | router | Kontakten med RPKI-servern |
 | `show bgp ipv4 unicast rpki {invalid\|valid\|notfound}` | >, # | router | BGP-rutter efter ursprungskontrollen |
+| `show ip eigrp neighbors` | >, # | router | EIGRP-grannarna |
+| `show ip eigrp topology` | >, # | router | EIGRP:s topologitabell |
+| `show ip eigrp interfaces` | >, # | router | Gränssnitten i EIGRP |
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
@@ -2472,6 +2491,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no router ospf <num>` | config | router | Stäng av OSPF |
 | `router bgp <num>` | config | router | BGP |
 | `no router bgp <num>` | config | router | Stäng av BGP |
+| `router eigrp <num>` | config | router | EIGRP |
+| `no router eigrp <num>` | config | router | Stäng av EIGRP |
+| `ip hello-interval eigrp <num> <num>` | config-if | router | Sekunder mellan EIGRP:s hello |
+| `ip hold-time eigrp <num> <num>` | config-if | router | Hold-tiden grannen får |
+| `delay <num>` | config-if | router | EIGRP:s delay i tiotal mikrosekunder |
+| `bandwidth <num>` | config-if | router | Bandbredd i kbit/s för EIGRP:s metrik |
 | `router rip` | config | router | RIP version 2 |
 | `no router rip` | config | router | Stäng av RIP |
 | `vrf definition <name>` | config | router | Skapa en VRF |
@@ -2706,6 +2731,17 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no redistribute {connected\|ospf}` | router bgp | router | Sluta annonsera dem |
 | `segment-routing mpls` | router ospf | router | Segment Routing i stället för LDP |
 | `no segment-routing mpls` | router ospf | router | LDP delar ut etiketterna igen |
+| `network <ip> [<ip>]` | router eigrp | router | Näten som deltar, med jokertecken |
+| `no network <ip> [<ip>]` | router eigrp | router | Ta bort ett nät |
+| `passive-interface <if>` | router eigrp | router | Annonsera men sök inga grannar här |
+| `no passive-interface <if>` | router eigrp | router | Sök grannar här igen |
+| `eigrp router-id <ip>` | router eigrp | router | Router-id |
+| `no eigrp router-id` | router eigrp | router | Automatiskt router-id |
+| `redistribute {connected\|static}` | router eigrp | router | Annonsera anslutna nät eller statiska rutter |
+| `no redistribute {connected\|static}` | router eigrp | router | Sluta annonsera dem |
+| `variance <num>` | router eigrp | router | Även dyrare vägar |
+| `maximum-paths <num>` | router eigrp | router | Högst så många vägar per nät |
+| `no auto-summary` | router eigrp | router | Näten slås aldrig ihop här |
 | `network <ip>` | router rip | router | Gränssnitten i nätet deltar |
 | `no network <ip>` | router rip | router | Gränssnitten i nätet deltar inte |
 | `passive-interface <if>` | router rip | router | Annonsera men skicka inget här |

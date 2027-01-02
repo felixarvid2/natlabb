@@ -34,6 +34,7 @@ impl RouteEntry {
             "ospf" => "OSPF",
             "bgp" => "BGP",
             "rip" => "RIP",
+            "eigrp" | "192" => "EIGRP",
             "isis" => "IS-IS",
             // RIPng; en del `ip` saknar namnet och skriver numret.
             "ripng" | "190" => "RIPng",

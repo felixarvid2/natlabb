@@ -717,6 +717,9 @@ pub enum Edit {
         /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
         /// tom lista = av. När den sätts slås vidarebefordran på.
         vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// EIGRP (hela inställningen ersätts). `asn` 0 = av. När den sätts
+        /// slås vidarebefordran på.
+        eigrp: Option<crate::eigrp::Eigrp>,
         /// Virtuella gatewayadresser med HSRP. Ersätter listan; tom lista = av.
         /// När den sätts slås vidarebefordran på.
         hsrp: Option<Vec<crate::hsrp::HsrpGroup>>,
@@ -2716,6 +2719,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_default_originate,
             ospf_hello,
             vrrp,
+            eigrp,
             hsrp,
             pppoe,
             pppoe_server,
@@ -3291,6 +3295,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Arean \"{}\" går inte att tolka (t.ex. 0 eller 0.0.0.1).",
                         i.area.trim()
                     );
+                }
+            }
+            if let Some(e) = eigrp.as_ref().filter(|e| e.asn != 0) {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "EIGRP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if let Err(e) = crate::eigrp::check(e) {
+                    bail!("{e}");
                 }
             }
             if let Some(list) = &hsrp {
@@ -4391,6 +4406,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(h) = ospf_hello {
                     o.hello = *h;
                     parts.push(format!("OSPF:s hello-tid {h} s"));
+                }
+            }
+            if let Some(e) = eigrp {
+                if e.asn == 0 {
+                    n.ns.eigrp = None;
+                    parts.push("EIGRP av".into());
+                } else {
+                    n.ns.eigrp = Some(e.clone());
+                    n.ns.forwarding = true;
+                    parts.push(format!("EIGRP AS {}", e.asn));
                 }
             }
             if let Some(list) = hsrp {

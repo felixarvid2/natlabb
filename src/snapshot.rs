@@ -116,6 +116,9 @@ pub struct NodeState {
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
+    /// EIGRP: `"granne ADRESS på gränssnitt"` och `"nät via ADRESS"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub eigrp: BTreeSet<String>,
     /// HSRP: `"gränssnitt grupp N adress: Active"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hsrp: BTreeSet<String>,
@@ -693,6 +696,20 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
                     "{} på {}, nivå {}: {}",
                     x.system, x.iface, x.level, x.state
                 ));
+            }
+        }
+        if !s.missing
+            && crate::eigrp::enabled(n)
+            && let Ok(out) = run(&crate::eigrp::show_argv(&n.name))
+            && let Some(st) = crate::eigrp::parse_status(&out)
+        {
+            for x in st.neighbors.iter().filter(|x| x.up) {
+                s.eigrp.insert(format!("granne {} på {}", x.address, x.iface));
+            }
+            for r in &st.routes {
+                for p in r.paths.iter().filter(|p| p.successor) {
+                    s.eigrp.insert(format!("{} via {}", r.prefix, p.via));
+                }
             }
         }
         if !s.missing
@@ -1454,6 +1471,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.isis.difference(&x.isis) {
             d.add(name, format!("IS-IS-granne ny: {new}"));
+        }
+        for gone in x.eigrp.difference(&y.eigrp) {
+            d.add(name, format!("EIGRP borta: {gone}"));
+        }
+        for new in y.eigrp.difference(&x.eigrp) {
+            d.add(name, format!("EIGRP ny: {new}"));
         }
         for gone in x.hsrp.difference(&y.hsrp) {
             d.add(name, format!("HSRP borta: {gone}"));

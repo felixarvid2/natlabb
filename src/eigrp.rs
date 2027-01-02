@@ -215,9 +215,6 @@ pub fn check(e: &Eigrp) -> Result<(), String> {
     if e.asn == 0 {
         return Err("EIGRP-AS ska vara 1-65535.".into());
     }
-    if e.networks.is_empty() && !e.redistribute_connected && !e.redistribute_static {
-        return Err("EIGRP har inget nät (network).".into());
-    }
     if e.networks.len() > MAX_NETWORKS {
         return Err("EIGRP har för många nät.".into());
     }
@@ -522,6 +519,9 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
         if let Err(err) = check(e) {
             warn(format!("EIGRP i {name} startas inte: {err}"));
             continue;
+        }
+        if e.networks.is_empty() && !e.redistribute_connected && !e.redistribute_static {
+            warn(format!("EIGRP i {name} har inget nät (network)."));
         }
         if !n.ns.forwarding {
             warn(format!(

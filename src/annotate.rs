@@ -560,6 +560,30 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, _] if *script == crate::eigrp::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        [
+            exe,
+            crate::eigrp::COMMAND,
+            action @ ("start" | "stop" | "crash"),
+            dir,
+        ] => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("eigrp {}", base(dir)),
+                None,
+            ));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                // I nodens namnrymd: `stop` tar bort rutterna där den körs.
+                i.undo = Some(in_ns(ns, &[exe, crate::eigrp::COMMAND, "stop", dir]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         ["sh", "-c", script, _, dir, _] if *script == crate::hsrp::setup_script() => {
             i.res = Some(Resource::new(ResKind::File, dir, None));
             i.effect = Effect::Create;

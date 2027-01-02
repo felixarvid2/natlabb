@@ -657,7 +657,9 @@ impl Router {
         }
         let (i, addr) = (n.iface, n.addr);
         if n.last_seq == Some(p.seq) {
-            self.send_ack(i, addr, p.seq);
+            if !self.ack_in_init(id, p.seq, now) {
+                self.send_ack(i, addr, p.seq);
+            }
             return;
         }
         let init = p.opcode == OPC_UPDATE && p.flags & FLAG_INIT != 0;
@@ -686,10 +688,13 @@ impl Router {
         };
         n.init_seen |= init;
         n.last_seq = Some(p.seq);
-        self.send_ack(i, addr, p.seq);
         if init {
+            if !self.ack_in_init(id, p.seq, now) {
+                self.send_ack(i, addr, p.seq);
+            }
             return;
         }
+        self.send_ack(i, addr, p.seq);
         let kind = match p.opcode {
             OPC_UPDATE => Kind::Update,
             OPC_QUERY => Kind::Query,
@@ -706,6 +711,31 @@ impl Router {
             }
             self.dual.receive(id, kind, &r, now);
         }
+    }
+
+    /// Väntar vårt INIT på kvittens går grannens kvittens med i det, och
+    /// det skickas om genast. En Ack för sig får FRR:s eigrpd att räkna
+    /// grannskapet som uppe och sedan tro att vi startat om när INIT kommer
+    /// igen. `false` om inget INIT väntar.
+    fn ack_in_init(&mut self, id: u32, seq: u32, now: Instant) -> bool {
+        let Some(n) = self.neighbors.get_mut(&id) else {
+            return false;
+        };
+        let Some(f) = n.inflight.as_mut().filter(|f| f.init) else {
+            return false;
+        };
+        let Some(mut p) = proto::decode(&f.bytes) else {
+            return false;
+        };
+        p.ack = seq;
+        f.bytes = proto::encode(&p);
+        f.at = now + f.rto;
+        self.out.push(Send {
+            iface: n.iface,
+            to: n.addr,
+            bytes: f.bytes.clone(),
+        });
+        true
     }
 
     /// Tiderna: hello, hålltid, omsändningar och stuck-in-active.

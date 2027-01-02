@@ -98,6 +98,8 @@ pub enum Fault {
     Vrrp(NodeId, bool),
     /// HSRP-tjänsten på en router; `true` = krascha, annars stoppa ordnat.
     Hsrp(NodeId, bool),
+    /// EIGRP-tjänsten på en router; `true` = krascha, annars stoppa ordnat.
+    Eigrp(NodeId, bool),
     /// En routingdemon (FRR) i noden stoppas eller kraschar (`true`).
     Daemon(NodeId, String, bool),
     /// Accesspunkten slutar sända (dess hostapd stoppas).
@@ -176,6 +178,10 @@ pub fn spec(t: &Topology, f: &Fault) -> String {
             let verb = if *crash { "krascha" } else { "stoppa" };
             format!("{verb} {}:vrrp", name_of(t, *n))
         }
+        Fault::Eigrp(n, crash) => {
+            let verb = if *crash { "krascha" } else { "stoppa" };
+            format!("{verb} {}:eigrp", name_of(t, *n))
+        }
         Fault::Hsrp(n, crash) => {
             let verb = if *crash { "krascha" } else { "stoppa" };
             format!("{verb} {}:hsrp", name_of(t, *n))
@@ -217,6 +223,10 @@ pub fn label(t: &Topology, f: &Fault) -> String {
             let verb = if *crash { "Krascha" } else { "Stoppa" };
             format!("{verb} VRRP (keepalived) på {}", name_of(t, *n))
         }
+        Fault::Eigrp(n, crash) => {
+            let verb = if *crash { "Krascha" } else { "Stoppa" };
+            format!("{verb} EIGRP på {}", name_of(t, *n))
+        }
         Fault::Hsrp(n, crash) => {
             let verb = if *crash { "Krascha" } else { "Stoppa" };
             format!("{verb} HSRP på {}", name_of(t, *n))
@@ -256,6 +266,9 @@ pub fn choices(t: &Topology) -> Vec<Fault> {
         }
         if crate::hsrp::enabled(n) {
             v.extend([Fault::Hsrp(n.id, true), Fault::Hsrp(n.id, false)]);
+        }
+        if crate::eigrp::enabled(n) {
+            v.extend([Fault::Eigrp(n.id, true), Fault::Eigrp(n.id, false)]);
         }
         for d in daemons(t, n) {
             v.extend([false, true].map(|crash| Fault::Daemon(n.id, d.clone(), crash)));
@@ -328,6 +341,8 @@ pub fn parse_fault(t: &Topology, s: &str) -> Result<Fault> {
             let what = what.to_lowercase();
             if matches!(what.as_str(), "vrrp" | "keepalived") {
                 vrrp::enabled(n).then_some(Fault::Vrrp(n.id, kind != "stoppa"))
+            } else if what == "eigrp" {
+                crate::eigrp::enabled(n).then_some(Fault::Eigrp(n.id, kind != "stoppa"))
             } else if what == "hsrp" {
                 crate::hsrp::enabled(n).then_some(Fault::Hsrp(n.id, kind != "stoppa"))
             } else if daemons(t, n).contains(&what) {
@@ -473,6 +488,16 @@ pub fn commands(t: &Topology, opts: &PlanOptions, faults: &[Fault], live: &Live)
                     c.fault.push(in_ns(&ns, vrrp::stop_argv(&ns)));
                 }
                 stopped.push(in_ns(&ns, vrrp::start_argv(&ns)));
+            }
+            Fault::Eigrp(id, crash) => {
+                let ns = name_of(t, *id);
+                let argv = if *crash {
+                    crate::eigrp::crash_argv(&ns)
+                } else {
+                    crate::eigrp::stop_argv(&ns)
+                };
+                c.fault.push(in_ns(&ns, argv));
+                stopped.push(in_ns(&ns, crate::eigrp::start_argv(&ns)));
             }
             Fault::Hsrp(id, crash) => {
                 let ns = name_of(t, *id);
@@ -802,6 +827,7 @@ pub fn guard_cmd_ok(restore: bool, a: &[String]) -> bool {
         ["ip", "netns", "exec", _, rest @ ..] => {
             let script =
                 |s: &str, name: &str| matches!(rest, ["sh", "-c", x, n, ..] if *x == s && *n == name);
+            let eigrp = |actions: &[&str]| matches!(rest, [_, c, a, _] if *c == crate::eigrp::COMMAND && actions.contains(a));
             let hsrp = |actions: &[&str]| matches!(rest, [_, c, a, _] if *c == crate::hsrp::COMMAND && actions.contains(a));
             if restore {
                 script(frr::start_script(), frr::RESTART_NAME)
@@ -809,6 +835,7 @@ pub fn guard_cmd_ok(restore: bool, a: &[String]) -> bool {
                     || script(vrrp::start_script(), vrrp::START_NAME)
                     || script(probe::clean_script(), probe::CLEAN_NAME)
                     || hsrp(&["start"])
+                    || eigrp(&["start"])
                     || services::pid_in_argv(rest).is_some()
                         && !script(services::stop_script(), services::STOP_NAME)
             } else {
@@ -817,6 +844,7 @@ pub fn guard_cmd_ok(restore: bool, a: &[String]) -> bool {
                     || script(vrrp::stop_script(), vrrp::STOP_NAME)
                     || script(probe::crash_script(), probe::CRASH_NAME)
                     || hsrp(&["stop", "crash"])
+                    || eigrp(&["stop", "crash"])
             }
         }
         _ => false,
@@ -1085,6 +1113,10 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
                 nodes.insert(*n);
                 out.insert("VRRP".into());
             }
+            Fault::Eigrp(n, _) => {
+                nodes.insert(*n);
+                out.insert("EIGRP".into());
+            }
             Fault::Hsrp(n, _) => {
                 nodes.insert(*n);
                 out.insert("HSRP".into());
@@ -1161,6 +1193,11 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
         && t.nodes.iter().filter(|n| crate::hsrp::enabled(n)).count() > 1
     {
         out.insert("HSRP".into());
+    }
+    if ends.iter().any(|n| t.node(*n).is_some_and(crate::eigrp::enabled))
+        && t.nodes.iter().filter(|n| crate::eigrp::enabled(n)).count() > 1
+    {
+        out.insert("EIGRP".into());
     }
     // Två internetlänkar: hälsokontrollen byter när leverantören inte svarar.
     for n in t.nodes.iter().filter(|n| crate::wan::uplinks(n).len() > 1) {
@@ -1319,6 +1356,13 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
     }
     out.extend(bfd_verdict(t, faults));
     for f in faults {
+        if let Fault::Eigrp(n, true) = f {
+            out.push(format!(
+                "EIGRP-tjänsten på {0} dog utan avsked: grannarna märker det först när hold-tiden gått \
+                 ut, och rutterna på {0} ligger kvar tills tjänsten startas om.",
+                name_of(t, *n)
+            ));
+        }
         if let Fault::Hsrp(n, true) = f {
             out.push(format!(
                 "HSRP-tjänsten på {0} dog utan att lämna över: den virtuella adressen ligger kvar \

@@ -27,6 +27,7 @@ pub mod mode {
     pub const CHAINUSER: u32 = 1 << 15;
     pub const SERVER: u32 = 1 << 16;
     pub const GROUP: u32 = 1 << 17;
+    pub const EIGRP: u32 = 1 << 18;
     pub const EXEC: u32 = USER | PRIV;
     pub const SUB: u32 = IF
         | VLAN
@@ -42,7 +43,8 @@ pub mod mode {
         | CHAIN
         | CHAINUSER
         | SERVER
-        | GROUP;
+        | GROUP
+        | EIGRP;
 }
 use mode::*;
 
@@ -166,6 +168,9 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Router, "show rpki prefix-table", "ROA:erna från RPKI-servern", show::rpki_table),
     cmd(EXEC, Router, "show rpki cache-connection", "Kontakten med RPKI-servern", show::rpki_cache),
     cmd(EXEC, Router, "show bgp ipv4 unicast rpki {invalid|valid|notfound}", "BGP-rutter efter ursprungskontrollen", show::rpki_routes),
+    cmd(EXEC, Router, "show ip eigrp neighbors", "EIGRP-grannarna", show::eigrp::neighbors),
+    cmd(EXEC, Router, "show ip eigrp topology", "EIGRP:s topologitabell", show::eigrp::topology),
+    cmd(EXEC, Router, "show ip eigrp interfaces", "Gränssnitten i EIGRP", show::eigrp::interfaces),
     cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
     cmd(EXEC, Any, "show etherchannel summary", "Bond och deras kablar", show::etherchannel),
     cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
@@ -240,6 +245,12 @@ pub static COMMANDS: &[Cmd] = &[
     set(CONFIG, Router, "no router ospf <num>", "Stäng av OSPF", config::no_router_ospf),
     cmd(CONFIG, Router, "router bgp <num>", "BGP", config::router_bgp),
     set(CONFIG, Router, "no router bgp <num>", "Stäng av BGP", config::no_router_bgp),
+    cmd(CONFIG, Router, "router eigrp <num>", "EIGRP", config::eigrp::router),
+    set(CONFIG, Router, "no router eigrp <num>", "Stäng av EIGRP", config::eigrp::no_router),
+    set(IF, Router, "ip hello-interval eigrp <num> <num>", "Sekunder mellan EIGRP:s hello", config::eigrp::hello),
+    set(IF, Router, "ip hold-time eigrp <num> <num>", "Hold-tiden grannen får", config::eigrp::hold),
+    set(IF, Router, "delay <num>", "EIGRP:s delay i tiotal mikrosekunder", config::eigrp::delay),
+    set(IF, Router, "bandwidth <num>", "Bandbredd i kbit/s för EIGRP:s metrik", config::eigrp::bandwidth),
     cmd(CONFIG, Router, "router rip", "RIP version 2", config::router_rip),
     set(CONFIG, Router, "no router rip", "Stäng av RIP", config::no_router_rip),
     set(CONFIG, Router, "vrf definition <name>", "Skapa en VRF", config::vrf_definition),
@@ -495,6 +506,19 @@ pub static COMMANDS: &[Cmd] = &[
     set(OSPF, Router, "segment-routing mpls", "Segment Routing i stället för LDP", config::sr::segment_routing),
     set(OSPF, Router, "no segment-routing mpls", "LDP delar ut etiketterna igen", config::sr::no_segment_routing),
 
+    // EIGRP.
+    set(EIGRP, Router, "network <ip> [<ip>]", "Näten som deltar, med jokertecken", config::eigrp::network),
+    set(EIGRP, Router, "no network <ip> [<ip>]", "Ta bort ett nät", config::eigrp::no_network),
+    set(EIGRP, Router, "passive-interface <if>", "Annonsera men sök inga grannar här", config::eigrp::passive),
+    set(EIGRP, Router, "no passive-interface <if>", "Sök grannar här igen", config::eigrp::active),
+    set(EIGRP, Router, "eigrp router-id <ip>", "Router-id", config::eigrp::router_id),
+    set(EIGRP, Router, "no eigrp router-id", "Automatiskt router-id", config::eigrp::no_router_id),
+    set(EIGRP, Router, "redistribute {connected|static}", "Annonsera anslutna nät eller statiska rutter", config::eigrp::redistribute),
+    set(EIGRP, Router, "no redistribute {connected|static}", "Sluta annonsera dem", config::eigrp::no_redistribute),
+    set(EIGRP, Router, "variance <num>", "Även dyrare vägar", config::eigrp::variance),
+    set(EIGRP, Router, "maximum-paths <num>", "Högst så många vägar per nät", config::eigrp::maximum_paths),
+    cmd(EIGRP, Router, "no auto-summary", "Näten slås aldrig ihop här", config::nothing),
+
     // RIP.
     set(RIP, Router, "network <ip>", "Gränssnitten i nätet deltar", config::rip_network),
     set(RIP, Router, "no network <ip>", "Gränssnitten i nätet deltar inte", config::no_rip_network),
@@ -573,7 +597,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "bandwidth",
         "Den styr bara mått i Cisco; verklig bandbredd sätts med speed eller på kabeln.",
     ),
-    ("router eigrp", ""),
     ("router isis", ""),
     ("address-family", ""),
     ("rd", ""),
@@ -618,6 +641,7 @@ fn mode_names(bits: u32) -> String {
         (OSPF, "router ospf"),
         (BGP, "router bgp"),
         (RIP, "router rip"),
+        (EIGRP, "router eigrp"),
         (DHCP, "dhcp-config"),
         (VRF, "config-vrf"),
         (LINE, "config-line"),

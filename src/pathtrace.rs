@@ -736,6 +736,7 @@ fn set_device(
         ospf_default_originate: None,
         ospf_hello: None,
         vrrp: None,
+        eigrp: None,
         hsrp: None,
         pppoe: None,
         pppoe_server: None,
@@ -1074,7 +1075,8 @@ impl<'a> Ctx<'a> {
 
     /// Räknar ut vad routingprotokollen ger, när något av dem är påslaget.
     fn assume_routing(&mut self) {
-        if self.t.nodes.iter().all(|n| n.ns.routing.is_empty()) {
+        let none = |n: &crate::model::Node| n.ns.routing.is_empty() && n.ns.eigrp.is_none();
+        if self.t.nodes.iter().all(none) {
             return;
         }
         let (vt, virtual_of) = split_vrfs(self.t);
@@ -4351,12 +4353,19 @@ impl<'a> Ctx<'a> {
         let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
         let mut fix = vec![];
         // Kör noden routing ska rutten komma därifrån, inte läggas för hand.
-        let routed = self.t.node(cur).filter(|n| !n.ns.routing.is_empty());
+        let routed = self
+            .t
+            .node(cur)
+            .filter(|n| !n.ns.routing.is_empty() || n.ns.eigrp.is_some());
         if let Some(n) = routed {
             ev.extend(routing_warnings(self.t).map(|(_, m)| m));
             text = format!(
                 "{nm} ska lära sig vägen med {}. Kontrollera grannarna, areorna, AS-numren och passiva gränssnitt.",
-                n.ns.routing.labels()
+                match (n.ns.routing.is_empty(), n.ns.eigrp.is_some()) {
+                    (true, _) => "EIGRP".to_string(),
+                    (false, true) => format!("{} och EIGRP", n.ns.routing.labels()),
+                    (false, false) => n.ns.routing.labels(),
+                }
             );
         }
         for &i in mine.iter().filter(|_| routed.is_none()) {

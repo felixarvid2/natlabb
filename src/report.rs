@@ -860,6 +860,39 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per router med EIGRP.
+fn eigrp(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .filter_map(|n| n.ns.eigrp.as_ref().map(|e| (n, e)))
+        .map(|(n, e)| {
+            let nets: Vec<String> = e
+                .networks
+                .iter()
+                .filter_map(|x| crate::eigrp::parse_network(x))
+                .map(|(a, w)| format!("{a} {w}"))
+                .collect();
+            let passive: Vec<String> = e.passive.iter().filter_map(|x| name(x)).collect();
+            let mut redistribute = Vec::new();
+            if e.redistribute_connected {
+                redistribute.push("connected");
+            }
+            if e.redistribute_static {
+                redistribute.push("static");
+            }
+            vec![
+                n.name.clone(),
+                e.asn.to_string(),
+                addr(&e.router_id).unwrap_or_default(),
+                nets.join(", "),
+                passive.join(", "),
+                redistribute.join(", "),
+            ]
+        })
+        .collect()
+}
+
 /// En rad per HSRP-grupp, utan lösenord.
 fn hsrp(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1678,6 +1711,18 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Bevakar"),
         ],
         &vrrp(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("EIGRP-AS"),
+            tr("Router-id"),
+            tr("Nät"),
+            tr("Passiva"),
+            tr("Omfördelar"),
+        ],
+        &eigrp(t),
     );
     table(
         &mut b,

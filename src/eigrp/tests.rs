@@ -521,9 +521,10 @@ fn natverk_och_kontroll() {
         ..Eigrp::default()
     };
     assert!(check(&good).is_ok());
+    // Utan nät går det att spara (IOS: router eigrp före network).
+    assert!(check(&Eigrp { networks: vec![], ..good.clone() }).is_ok());
     for bad in [
         Eigrp { asn: 0, ..good.clone() },
-        Eigrp { networks: vec![], ..good.clone() },
         Eigrp { router_id: "0.0.0.0".into(), ..good.clone() },
         Eigrp { k: Some([0, 0, 0, 0, 0]), ..good.clone() },
         Eigrp { passive: vec!["-x".into()], ..good.clone() },

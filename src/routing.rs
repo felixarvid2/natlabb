@@ -13,6 +13,7 @@
 //!   veth), samma area och hello-tid, och inget passivt gränssnitt. Mellan
 //!   areor går trafiken genom area 0.
 //! - RIP: antalet routrar, högst 15.
+//! - EIGRP: samma kod som tjänsten, körd i minnet; intern 90, extern 170.
 //! - BGP: sessionen kräver rätt adress, AS och lösenord på båda sidor; eBGP
 //!   bara mellan direkt anslutna. Grannarnas regler (se `crate::bgppol`) filtrerar
 //!   och ändrar vägarna, och `no-export` och `no-advertise` följs. Bästa vägen
@@ -487,6 +488,74 @@ fn rip(t: &Topology, ports: &[Port]) -> Tables {
     tables
 }
 
+// ---------------------------------------------------------------- EIGRP
+
+/// Samma kod som tjänsten kör, i minnet (se `crate::eigrp::sim`). Ger per nod
+/// (nät, administrativt avstånd, nästa hopp). Bara IPv4.
+fn eigrp(t: &Topology, ports: &[Port]) -> HashMap<NodeId, Vec<(Prefix, u8, Hops)>> {
+    use crate::eigrp::{router::Router, sim::Sim};
+    let mut routers = Vec::new();
+    // Per router: noden och porten för varje gränssnitt.
+    let mut owners: Vec<(NodeId, Vec<Option<usize>>)> = Vec::new();
+    let mut segments: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    let now = std::time::Instant::now();
+    for n in &t.nodes {
+        let Some(settings) = crate::eigrp::settings(t, n) else {
+            continue;
+        };
+        let r = routers.len();
+        let found: Vec<Option<usize>> = settings
+            .interfaces
+            .iter()
+            .map(|i| ports.iter().position(|p| p.node == n.id && p.name == i.name))
+            .collect();
+        let mut router = Router::new(settings, 1000 * r as u32 + 1);
+        for (i, port) in found.iter().enumerate() {
+            let Some(port) = port.map(|x| &ports[x]) else {
+                continue;
+            };
+            let addrs: Vec<(Ipv4Addr, u8)> = port
+                .addrs
+                .iter()
+                .filter_map(|a| match a.0 {
+                    IpAddr::V4(ip) => Some((ip, a.1)),
+                    IpAddr::V6(_) => None,
+                })
+                .collect();
+            router.set_iface(i, port.up, addrs, now);
+            if let Some(seg) = port.seg.filter(|_| port.up) {
+                segments.entry(seg).or_default().push((r, i));
+            }
+        }
+        routers.push(router);
+        owners.push((n.id, found));
+    }
+    let mut out = HashMap::new();
+    if routers.is_empty() {
+        return out;
+    }
+    let mut sim = Sim::new(routers, segments.into_values().collect());
+    sim.now = now;
+    sim.deliver();
+    sim.converge(60);
+    for (routes, (node, found)) in sim.routes().into_iter().zip(owners) {
+        let list = routes
+            .into_iter()
+            .map(|r| {
+                let hops: Hops = r
+                    .hops
+                    .iter()
+                    .filter_map(|(ip, i)| Some((IpAddr::from(*ip), found[*i]?)))
+                    .collect();
+                let p = (IpAddr::from(r.prefix.addr), r.prefix.len);
+                (p, if r.external { 170 } else { 90 }, hops)
+            })
+            .collect();
+        out.insert(node, list);
+    }
+    out
+}
+
 // ---------------------------------------------------------------- BGP
 
 /// Vägen till `ip` genom anslutna, statiska, OSPF- och RIP-rutter. Standardrutten
@@ -846,9 +915,18 @@ fn learned_family(
     let ospf = ospf(t, ports, base, v6);
     let rip = rip(t, ports);
     let isis = isis(t, ports, base, v6);
+    let eigrp = if v6 {
+        HashMap::new()
+    } else {
+        eigrp(t, ports)
+    };
     let bgp = bgp(t, ports, base, &ospf, &rip, v6);
     let mut out = HashMap::new();
-    for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.routing.is_empty() || n.ns.eigrp.is_some())
+    {
         // (avstånd, protokoll, nästa hopp) per nät.
         let mut best: BTreeMap<Prefix, (u8, &'static str, Hops)> = BTreeMap::new();
         let mut add = |p: Prefix, distance: u8, proto: &'static str, hops: Hops| {
@@ -858,6 +936,9 @@ fn learned_family(
         };
         for (p, (_, hops)) in ospf.get(&n.id).into_iter().flatten() {
             add(*p, 110, "ospf", hops.clone());
+        }
+        for (p, distance, hops) in eigrp.get(&n.id).into_iter().flatten() {
+            add(*p, *distance, "eigrp", hops.clone());
         }
         for (p, (_, hops)) in isis.get(&n.id).into_iter().flatten() {
             add(*p, 115, "isis", hops.clone());
@@ -919,7 +1000,7 @@ mod tests {
     fn learned(t: &Topology, node: &str) -> Vec<String> {
         pathtrace::model_routes(t, id(t, node))
             .into_iter()
-            .filter(|r| ["ospf", "bgp", "rip"].contains(&r.proto.as_str()))
+            .filter(|r| ["ospf", "bgp", "rip", "eigrp"].contains(&r.proto.as_str()))
             .map(|r| format!("{} via {} {}", r.dst, r.via, r.proto))
             .collect()
     }
@@ -1103,6 +1184,18 @@ mod tests {
         assert_eq!(learned(&t, "r3"), ["10.1.0.0/24 via 10.0.23.1 bgp"]);
         assert_eq!(learned(&t, "r1"), ["10.3.0.0/24 via 10.0.12.2 bgp"]);
         assert!(learned(&bgp_line(false), "r3").is_empty());
+    }
+
+    #[test]
+    fn eigrp_i_triangeln_viker_undan() {
+        let mut t = template("eigrp");
+        let r1 = learned(&t, "r1");
+        assert!(r1.iter().any(|l| l == "10.3.0.0/24 via 10.0.13.2 eigrp"), "{r1:?}");
+        assert!(crate::scenario::reaches(&t, id(&t, "pc1"), "10.3.0.10"));
+        set_up(&mut t, "r1", "eth2", false);
+        let r1 = learned(&t, "r1");
+        assert!(r1.iter().any(|l| l == "10.3.0.0/24 via 10.0.12.2 eigrp"), "{r1:?}");
+        assert!(crate::scenario::reaches(&t, id(&t, "pc1"), "10.3.0.10"));
     }
 
     #[test]

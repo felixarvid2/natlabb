@@ -213,6 +213,7 @@ pub fn preview_with(
                 .or_else(|| crate::frr::start_line(&c.argv))
                 .or_else(|| crate::vrrp::start_line(&c.argv))
                 .or_else(|| crate::hsrp::start_line(&c.argv))
+                .or_else(|| crate::eigrp::start_line(&c.argv))
                 .or_else(|| crate::pppoe::start_line(&c.argv))
                 .or_else(|| crate::nat64::start_line(&c.argv))
                 .or_else(|| crate::wifi::start_line(&c.argv))

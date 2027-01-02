@@ -122,6 +122,7 @@ macro_rules! catalog {
 catalog![
     "hemlig",
     "fonster",
+    "eigrp",
     "hsrp",
     "klassrum",
     "telefoni",
