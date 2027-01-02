@@ -196,6 +196,9 @@ fn utskriften_ger_anvandare_och_vlan() {
     assert_eq!(s.clients.len(), 1);
     assert_eq!(s.clients[0].user.as_deref(), Some("anna"));
     assert_eq!(s.clients[0].vlan, Some(10));
+    // Namnet datorn uppger gäller först när servern har godkänt den.
+    let s = wifi::parse_status(&out.replace("yes", "no"));
+    assert_eq!((s.clients[0].user.as_deref(), s.clients[0].vlan), (None, None));
 }
 
 #[test]
