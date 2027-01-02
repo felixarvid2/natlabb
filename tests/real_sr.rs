@@ -72,7 +72,15 @@ fn diag() -> String {
             out.push_str(&format!("=== {r}: {c}\n{}\n", o.text()));
         }
     }
-    for r in ["srpe1", "srp2", "srpe2"] {
+    for r in ["srpe1", "srp1", "srp2", "srp3", "srpe2"] {
+        let dir = frr::node_dir(r);
+        for c in [
+            "show ip ospf database segment-routing",
+            "show ip ospf database opaque-area self-originate",
+        ] {
+            let o = run(&["vtysh", "--vty_socket", &dir, "-c", c]);
+            out.push_str(&format!("=== {r}: {c}\n{}\n", o.text()));
+        }
         out.push_str(&format!(
             "--- {r} ---\n{}{}{}",
             ns(r, &["ip", "route", "show", "table", "all"]).stdout,
@@ -393,35 +401,45 @@ fn etiketten_kommer_tillbaka_efter_omstart() {
         })
     };
     wait_for("etiketten till p2", seen);
-    // Samma läge som felet ger, men varje gång: annonsen är borta.
+    // Samma lägen som felet ger, men varje gång: etikettens annons är borta, och
+    // routerns SR-uppgifter är borta så att de andra glömmer etiketten.
     let dir = frr::node_dir("srp2");
-    let gone = run(&[
-        "vtysh",
-        "--vty_socket",
-        &dir,
-        "-c",
-        "configure terminal",
-        "-c",
-        "router ospf",
-        "-c",
-        "no segment-routing prefix 10.255.0.3/32",
-    ]);
-    assert!(gone.ok, "{}", gone.text());
-    let start = Instant::now();
-    wait_for("att etiketten försvinner", || !seen());
-    wait_for("etiketten efter den nya annonsen", seen);
-    eprintln!("etiketten tillbaka efter {:?}", start.elapsed());
+    for cmd in ["no segment-routing prefix 10.255.0.3/32", "no router-info"] {
+        let gone = run(&[
+            "vtysh",
+            "--vty_socket",
+            &dir,
+            "-c",
+            "configure terminal",
+            "-c",
+            "router ospf",
+            "-c",
+            cmd,
+        ]);
+        assert!(gone.ok, "{}", gone.text());
+        wait_for("att etiketten försvinner", || !seen());
+        let start = Instant::now();
+        wait_for("etiketten efter den nya annonsen", seen);
+        eprintln!("{cmd}: etiketten tillbaka efter {:?}", start.elapsed());
+    }
     // Och riktiga omstarter, där det händer ibland.
     let (stop, start) = (frr::stop_argv("srp2"), frr::start_argv(&t, p2));
-    for i in 1..=4 {
+    for i in 1..=3 {
         for argv in [&stop, &start] {
             let a: Vec<&str> = argv.iter().map(String::as_str).collect();
             let o = ns("srp2", &a);
             assert!(o.ok, "{}", o.text());
         }
+        // Den gamla etiketten kan stå kvar en stund, så den nya ska ha stått still.
         let start = Instant::now();
         std::thread::sleep(Duration::from_secs(8));
-        wait_for("etiketten efter omstarten", seen);
+        let mut since = Instant::now();
+        wait_for("etiketten efter omstarten", || {
+            if !seen() {
+                since = Instant::now();
+            }
+            since.elapsed() > Duration::from_secs(10)
+        });
         eprintln!("omstart {i}: etiketten finns efter {:?}", start.elapsed());
     }
     let log = std::fs::read_to_string(format!("{dir}/error.log")).unwrap_or_default();

@@ -1089,27 +1089,59 @@ rpkiwatch() {
         fi
     done
 }
-# Startas ospfd om medan grannarna har kvar dess gamla annonser tar de ibland
-# med sig den nya annonsen om routerns SR-etikett när de raderas, och FRR
-# skickar den inte igen förrän efter upp till en halvtimme. Saknas den två
-# gånger i rad fast routern har en granne annonseras den på nytt.
+# Startas ospfd om medan grannarna har kvar dess gamla annonser raderas de, och
+# ibland följer de nya med. FRR skickar dem inte igen förrän efter upp till en
+# halvtimme. Raderas routerns SR-uppgifter (4.0.0.0) glömmer de andra också dess
+# etikett, även om annonsen om den (7.x) ligger kvar. Efter en omstart ska
+# etiketten därför vara annonserad senare än uppgifterna.
+prefixstate() {
+    VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip ospf neighbor" -c "show ip ospf database opaque-area self-originate" | {
+        full= info= prefix= age=3600
+        while read -r line; do
+            case "$line" in
+                *" Full/"*) full=1 ;;
+                "LS age: "*) age=${line#LS age: } ;;
+                "Link State ID: 4."*) [ "$age" -ge 3600 ] || info=$age ;;
+                "Link State ID: 7."*) [ "$age" -ge 3600 ] || [ "$age" -lt "${prefix:-0}" ] || prefix=$age ;;
+            esac
+        done
+        if [ -z "$full" ]; then echo ok
+        elif [ -z "$info" ]; then echo info
+        elif [ -z "$prefix" ]; then echo prefix
+        # Äldre annonser förnyas av sig själva, var för sig.
+        elif [ -n "$1" ] && [ "$prefix" -ge "$info" ] && [ "$prefix" -lt 600 ]; then echo prefix
+        else echo ok
+        fi
+    }
+}
+ospfconf() {
+    vtysh --vty_socket "$d" -c "configure terminal" -c "router ospf" -c "$1" || true
+}
 prefixwatch() {
-    missing=0
-    while sleep 4; do
+    last=ok
+    count=0
+    while sleep 5; do
         pkill -0 -F "$d/ospfd.pid" ospfd 2>/dev/null || exit 0
-        # En raderad annons (ålder 3600) ligger kvar en stund och räknas inte.
-        case "$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip ospf neighbor" -c "show ip ospf database opaque-area self-originate" | sed "/LS age: 3600/,/Link State ID/d")" in
-            *"Link State ID: 7."*) missing=0 ;;
-            *" Full/"*) missing=$((missing + 1)) ;;
-            *) missing=0 ;;
-        esac
-        [ "$missing" -ge 2 ] || continue
-        missing=0
+        state=$(prefixstate "$1")
+        if [ "$state" = "$last" ]; then count=$((count + 1)); else count=1; fi
+        last=$state
+        [ "$state" != ok ] && [ "$count" -ge 3 ] || continue
+        count=0
         echo "Nätlabb: routerns SR-etikett annonseras på nytt" >>"$d/error.log"
+        if [ "$state" = info ]; then
+            # Bara router-info räcker inte: FRR skickar uppgifterna när de ändras.
+            ospfconf "no router-info"
+            grep -e "^ router-info " -e "^ segment-routing node-msd " "$d/ospfd.conf" | while read -r line; do
+                case "$line" in *node-msd*) ospfconf "no segment-routing node-msd" ;; esac
+                ospfconf "$line"
+            done
+            # Etiketten måste komma efter uppgifterna hos de andra.
+            sleep 10
+        fi
         grep "^ segment-routing prefix " "$d/ospfd.conf" | while read -r _ _ net rest; do
-            vtysh --vty_socket "$d" -c "configure terminal" -c "router ospf" -c "no segment-routing prefix $net" || true
+            ospfconf "no segment-routing prefix $net"
             sleep 1
-            vtysh --vty_socket "$d" -c "configure terminal" -c "router ospf" -c "segment-routing prefix $net $rest" || true
+            ospfconf "segment-routing prefix $net $rest"
         done
     done
 }
@@ -1127,6 +1159,9 @@ launch() {
         # zebra hoppar över L3VNI:t i sin egen fil.
         manager
     fi
+    # Har den redan en logg startas den om.
+    again=
+    if [ -s "$d/$x.log" ]; then again=1; fi
     mod=
     if [ "$x" = bgpd ] && [ -n "$rpki" ]; then mod="-M rpki"; fi
     "$bin/$x" -d $mod $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
@@ -1134,7 +1169,7 @@ launch() {
     if [ "$x" = nhrpd ]; then (exec </dev/null >/dev/null 2>&1; mend) & fi
     if [ "$x" = ospfd ] && grep -q "^ segment-routing prefix " "$d/ospfd.conf"; then
         [ -f "$d/prefixwatch.pid" ] && pkill -F "$d/prefixwatch.pid" sh 2>/dev/null
-        (exec </dev/null >/dev/null 2>&1; prefixwatch) &
+        (exec </dev/null >/dev/null 2>&1; prefixwatch "$again") &
         echo $! > "$d/prefixwatch.pid"
     fi
     if [ "$x" = bgpd ] && [ -n "$rpki" ]; then
