@@ -48,6 +48,38 @@ impl App {
         }
     }
 
+    /// Provar en inloggning i domänen på en egen tråd och skriver resultatet
+    /// i egui:s minne, där panelen läser det.
+    fn ad_login(&mut self, ctx: &egui::Context, client: String, user: String, password: String) {
+        let id = crate::gui::inspector::ad_section::login_id(&client);
+        let say = |text: &str| ctx.data_mut(|m| m.insert_temp(id, text.to_string()));
+        let Some(applied) = self.applied.clone() else {
+            {
+                say("Nätet är inte byggt.");
+                return;
+            }
+        };
+        let Some(exec) = self.live_exec() else {
+            {
+                say("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.");
+                return;
+            }
+        };
+        say("Provar...");
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let run = |argv: &[String], timeout, cancel: &std::sync::atomic::AtomicBool| {
+                exec.run_cancellable(argv.to_vec(), timeout, cancel)
+            };
+            let line = match crate::ad::login(&applied, &client, &user, &password, &run) {
+                Ok(l) => l.line(),
+                Err(e) => e,
+            };
+            ctx.data_mut(|m| m.insert_temp(id, line));
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn inspector_actions(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
         for a in actions {
             if self.samtid_guest()
@@ -68,11 +100,17 @@ impl App {
             match a {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
                 InspectorAction::OpenZeroTrust => self.zt.win.open = true,
+                InspectorAction::AdLogin {
+                    client,
+                    user,
+                    password,
+                } => self.ad_login(ctx, client, user, password),
                 InspectorAction::OpenAudit => self.ssh.audit_open = true,
                 InspectorAction::OpenWaf => self.waf.open = true,
                 InspectorAction::Kommandorad(n) => self.term.win.open(n),
                 InspectorAction::Telefoni(n) => self.voip_open(Some(n)),
                 InspectorAction::OpenIot => self.iot_open(),
+                InspectorAction::OpenModbus => self.modbus_open(),
                 InspectorAction::StartVm(n) => self.vm_start(n, None),
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),
                 InspectorAction::StopVm(n) => self.vm_stop(n),
@@ -86,6 +124,7 @@ impl App {
                 InspectorAction::OpenPortal => self.portal.open = true,
                 InspectorAction::OpenSiem => self.siem.win.open = true,
                 InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
+                InspectorAction::CaptureCable { link, node } => self.open_wireshark_cable(link, node),
                 InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
                 InspectorAction::ContainerStart(n) => self.ct_start(n),
                 InspectorAction::ContainerStop(n) => self.ct_stop(n),
@@ -103,6 +142,12 @@ impl App {
                 InspectorAction::AzureStartVm(n) => self.az_start_vm(n),
                 InspectorAction::AzureStopVm(n) => self.az_stop_vm(n),
                 InspectorAction::AzureInstallWg => self.az_install_wg(),
+                InspectorAction::AwsOpenWindow => self.aw.win.open = true,
+                InspectorAction::AwsRefresh => self.aw.win.refresh(),
+                InspectorAction::AwsConnect(n) => self.aws_connect(n),
+                InspectorAction::AwsDisconnect(n) => self.az_disconnect(n),
+                InspectorAction::AwsStart(n) => self.aws_start(n),
+                InspectorAction::AwsStop(n) => self.aws_stop(n),
                 InspectorAction::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
                 InspectorAction::VmWrite(n) => self.vm_write(n),
                 InspectorAction::VmStatus(n) => self.vm_status(n),

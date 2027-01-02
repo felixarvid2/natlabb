@@ -84,6 +84,14 @@ pub enum Goal {
         from: String,
         to: String,
     },
+    /// `from` kan (`open`) eller kan inte ansluta till TCP-porten `port` på
+    /// enheten `to`, enligt ritningens vägar och brandväggar.
+    Port {
+        from: String,
+        to: String,
+        port: u16,
+        open: bool,
+    },
     /// `from` når inte `to` (t.ex. isolerade VLAN). Kräver att `from` finns.
     NotReach {
         from: String,
@@ -222,6 +230,10 @@ pub enum Goal {
         client: String,
         ip: String,
         owner: String,
+    },
+    /// Routern `node` får ett delegerat prefix med ett /64 till varje LAN-port.
+    PrefixForAll {
+        node: String,
     },
     AllOf(Vec<Goal>),
     AnyOf(Vec<Goal>),
@@ -427,6 +439,27 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                 GoalStatus::NotYet(format!("{from} når inte {to} än. {}", why_not(t, f, to)))
             }
         }
+        Goal::Port { from, to, port, open } => {
+            let Some(f) = node_id(t, from).and_then(|i| t.node(i)) else {
+                return missing(from);
+            };
+            let Some(dst) = node_id(t, to).and_then(|i| t.node(i)) else {
+                return missing(to);
+            };
+            let Some(ip) = crate::modbus::address_for(t, f, dst) else {
+                return GoalStatus::NotYet(format!("{to} har ingen adress."));
+            };
+            // Att ta bort det som lyssnar räknas inte som att stänga vägen.
+            if !open && !crate::modbus::listens(dst, *port) {
+                return GoalStatus::NotYet(format!("{to} lyssnar inte längre på TCP {port}."));
+            }
+            let reached = scenario::reaches_port(t, f.id, &ip.to_string(), false, *port);
+            match (*open, reached) {
+                (true, true) | (false, false) => GoalStatus::Done,
+                (true, false) => GoalStatus::NotYet(format!("{from} når inte {to} på TCP {port}.")),
+                (false, true) => GoalStatus::NotYet(format!("{from} når fortfarande {to} på TCP {port}.")),
+            }
+        }
         Goal::NotReach { from, to } => {
             let Some(f) = node_id(t, from) else {
                 return missing(from);
@@ -615,6 +648,7 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             untrusted,
         } => snooping_on(t, switch, trusted, untrusted),
         Goal::PortLocked { switch, port, mac } => port_locked(t, switch, port, mac),
+        Goal::PrefixForAll { node } => prefix_for_all(t, node),
         Goal::LiveGateway { client, gateway } => match env.pings.get(&live_key(goal)) {
             None => GoalStatus::NeedsLive,
             Some(true) => GoalStatus::Done,
@@ -1707,6 +1741,36 @@ pub fn courses() -> Vec<Course> {
                         ),
                     ],
                 ),
+                lesson(
+                    "route-srv6",
+                    "SRv6 och VPN",
+                    "Med SRv6 skrivs vägen genom operatörens nät som IPv6-adresser (SID) i paketet. Kunden har VRF:en kund \
+                     i pe1 och pe2, och den delas bara om båda routrarna kryssar i den under SRv6.",
+                    Start::Build(srv6_unshared),
+                    vec![task(
+                        "route-srv6.t1",
+                        "kund1 ska nå kund2.",
+                        "Jämför SRv6-inställningarna i pe1 och pe2, och titta på deras tabeller.",
+                        reach("kund1", "kund2"),
+                        "Kryssa i VRF:en kund under SRv6 i pe2.",
+                        Some(|t| set_srv6_vrfs(t, "pe2", &["kund"])),
+                    )],
+                ),
+                lesson(
+                    "route-pd",
+                    "Prefix från leverantören",
+                    "Med prefixdelegering (DHCPv6-PD, IA_PD) får kundens router ett helt nät av leverantören och delar upp \
+                     det på sina LAN-portar. Varje LAN behöver ett /64. Ett /56 räcker till 256 LAN, ett /64 till ett enda.",
+                    Start::Build(pd_too_small),
+                    vec![task(
+                        "route-pd.t1",
+                        "Båda LAN-portarna i cpe ska få ett eget /64.",
+                        "Vilken längd delegerar leverantören?",
+                        Goal::PrefixForAll { node: "cpe".into() },
+                        "Sätt delegerad längd till 56 i isp.",
+                        Some(|t| set_pd_len(t, 56)),
+                    )],
+                ),
             ],
         },
         Course {
@@ -2005,7 +2069,81 @@ pub fn courses() -> Vec<Course> {
             ],
         },
         crate::academy_sakerhet::course(),
+        crate::academy_industri::course(),
     ]
+}
+
+/// Räcker leverantörens delegerade prefix till alla LAN-portar i `node`?
+fn prefix_for_all(t: &Topology, node: &str) -> GoalStatus {
+    let not = |s: String| GoalStatus::NotYet(s);
+    let Some(c) = t
+        .nodes
+        .iter()
+        .find(|n| n.name == node)
+        .and_then(crate::pd::client_of)
+    else {
+        return not(format!("{node} begär inget prefix."));
+    };
+    let Some(s) = t.nodes.iter().find_map(crate::pd::server_of) else {
+        return not("Ingen leverantör delar ut prefix.".into());
+    };
+    if c.lans.len() < 2 {
+        return not(format!("{node} ska dela prefixet på båda sina LAN-portar."));
+    }
+    if crate::pd::nets_in(s.delegated()) < c.lans.len() as u64 {
+        return not(format!(
+            "Ett /{} räcker inte till ett /64 för varje LAN-port.",
+            s.delegated()
+        ));
+    }
+    GoalStatus::Done
+}
+
+/// Mallen `prefixdelegering` där leverantören delar ut för små prefix.
+fn pd_too_small() -> Topology {
+    let mut t = crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "prefixdelegering")
+        .map(|x| (x.build)())
+        .unwrap_or_default();
+    set_pd_len(&mut t, 64);
+    t.name = "Prefixdelegering: bara ett LAN får adress".into();
+    t.notes.clear();
+    t
+}
+
+fn set_pd_len(t: &mut Topology, len: u8) {
+    for s in t.nodes.iter_mut().filter_map(|n| n.ns.pd_server.as_mut()) {
+        s.len = len;
+    }
+}
+
+fn set_srv6_vrfs(t: &mut Topology, node: &str, vrfs: &[&str]) {
+    let srv6 = t.nodes.iter_mut().find(|n| n.name == node);
+    if let Some(s) = srv6.and_then(|n| n.ns.routing.srv6.as_mut()) {
+        s.vrfs = vrfs.iter().map(|v| v.to_string()).collect();
+    }
+}
+
+/// Mallen `srv6` där pe2 inte delar kundens VRF.
+fn srv6_unshared() -> Topology {
+    let mut t = crate::templates::all()
+        .into_iter()
+        .find(|x| x.id == "srv6")
+        .map(|x| (x.build)())
+        .unwrap_or_default();
+    set_srv6_vrfs(&mut t, "pe2", &[]);
+    if let Some(s) = t
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == "pe2")
+        .and_then(|n| n.ns.routing.srv6.as_mut())
+    {
+        s.policies.clear();
+    }
+    t.name = "SRv6: kunden når inte fram".into();
+    t.notes.clear();
+    t
 }
 
 fn learns(node: &str, dest: &str, proto: &str, via: Option<&str>) -> Goal {

@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, aaa, acl, config, routemap, show, ssh, switching, tunnel};
+use super::{Env, Mode, Reply, aaa, acl, config, macsec, routemap, show, ssh, switching, tunnel};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -27,6 +27,9 @@ pub mod mode {
     pub const CHAINUSER: u32 = 1 << 15;
     pub const SERVER: u32 = 1 << 16;
     pub const GROUP: u32 = 1 << 17;
+    pub const KEYCHAIN: u32 = 1 << 18;
+    pub const MKA: u32 = 1 << 19;
+    pub const EIGRP: u32 = 1 << 20;
     pub const EXEC: u32 = USER | PRIV;
     pub const SUB: u32 = IF
         | VLAN
@@ -42,7 +45,10 @@ pub mod mode {
         | CHAIN
         | CHAINUSER
         | SERVER
-        | GROUP;
+        | GROUP
+        | KEYCHAIN
+        | MKA
+        | EIGRP;
 }
 use mode::*;
 
@@ -151,6 +157,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Switch, "show mac address-table", "Inlärda MAC-adresser", show::mac_table),
     cmd(EXEC, Switch, "show vlan [brief]", "VLAN och deras portar", show::vlans),
     cmd(EXEC, Any, "show lldp neighbors", "Grannar som LLDP har hört", show::lldp),
+    cmd(EXEC, Any, "show macsec summary", "MACsec-portarna, chiffer och räknare", macsec::show_summary),
+    cmd(EXEC, Any, "show mka sessions", "Nyckelförhandlingen på MACsec-portarna", macsec::show_sessions),
     cmd(EXEC, Any, "show wlan summary", "Labbets trådlösa nät", show::wlan::summary),
     cmd(EXEC, Any, "show wireless client summary", "Trådlösa datorer och deras accesspunkt", show::wlan::clients),
     cmd(EXEC, Switch, "show spanning-tree mst", "MSTP: roll och läge per instans", show::mst),
@@ -166,6 +174,9 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Router, "show rpki prefix-table", "ROA:erna från RPKI-servern", show::rpki_table),
     cmd(EXEC, Router, "show rpki cache-connection", "Kontakten med RPKI-servern", show::rpki_cache),
     cmd(EXEC, Router, "show bgp ipv4 unicast rpki {invalid|valid|notfound}", "BGP-rutter efter ursprungskontrollen", show::rpki_routes),
+    cmd(EXEC, Router, "show ip eigrp neighbors", "EIGRP-grannarna", show::eigrp::neighbors),
+    cmd(EXEC, Router, "show ip eigrp topology", "EIGRP:s topologitabell", show::eigrp::topology),
+    cmd(EXEC, Router, "show ip eigrp interfaces", "Gränssnitten i EIGRP", show::eigrp::interfaces),
     cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
     cmd(EXEC, Any, "show etherchannel summary", "Bond och deras kablar", show::etherchannel),
     cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
@@ -200,6 +211,30 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Switch, "show port-security", "Portar med port security", switching::port_security_table),
     cmd(EXEC, Switch, "show authentication sessions [interface <if>]", "Vem som är inloggad på portarna", show::auth_sessions),
     cmd(EXEC, Switch, "show dot1x all", "Portarna med 802.1X", show::dot1x_all),
+
+    // MACsec.
+    set(CONFIG, Any, "key chain <name> macsec", "Nyckelkedja för MACsec", macsec::key_chain),
+    set(CONFIG, Any, "no key chain <name>", "Ta bort nyckelkedjan", macsec::no_key_chain),
+    set(KEYCHAIN, Any, "key <name>", "Nyckelns namn (CKN, hex)", macsec::key),
+    set(KEYCHAIN, Any, "key-string <name>", "Nyckeln (CAK, 32 eller 64 hex)", macsec::key_string),
+    set(CONFIG, Any, "mka policy <name>", "MKA-policy", macsec::mka_policy),
+    set(CONFIG, Any, "no mka policy <name>", "Ta bort MKA-policyn", macsec::no_mka_policy),
+    set(MKA, Any, "macsec-cipher-suite {gcm-aes-128|gcm-aes-256}", "Chiffer (256 ger fasta nycklar)", macsec::policy_cipher),
+    set(MKA, Any, "replay-protection window-size <num>", "Replay-skydd", macsec::policy_window),
+    set(MKA, Any, "no replay-protection", "Inget replay-skydd", macsec::policy_no_replay),
+    set(MKA, Any, "integrity-only", "Signera utan att kryptera", macsec::policy_integrity),
+    set(MKA, Any, "no integrity-only", "Kryptera", macsec::policy_no_integrity),
+    set(IF, Any, "macsec", "MACsec på kabeln", macsec::enable),
+    set(IF, Any, "no macsec", "Ingen MACsec", macsec::disable),
+    set(IF, Any, "macsec encrypt", "Kryptera ramarna", macsec::encrypt),
+    set(IF, Any, "no macsec encrypt", "Bara signera", macsec::no_encrypt),
+    set(IF, Any, "macsec cipher-suite {gcm-aes-128|gcm-aes-256}", "Chiffer", macsec::cipher),
+    set(IF, Any, "macsec replay-protection window-size <num>", "Replay-skydd", macsec::window),
+    set(IF, Any, "no macsec replay-protection", "Inget replay-skydd", macsec::no_replay),
+    set(IF, Any, "mka policy <name>", "Använd MKA-policyn", macsec::policy),
+    set(IF, Any, "mka pre-shared-key key-chain <name>", "Nyckel ur en nyckelkedja", macsec::key_chain_use),
+    set(IF, Any, "mka pre-shared-key ckn <name> cak <name>", "Nyckel för den här änden", macsec::pre_shared),
+    set(IF, Any, "no mka pre-shared-key", "Ta bort portens nyckel", macsec::no_pre_shared),
 
     // Globalt.
     set(CONFIG, Any, "hostname <name>", "Byt namn på enheten", config::hostname),
@@ -241,6 +276,12 @@ pub static COMMANDS: &[Cmd] = &[
     set(CONFIG, Router, "no router ospf <num>", "Stäng av OSPF", config::no_router_ospf),
     cmd(CONFIG, Router, "router bgp <num>", "BGP", config::router_bgp),
     set(CONFIG, Router, "no router bgp <num>", "Stäng av BGP", config::no_router_bgp),
+    cmd(CONFIG, Router, "router eigrp <num>", "EIGRP", config::eigrp::router),
+    set(CONFIG, Router, "no router eigrp <num>", "Stäng av EIGRP", config::eigrp::no_router),
+    set(IF, Router, "ip hello-interval eigrp <num> <num>", "Sekunder mellan EIGRP:s hello", config::eigrp::hello),
+    set(IF, Router, "ip hold-time eigrp <num> <num>", "Hold-tiden grannen får", config::eigrp::hold),
+    set(IF, Router, "delay <num>", "EIGRP:s delay i tiotal mikrosekunder", config::eigrp::delay),
+    set(IF, Router, "bandwidth <num>", "Bandbredd i kbit/s för EIGRP:s metrik", config::eigrp::bandwidth),
     cmd(CONFIG, Router, "router rip", "RIP version 2", config::router_rip),
     set(CONFIG, Router, "no router rip", "Stäng av RIP", config::no_router_rip),
     set(CONFIG, Router, "vrf definition <name>", "Skapa en VRF", config::vrf_definition),
@@ -330,6 +371,12 @@ pub static COMMANDS: &[Cmd] = &[
     set(CHAINUSER, Any, "no key-string", "Ta bort användarens nycklar", aaa::no_key_string),
     set(CONFIG, Any, "ip scp server enable", "scp av running-config", aaa::scp_on),
     set(CONFIG, Any, "no ip scp server enable", "Ingen scp", aaa::scp_off),
+    set(CONFIG, Any, "netconf-yang", "NETCONF över SSH", ssh::netconf_on),
+    set(CONFIG, Any, "no netconf-yang", "Ingen NETCONF", ssh::netconf_off),
+    set(CONFIG, Any, "restconf", "RESTCONF över HTTPS", ssh::restconf_on),
+    set(CONFIG, Any, "no restconf", "Ingen RESTCONF", ssh::restconf_off),
+    set(CONFIG, Any, "gnxi", "gNMI med TLS", ssh::gnxi_on),
+    set(CONFIG, Any, "no gnxi", "Ingen gNMI", ssh::gnxi_off),
     set(CONFIG, Any, "aaa new-model", "Slå på AAA", aaa::new_model),
     set(CONFIG, Any, "no aaa new-model", "Stäng av AAA och ta bort dess inställningar", aaa::no_new_model),
     set(CONFIG, Any, "tacacs server <name>", "En TACACS+-server", aaa::tacacs_server),
@@ -496,6 +543,19 @@ pub static COMMANDS: &[Cmd] = &[
     set(OSPF, Router, "segment-routing mpls", "Segment Routing i stället för LDP", config::sr::segment_routing),
     set(OSPF, Router, "no segment-routing mpls", "LDP delar ut etiketterna igen", config::sr::no_segment_routing),
 
+    // EIGRP.
+    set(EIGRP, Router, "network <ip> [<ip>]", "Näten som deltar, med jokertecken", config::eigrp::network),
+    set(EIGRP, Router, "no network <ip> [<ip>]", "Ta bort ett nät", config::eigrp::no_network),
+    set(EIGRP, Router, "passive-interface <if>", "Annonsera men sök inga grannar här", config::eigrp::passive),
+    set(EIGRP, Router, "no passive-interface <if>", "Sök grannar här igen", config::eigrp::active),
+    set(EIGRP, Router, "eigrp router-id <ip>", "Router-id", config::eigrp::router_id),
+    set(EIGRP, Router, "no eigrp router-id", "Automatiskt router-id", config::eigrp::no_router_id),
+    set(EIGRP, Router, "redistribute {connected|static}", "Annonsera anslutna nät eller statiska rutter", config::eigrp::redistribute),
+    set(EIGRP, Router, "no redistribute {connected|static}", "Sluta annonsera dem", config::eigrp::no_redistribute),
+    set(EIGRP, Router, "variance <num>", "Även dyrare vägar", config::eigrp::variance),
+    set(EIGRP, Router, "maximum-paths <num>", "Högst så många vägar per nät", config::eigrp::maximum_paths),
+    cmd(EIGRP, Router, "no auto-summary", "Näten slås aldrig ihop här", config::nothing),
+
     // RIP.
     set(RIP, Router, "network <ip>", "Gränssnitten i nätet deltar", config::rip_network),
     set(RIP, Router, "no network <ip>", "Gränssnitten i nätet deltar inte", config::no_rip_network),
@@ -574,7 +634,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "bandwidth",
         "Den styr bara mått i Cisco; verklig bandbredd sätts med speed eller på kabeln.",
     ),
-    ("router eigrp", ""),
     ("router isis", ""),
     ("address-family", ""),
     ("rd", ""),
@@ -617,8 +676,11 @@ fn mode_names(bits: u32) -> String {
         (IF, "config-if"),
         (VLAN, "config-vlan"),
         (OSPF, "router ospf"),
+        (KEYCHAIN, "config-keychain"),
+        (MKA, "config-mka-policy"),
         (BGP, "router bgp"),
         (RIP, "router rip"),
+        (EIGRP, "router eigrp"),
         (DHCP, "dhcp-config"),
         (VRF, "config-vrf"),
         (LINE, "config-line"),

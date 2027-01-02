@@ -272,6 +272,64 @@ pub enum Edit {
         loss_percent: Option<f64>,
         rate_kbit: Option<u32>,
     },
+    /// MACsec på kabeln vid gränssnittet `iface` på `device` (fält som är
+    /// `None` lämnas). En angiven inställning slår på MACsec.
+    SetMacsec {
+        device: String,
+        iface: String,
+        #[serde(default)]
+        enabled: Option<bool>,
+        /// Nyckelns namn, hex.
+        #[serde(default)]
+        ckn: Option<String>,
+        /// Hemlig nyckel för hela kabeln, 32 eller 64 hexsiffror.
+        #[serde(default)]
+        cak: Option<String>,
+        /// Hemlig nyckel bara för `device`s ände (`""` = ta bort den).
+        #[serde(default)]
+        local_cak: Option<String>,
+        #[serde(default)]
+        encrypt: Option<bool>,
+        /// `gcm-aes-128` (MKA) eller `gcm-aes-256` (fasta nycklar).
+        #[serde(default)]
+        cipher: Option<String>,
+        #[serde(default)]
+        replay: Option<bool>,
+        #[serde(default)]
+        window: Option<u32>,
+        /// Enhetens nyckelkedja, vars nyckel sätts på `device`s ände.
+        #[serde(default)]
+        key_chain: Option<String>,
+        /// Enhetens MKA-policy.
+        #[serde(default)]
+        policy: Option<String>,
+    },
+    /// Nyckelkedja för MACsec på `device` (`key chain NAMN macsec`).
+    SetKeyChain {
+        device: String,
+        name: String,
+        #[serde(default)]
+        ckn: Option<String>,
+        #[serde(default)]
+        cak: Option<String>,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// MKA-policy på `device`.
+    SetMkaPolicy {
+        device: String,
+        name: String,
+        #[serde(default)]
+        cipher: Option<String>,
+        #[serde(default)]
+        encrypt: Option<bool>,
+        #[serde(default)]
+        replay: Option<bool>,
+        #[serde(default)]
+        window: Option<u32>,
+        #[serde(default)]
+        remove: bool,
+    },
     /// Länkaggregering: alla kablar mellan två enheter blir ett bond
     /// (`lacp` eller `active-backup`), eller vanliga kablar igen (`off`).
     SetBond {
@@ -348,6 +406,9 @@ pub enum Edit {
         /// Nätet datorn loggar in på (tomt = accesspunktens första).
         #[serde(default)]
         wifi_ssid: Option<String>,
+        /// Användarnamnet i ett trådlöst nät med Enterprise-skydd.
+        #[serde(default)]
+        wifi_user: Option<String>,
         /// Bara för en port i en switch: kostnaden i spanning tree
         /// (1-65535, 0 = standard).
         #[serde(default)]
@@ -436,6 +497,18 @@ pub enum Edit {
         /// MPLS med L3VPN. Tom loopback stänger av.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mpls: Option<crate::mpls::Mpls>,
+        /// DHCPv6-PD: delar ut prefix. Tomt `iface` stänger av.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pd_server: Option<crate::pd::PdServer>,
+        /// DHCPv6-PD: begär ett prefix. Tomt `iface` stänger av.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pd_client: Option<crate::pd::PdClient>,
+        /// SRv6 i routern. Ersätter den gamla inställningen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        srv6: Option<crate::srv6::Srv6>,
+        /// Stänger av SRv6.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        srv6_off: Option<bool>,
         /// BFD-tiderna i routern (FRR bfdd). BFD slås på per OSPF-gränssnitt,
         /// BGP-granne eller IS-IS-gränssnitt med fältet `bfd`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -517,6 +590,15 @@ pub enum Edit {
         azure_routes: Option<Vec<String>>,
         /// Bara för Azure-VM: UDP-port för WireGuard i VM:en (0 = standard).
         azure_port: Option<u16>,
+        /// Bara för AWS: vilken EC2-instans enheten är. Byter man instans glöms
+        /// den gamla anslutningen (publik nyckel och adress).
+        aws_instance: Option<AwsInstance>,
+        /// Bara för AWS: labbadresser inuti instansen (`192.168.1.50/24`).
+        aws_addrs: Option<Vec<String>>,
+        /// Bara för AWS: extra rutter inuti instansen.
+        aws_routes: Option<Vec<String>>,
+        /// Bara för AWS: UDP-port för WireGuard i instansen (0 = standard).
+        aws_port: Option<u16>,
         /// Bara för Container: `docker` eller `podman`.
         engine: Option<Engine>,
         /// Bara för Container: avbild (`alpine:latest`).
@@ -570,6 +652,24 @@ pub enum Edit {
         service_blocked_domains: Option<Vec<String>>,
         /// Bara för en e-postserver: domänen, t.ex. `norr.lab` (tom = `natlabb.lab`).
         service_mail_domain: Option<String>,
+        /// Bara för en domänkontrollant: domännamnet, t.ex. `labb.test`.
+        #[serde(default)]
+        service_realm: Option<String>,
+        /// Bara för en domänkontrollant: NetBIOS-namnet (tomt = första ledet).
+        #[serde(default)]
+        service_netbios: Option<String>,
+        /// Bara för en domänkontrollant: Administratörens lösenord.
+        #[serde(default)]
+        service_admin_password: Option<String>,
+        /// Bara för en domänkontrollant: organisationsenheter med användare.
+        #[serde(default)]
+        service_ous: Option<Vec<LdapGroup>>,
+        /// Bara för en Samba-filserver: gå med i den här domänen (tomt = nej).
+        #[serde(default)]
+        service_ad_realm: Option<String>,
+        /// Datorn är med i den här domänen (tomt = nej).
+        #[serde(default)]
+        ad_realm: Option<String>,
         /// Bara för en e-postserver eller katalogserver: brevlådorna eller
         /// användarna (namn, fullständigt namn och lösenord). Ersätter listan.
         service_accounts: Option<Vec<Account>>,
@@ -623,6 +723,18 @@ pub enum Edit {
         /// Sekunder mellan sensorns mätningar (0 = 5).
         #[serde(default)]
         iot_interval: Option<u32>,
+        /// Zonen enligt Purdue: `kontor`, `dmz`, `drift`, `styrning` (tom = ingen).
+        #[serde(default)]
+        zone: Option<String>,
+        /// Styrenhet: `{process, port, unit}`, eller `false` för att ta bort.
+        #[serde(default)]
+        plc: Option<serde_json::Value>,
+        /// Operatörspanel: `{plcs, via, interval}`, eller `false`.
+        #[serde(default)]
+        hmi: Option<serde_json::Value>,
+        /// Modbusfilter: `{targets, rules}`, eller `false`.
+        #[serde(default)]
+        modbus_filter: Option<serde_json::Value>,
         /// Bara för en MQTT-mäklare: tillåt anonyma anslutningar.
         #[serde(default)]
         mqtt_anonymous: Option<bool>,
@@ -717,6 +829,9 @@ pub enum Edit {
         /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
         /// tom lista = av. När den sätts slås vidarebefordran på.
         vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// EIGRP (hela inställningen ersätts). `asn` 0 = av. När den sätts
+        /// slås vidarebefordran på.
+        eigrp: Option<crate::eigrp::Eigrp>,
         /// Virtuella gatewayadresser med HSRP. Ersätter listan; tom lista = av.
         /// När den sätts slås vidarebefordran på.
         hsrp: Option<Vec<crate::hsrp::HsrpGroup>>,
@@ -942,6 +1057,15 @@ pub struct SshSettings {
     /// Ersätter AAA-inställningarna; en tom eller dold nyckel behåller den gamla.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aaa: Option<crate::aaa::Aaa>,
+    /// `netconf-yang`: NETCONF (subsystemet `netconf` och port 830).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netconf: Option<bool>,
+    /// `restconf`: RESTCONF över HTTPS (port 443).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restconf: Option<bool>,
+    /// `gnxi`: gNMI med TLS (port 9339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gnmi: Option<bool>,
 }
 
 /// Inställningarna efter ändringen, kontrollerade.
@@ -989,6 +1113,15 @@ fn ssh_settings(n: &crate::model::Node, s: &SshSettings) -> anyhow::Result<crate
     }
     if let Some(on) = s.scp {
         ssh.scp = on;
+    }
+    if let Some(on) = s.netconf {
+        ssh.netconf = on;
+    }
+    if let Some(on) = s.restconf {
+        ssh.restconf = on;
+    }
+    if let Some(on) = s.gnmi {
+        ssh.gnmi = on;
     }
     if let Some(aaa) = &s.aaa {
         if let Some(problem) = aaa.problems().first() {
@@ -1106,6 +1239,18 @@ pub struct AzureVm {
     pub vm_name: String,
 }
 
+/// En EC2-instans, som den anges i `Edit::SetDevice`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AwsInstance {
+    /// Profil i AWS CLI. Tom/saknas = den som gäller annars.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Region. Tom/saknas = profilens.
+    #[serde(default)]
+    pub region: Option<String>,
+    pub instance_id: String,
+}
+
 /// Förfrågningar från `natlabb mcp` till programmet.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "req", rename_all = "snake_case")]
@@ -1167,6 +1312,16 @@ pub enum Request {
     Iot,
     /// Skicka ett kommando till ett styrdon.
     IotCommand { device: String, command: String },
+    /// Styrnätet: värden, loggar och zoner (`data` = `modbus::state::Report`).
+    Modbus,
+    /// Skriv ett register i en styrenhet genom en operatörspanel.
+    ModbusWrite {
+        plc: String,
+        register: String,
+        value: u16,
+        #[serde(default)]
+        hmi: String,
+    },
     /// Mätvärdena per ström (`data` = `{running, report}`).
     TrafficStatus,
     /// Händelser och larm ur SIEM:et i det byggda nätet (`data` = `siem::view::Report`).
@@ -1286,6 +1441,29 @@ pub enum Request {
     AzureStartVm { device: String },
     /// Stäng av och avallokera VM:en i Azure (kostar då inget).
     AzureStopVm { device: String },
+    /// Är aws installerat och vem är inloggad? Svar: `data` = `{installed, identity}`.
+    AwsStatus {
+        #[serde(default)]
+        profile: Option<String>,
+        #[serde(default)]
+        region: Option<String>,
+    },
+    /// Användarens EC2-instanser (`data` = lista med `problem` per instans).
+    AwsListInstances {
+        #[serde(default)]
+        profile: Option<String>,
+        #[serde(default)]
+        region: Option<String>,
+    },
+    /// Förbered instansen för en AWS-enhet (öppnar en UDP-port), spara i
+    /// ritningen och bygg.
+    AwsConnect { device: String },
+    /// Ta bort tunneln och porten för en AWS-enhet.
+    AwsDisconnect { device: String },
+    /// Starta instansen (kostar pengar).
+    AwsStartInstance { device: String },
+    /// Stäng av instansen.
+    AwsStopInstance { device: String },
     /// Containrar hos Docker och Podman (som root, samma lista som i
     /// gränssnittet). `data` = lista från `container::list_json`.
     ListContainers {
@@ -1763,6 +1941,189 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
+        Edit::SetMacsec {
+            device,
+            iface,
+            enabled,
+            ckn,
+            cak,
+            local_cak,
+            encrypt,
+            cipher,
+            replay,
+            window,
+            key_chain,
+            policy,
+        } => {
+            let id = find_node(t, device)?;
+            let (link, _) = find_end(t, id, iface)?;
+            let node = t.node(id).unwrap();
+            let chain = match key_chain {
+                Some(n) => Some(
+                    node.mka
+                        .chains
+                        .iter()
+                        .find(|c| &c.name == n)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("\"{device}\" har ingen nyckelkedja \"{n}\"."))?,
+                ),
+                None => None,
+            };
+            let policy = match policy {
+                Some(n) => Some(
+                    node.mka
+                        .policies
+                        .iter()
+                        .find(|p| &p.name == n)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("\"{device}\" har ingen MKA-policy \"{n}\"."))?,
+                ),
+                None => None,
+            };
+            let l = t.link_mut(link).unwrap();
+            let is_a = l.a.node == id;
+            if *enabled == Some(false) {
+                l.macsec = None;
+                return Ok(format!("MACsec av på kabeln vid {device} {iface}."));
+            }
+            let mut m = l.macsec.clone().unwrap_or_default();
+            if let Some(p) = policy {
+                (m.cipher, m.encrypt, m.replay, m.window) = (p.cipher, p.encrypt, p.replay, p.window);
+            }
+            let mut local = local_cak.clone();
+            if let Some(c) = chain {
+                if c.cak.is_empty() || c.ckn.is_empty() {
+                    bail!("Nyckelkedjan \"{}\" saknar nyckel.", c.name);
+                }
+                m.ckn = c.ckn;
+                local = Some(c.cak);
+            }
+            if let Some(k) = ckn {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::ckn_ok(&k) {
+                    bail!("CKN ska vara 2 till 64 hexsiffror i par.");
+                }
+                m.ckn = k;
+            }
+            let key = |k: &str| -> anyhow::Result<String> {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::cak_ok(&k) {
+                    bail!("Nyckeln (CAK) ska vara 32 eller 64 hexsiffror.");
+                }
+                Ok(k)
+            };
+            if let Some(k) = cak {
+                m.cak = key(k)?;
+                m.cak_b.clear();
+            }
+            if let Some(k) = local {
+                let k = key(&k)?;
+                if is_a {
+                    // Den andra änden behåller sin nyckel.
+                    if m.cak_b.is_empty() && !m.cak.is_empty() {
+                        m.cak_b = m.cak.clone();
+                    }
+                    m.cak = k;
+                } else {
+                    m.cak_b = k;
+                }
+                if m.cak_b == m.cak {
+                    m.cak_b.clear();
+                }
+            }
+            if let Some(c) = cipher {
+                m.cipher = cipher_of(c)?;
+            }
+            m.encrypt = encrypt.unwrap_or(m.encrypt);
+            m.replay = replay.unwrap_or(m.replay);
+            m.window = window.unwrap_or(m.window);
+            l.macsec = Some(m);
+            let l = t.link(link).unwrap();
+            if let Some(why) = crate::macsec::unsupported(t, l) {
+                bail!("{why}");
+            }
+            Ok(format!("MACsec på kabeln vid {device} {iface}."))
+        }
+        Edit::SetKeyChain {
+            device,
+            name,
+            ckn,
+            cak,
+            remove,
+        } => {
+            let id = find_node(t, device)?;
+            let name = name.trim();
+            if !crate::macsec::name_ok(name) {
+                bail!("Nyckelkedjans namn får bara innehålla a-z, A-Z, 0-9 och _ . -");
+            }
+            let chains = &mut t.node_mut(id).unwrap().mka.chains;
+            if *remove {
+                chains.retain(|c| c.name != name);
+                return Ok(format!("Nyckelkedjan {name} togs bort."));
+            }
+            let i = match chains.iter().position(|c| c.name == name) {
+                Some(i) => i,
+                None => {
+                    chains.push(crate::macsec::KeyChain {
+                        name: name.into(),
+                        ..Default::default()
+                    });
+                    chains.len() - 1
+                }
+            };
+            if let Some(k) = ckn {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::ckn_ok(&k) {
+                    bail!("CKN ska vara 2 till 64 hexsiffror i par.");
+                }
+                chains[i].ckn = k;
+            }
+            if let Some(k) = cak {
+                let k = k.trim().to_ascii_lowercase();
+                if !k.is_empty() && !crate::macsec::cak_ok(&k) {
+                    bail!("Nyckeln (CAK) ska vara 32 eller 64 hexsiffror.");
+                }
+                chains[i].cak = k;
+            }
+            Ok(format!("Nyckelkedjan {name} på {device}."))
+        }
+        Edit::SetMkaPolicy {
+            device,
+            name,
+            cipher,
+            encrypt,
+            replay,
+            window,
+            remove,
+        } => {
+            let id = find_node(t, device)?;
+            let name = name.trim();
+            if !crate::macsec::name_ok(name) {
+                bail!("Policyns namn får bara innehålla a-z, A-Z, 0-9 och _ . -");
+            }
+            let cipher = cipher.as_deref().map(cipher_of).transpose()?;
+            let policies = &mut t.node_mut(id).unwrap().mka.policies;
+            if *remove {
+                policies.retain(|p| p.name != name);
+                return Ok(format!("MKA-policyn {name} togs bort."));
+            }
+            let i = match policies.iter().position(|p| p.name == name) {
+                Some(i) => i,
+                None => {
+                    policies.push(crate::macsec::Policy {
+                        name: name.into(),
+                        ..Default::default()
+                    });
+                    policies.len() - 1
+                }
+            };
+            let p = &mut policies[i];
+            p.cipher = cipher.unwrap_or(p.cipher);
+            p.encrypt = encrypt.unwrap_or(p.encrypt);
+            p.replay = replay.unwrap_or(p.replay);
+            p.window = window.unwrap_or(p.window);
+            Ok(format!("MKA-policyn {name} på {device}."))
+        }
         Edit::SetSvi {
             device,
             vlan,
@@ -2193,6 +2554,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             wifi,
             wifi_password,
             wifi_ssid,
+            wifi_user,
             stp_cost,
             stp_priority,
             voice_vlan,
@@ -2211,17 +2573,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 let end = if is_a { &link.a } else { &link.b };
                 iface = end.iface.name.clone();
             }
-            if let Some(password) = wifi_password {
+            if let Some(user) = wifi_user {
                 let (lid, is_a) = find_end(t, id, &iface)?;
                 let link = t.link_mut(lid).unwrap();
                 let end = if is_a { &mut link.a } else { &mut link.b };
                 let Some(login) = &mut end.iface.wifi else {
                     bail!("{device} {iface} är inte trådlöst.");
                 };
-                if !password.is_empty() && !crate::wifi::password_ok(password) {
-                    bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
+                let user = user.trim();
+                if !user.is_empty() && !crate::mail::account_ok(user) {
+                    bail!("Användarnamnet får bara ha gemener, siffror och . _ -");
                 }
-                login.password = password.clone();
+                login.user = user.to_string();
             }
             if let Some(ssid) = wifi_ssid {
                 let (lid, is_a) = find_end(t, id, &iface)?;
@@ -2235,6 +2598,31 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     bail!("SSID ska vara 1 till 32 byte utan citattecken och bakstreck.");
                 }
                 login.ssid = ssid.to_string();
+            }
+            // Efter nätvalet: det avgör vilka regler lösenordet har.
+            if let Some(password) = wifi_password {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let link = t.link(lid).unwrap();
+                let end = if is_a { &link.a } else { &link.b };
+                if end.iface.wifi.is_none() {
+                    bail!("{device} {iface} är inte trådlöst.");
+                }
+                // I ett Enterprise-nät är det kontots lösenord, med RADIUS-serverns regler.
+                let account = !shared_key_network(t, lid);
+                let ok = if account {
+                    crate::postgres::password_ok(password)
+                } else {
+                    crate::wifi::password_ok(password)
+                };
+                if !password.is_empty() && !ok {
+                    bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
+                }
+                let link = t.link_mut(lid).unwrap();
+                let end = if is_a { &mut link.a } else { &mut link.b };
+                let Some(login) = &mut end.iface.wifi else {
+                    bail!("{device} {iface} är inte trådlöst.");
+                };
+                login.password = password.clone();
             }
             let iface = &iface;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
@@ -2634,6 +3022,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             evpn,
             bfd,
             mpls,
+            srv6,
+            srv6_off,
+            pd_server,
+            pd_client,
             lldp,
             pim,
             multicast,
@@ -2660,6 +3052,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             azure_addrs,
             azure_routes,
             azure_port,
+            aws_instance,
+            aws_addrs,
+            aws_routes,
+            aws_port,
             engine,
             image,
             command,
@@ -2684,6 +3080,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_blocked_domains,
             service_sql,
             service_mail_domain,
+            service_realm,
+            service_netbios,
+            service_admin_password,
+            service_ous,
+            service_ad_realm,
+            ad_realm,
             service_accounts,
             service_base_dn,
             service_groups,
@@ -2703,6 +3105,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             iot_password,
             iot_topic,
             iot_interval,
+            zone,
+            plc,
+            hmi,
+            modbus_filter,
             mqtt_anonymous,
             mqtt_acl,
             mqtt_rules,
@@ -2738,6 +3144,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_default_originate,
             ospf_hello,
             vrrp,
+            eigrp,
             hsrp,
             pppoe,
             pppoe_server,
@@ -2821,9 +3228,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ipsec_auth.is_some()
                 || ipsec_cert.is_some();
             let kind = t.node(id).unwrap().kind;
+            // En domänkontrollant delar användare, grupper, utdelningar och
+            // vidarebefordran med andra tjänster.
+            let ad_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::DomainController,
+                None => {
+                    t.node(id).and_then(|n| n.ns.services.first()).map(|s| s.kind)
+                        == Some(ServiceKind::DomainController)
+                }
+            };
+            let ad_fields = service_realm.is_some()
+                || service_netbios.is_some()
+                || service_admin_password.is_some()
+                || service_ous.is_some()
+                || (ad_service
+                    && (service_accounts.is_some()
+                        || service_groups.is_some()
+                        || service_shares.is_some()
+                        || service_forwarders.is_some()
+                        || service_allowed_networks.is_some()));
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
-                || service_forwarders.is_some()
+                || (service_forwarders.is_some() && !ad_service)
                 || service_listen.is_some()
                 || service_dns64.is_some();
             let vpn_fields = service_vpn_mode.is_some()
@@ -2854,8 +3280,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 Some(e) => e.kind() == ServiceKind::Fileserver,
                 None => existing_kind == Some(ServiceKind::Fileserver),
             };
-            let files_fields = service_shares.is_some()
-                || (files_service && (service_accounts.is_some() || service_allowed_networks.is_some()));
+            let files_fields = !ad_fields
+                && (service_shares.is_some()
+                    || service_ad_realm.is_some()
+                    || (files_service && (service_accounts.is_some() || service_allowed_networks.is_some())));
             let radius_service = match service_engine {
                 Some(e) => e.kind() == ServiceKind::Radius,
                 None => existing_kind == Some(ServiceKind::Radius),
@@ -2918,7 +3346,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields && !files_fields && !ntp_nets)
+                || (service_allowed_networks.is_some()
+                    && !proxy_fields
+                    && !files_fields
+                    && !ad_fields
+                    && !ntp_nets)
                 || service_sql.is_some();
             // `service_accounts` gäller både e-post och katalog: motorn eller den
             // befintliga tjänsten avgör vilket.
@@ -2926,9 +3358,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 Some(e) => e.kind() == ServiceKind::Ldap,
                 None => existing_kind == Some(ServiceKind::Ldap),
             };
-            let ldap_fields = service_base_dn.is_some()
-                || service_groups.is_some()
-                || (service_accounts.is_some() && ldap_service);
+            let ldap_fields = !ad_fields
+                && (service_base_dn.is_some()
+                    || service_groups.is_some()
+                    || (service_accounts.is_some() && ldap_service));
             let mqtt_service = mqtt_anonymous.is_some()
                 || mqtt_acl.is_some()
                 || mqtt_rules.is_some()
@@ -2938,6 +3371,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 };
             let mail_fields = service_mail_domain.is_some()
                 || (service_accounts.is_some()
+                    && !ad_fields
                     && !ldap_fields
                     && !files_fields
                     && !radius_fields
@@ -3006,6 +3440,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || mail_fields
                 || ldap_fields
                 || files_fields
+                || ad_fields
                 || radius_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
@@ -3015,6 +3450,44 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if ad_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::DomainController
+                {
+                    bail!(
+                        "Domänens fält gäller en domänkontrollant, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!("Domänens fält kan inte sättas i samma ändring som en annan tjänsts fält.");
+                }
+                check_domain(
+                    service_realm.as_deref(),
+                    service_netbios.as_deref(),
+                    service_admin_password.as_deref(),
+                    service_accounts.as_deref(),
+                    service_groups.as_deref(),
+                    service_ous.as_deref(),
+                    service_shares.as_deref(),
+                )?;
+            }
+            for r in [service_ad_realm, ad_realm].into_iter().flatten() {
+                let r = r.trim().to_ascii_lowercase();
+                if !r.is_empty() && !crate::ad::realm_ok(&r) {
+                    bail!("\"{r}\" är inget giltigt domännamn (t.ex. labb.test).");
+                }
+            }
+            if ad_realm.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!("ad_realm gäller en nod med egen namnrymd.");
             }
             if mail_fields {
                 if let Some(e) = service_engine
@@ -3325,6 +3798,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     );
                 }
             }
+            if let Some(e) = eigrp.as_ref().filter(|e| e.asn != 0) {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "EIGRP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if let Err(e) = crate::eigrp::check(e) {
+                    bail!("{e}");
+                }
+            }
             if let Some(list) = &hsrp {
                 if !list.is_empty() && !t.node(id).unwrap().creates_netns() {
                     bail!(
@@ -3427,6 +3911,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Accesspunktens SSID, kanal, lösenord (8 till 63 tecken) eller VLAN går inte att använda."
                     );
                 }
+                if let Some(r) = &a.radius
+                    && ((!r.address.is_empty() && crate::dot1x::address(&r.address).is_none())
+                        || (!r.server.is_empty() && r.server.parse::<std::net::Ipv4Addr>().is_err())
+                        || (!r.secret.is_empty() && !crate::radius::secret_ok(&r.secret)))
+                {
+                    bail!(
+                        "RADIUS behöver accesspunktens adress (t.ex. 10.0.0.251/24), serverns \
+                         IPv4-adress och en hemlighet med bara bokstäver, siffror och . _ -"
+                    );
+                }
             }
             let bgp_fields = bgp_asn.is_some()
                 || bgp_router_id.is_some()
@@ -3497,6 +3991,37 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            let pd_ifaces: Vec<&String> = pd_server
+                .iter()
+                .map(|s| &s.iface)
+                .chain(pd_client.iter().flat_map(|c| c.lans.iter().chain([&c.iface])))
+                .filter(|i| !i.is_empty())
+                .collect();
+            if !pd_ifaces.is_empty() {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "pd_server och pd_client gäller en router med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if pd_ifaces.iter().any(|i| !crate::frr::iface_name_ok(i)) {
+                    bail!("Ogiltigt gränssnittsnamn i pd_server eller pd_client.");
+                }
+            }
+            if let Some(s) = srv6 {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!("srv6 gäller en router med egen namnrymd, inte {}.", kind.label());
+                }
+                if !s.locator.trim().is_empty() && crate::srv6::locator_text(&s.locator).is_none() {
+                    bail!("srv6.locator ska vara ett nät med /48 eller /64, t.ex. fc00:0:1::/48.");
+                }
+                if s.vrfs.iter().any(|v| !crate::frr::iface_name_ok(v)) {
+                    bail!("Ogiltigt VRF-namn i srv6.");
+                }
+                if s.policies.iter().any(|p| !crate::srv6::name_ok(&p.name)) {
+                    bail!("srv6.policies behöver namn med bokstäver, siffror, - eller _.");
+                }
             }
             if let Some(m) = mpls
                 && !m.loopback.is_empty()
@@ -3971,6 +4496,42 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Porten {p} är för låg; välj 1024-65535, eller 0 för standardporten.");
             }
+            if (aws_instance.is_some() || aws_addrs.is_some() || aws_routes.is_some() || aws_port.is_some())
+                && kind != NodeKind::Aws
+            {
+                bail!(
+                    "aws_instance, aws_addrs, aws_routes och aws_port gäller bara en AWS-enhet, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(v) = aws_instance {
+                let opt = |v: &Option<String>| v.as_deref().unwrap_or("").trim().to_string();
+                let (profile, region) = (opt(&v.profile), opt(&v.region));
+                if !crate::aws::valid_instance_id(v.instance_id.trim())
+                    || (!profile.is_empty() && !crate::aws::valid_profile(&profile))
+                    || (!region.is_empty() && !crate::aws::valid_region(&region))
+                {
+                    bail!(
+                        "aws_instance behöver ett instans-id (i-...) och eventuellt giltig profil och region (se natlabb_aws_list_instances)."
+                    );
+                }
+            }
+            if let Some(a) = aws_addrs {
+                for x in a {
+                    check_cidr(x)?;
+                }
+            }
+            if let Some(r) = aws_routes {
+                for x in r {
+                    check_azure_route(x)?;
+                }
+            }
+            if let Some(p) = aws_port
+                && *p != 0
+                && *p < 1024
+            {
+                bail!("Porten {p} är för låg; välj 1024-65535, eller 0 för standardporten.");
+            }
             if let Some(g) = gateway
                 && !g.trim().is_empty()
                 && g.trim().parse::<std::net::IpAddr>().is_err()
@@ -4324,6 +4885,31 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.azure.port = *p;
                 parts.push(format!("port {p}"));
             }
+            if let Some(v) = aws_instance {
+                let opt = |v: &Option<String>| v.as_deref().unwrap_or("").trim().to_string();
+                let (profile, region, id) = (opt(&v.profile), opt(&v.region), v.instance_id.trim());
+                let a = &mut n.aws;
+                if a.profile != profile || a.region != region || a.instance_id != id {
+                    // En annan instans: den gamla anslutningen gäller inte längre.
+                    a.remote_pubkey.clear();
+                    a.public_ip.clear();
+                    a.name.clear();
+                }
+                (a.profile, a.region, a.instance_id) = (profile, region, id.to_string());
+                parts.push(format!("AWS-instans {id}"));
+            }
+            if let Some(a) = aws_addrs {
+                n.aws.addrs = a.iter().map(|x| x.trim().to_string()).collect();
+                parts.push("AWS-instansens adresser".into());
+            }
+            if let Some(r) = aws_routes {
+                n.aws.routes = r.iter().map(|x| x.trim().to_string()).collect();
+                parts.push("AWS-instansens rutter".into());
+            }
+            if let Some(p) = aws_port {
+                n.aws.port = *p;
+                parts.push(format!("port {p}"));
+            }
             if let Some(e) = engine {
                 n.container.engine = *e;
                 parts.push(format!("motor {}", e.label()));
@@ -4425,6 +5011,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("OSPF:s hello-tid {h} s"));
                 }
             }
+            if let Some(e) = eigrp {
+                if e.asn == 0 {
+                    n.ns.eigrp = None;
+                    parts.push("EIGRP av".into());
+                } else {
+                    n.ns.eigrp = Some(e.clone());
+                    n.ns.forwarding = true;
+                    parts.push(format!("EIGRP AS {}", e.asn));
+                }
+            }
             if let Some(list) = hsrp {
                 n.ns.hsrp = list.clone();
                 for g in &mut n.ns.hsrp {
@@ -4506,6 +5102,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         if s.password.is_empty() {
                             s.password = before.map(|x| x.password.clone()).unwrap_or_default();
                         }
+                    }
+                    if let Some(r) = &mut new.radius
+                        && r.secret.is_empty()
+                    {
+                        let before = old.as_ref().and_then(|o| o.radius.as_ref());
+                        r.secret = before.map(|x| x.secret.clone()).unwrap_or_default();
                     }
                     if new.password.is_empty() {
                         new.password = old
@@ -4644,6 +5246,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push("MPLS".into());
                 }
             }
+            if let Some(s) = pd_server {
+                n.ns.pd_server = (!s.iface.is_empty()).then(|| s.clone());
+                n.ns.forwarding |= n.ns.pd_server.is_some();
+                n.ns.disable_ipv6 &= n.ns.pd_server.is_none();
+                parts.push("prefixdelegering (leverantör)".into());
+            }
+            if let Some(c) = pd_client {
+                n.ns.pd_client = (!c.iface.is_empty()).then(|| c.clone());
+                n.ns.forwarding |= n.ns.pd_client.is_some();
+                n.ns.disable_ipv6 &= n.ns.pd_client.is_none();
+                parts.push("prefixdelegering (kund)".into());
+            }
+            if let Some(s) = srv6 {
+                n.ns.forwarding = true;
+                n.ns.disable_ipv6 = false;
+                n.ns.routing.srv6 = Some(s.clone());
+                parts.push("SRv6".into());
+            }
+            if *srv6_off == Some(true) {
+                n.ns.routing.srv6 = None;
+                parts.push("SRv6 av".into());
+            }
             if let Some(b) = bfd {
                 n.ns.routing.bfd = (*b != crate::bfd::Bfd::default()).then_some(*b);
                 parts.push(format!("BFD-tider {} ms", b.timers().0));
@@ -4753,6 +5377,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.forwarding |= !list.is_empty();
                 n.ns.policy = list.clone();
                 parts.push(format!("{} regler", list.len()));
+            }
+            if let Some(r) = ad_realm {
+                n.ns.ad_realm = r.trim().to_ascii_lowercase();
+                parts.push("domänmedlemskapet".into());
             }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
@@ -4880,6 +5508,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || mail_fields
                 || ldap_fields
                 || files_fields
+                || ad_fields
                 || radius_fields
                 || rpki_fields
             {
@@ -5198,11 +5827,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         s.accounts = a.clone();
                         parts.push("användarna".into());
                     }
+                } else if ad_fields {
+                    if s.kind != ServiceKind::DomainController {
+                        s.kind = ServiceKind::DomainController;
+                        s.engine = ServiceEngine::SambaAd;
+                        parts.push("tjänsten blir en domänkontrollant".into());
+                    }
+                    let mut ad = crate::ad::config(s);
+                    if let Some(v) = service_realm {
+                        ad.realm = v.trim().to_ascii_lowercase();
+                        parts.push("domännamnet".into());
+                    }
+                    if let Some(v) = service_netbios {
+                        ad.netbios = v.trim().to_ascii_uppercase();
+                        parts.push("NetBIOS-namnet".into());
+                    }
+                    if let Some(v) = service_admin_password {
+                        ad.admin_password = v.clone();
+                        parts.push("administratörens lösenord".into());
+                    }
+                    if let Some(v) = service_ous {
+                        ad.ous = v.clone();
+                        parts.push("organisationsenheterna".into());
+                    }
+                    s.ad = Some(Box::new(ad));
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                    if let Some(g) = service_groups {
+                        s.groups = g.clone();
+                        parts.push("grupperna".into());
+                    }
+                    if let Some(v) = service_shares {
+                        s.shares = v.clone();
+                        parts.push("utdelningarna".into());
+                    }
+                    if let Some(v) = service_forwarders {
+                        s.forwarders = v.clone();
+                        parts.push("vidarebefordran".into());
+                    }
+                    if let Some(nets) = service_allowed_networks {
+                        s.allowed_networks = nets.clone();
+                        parts.push("tillåtna nät".into());
+                    }
                 } else if files_fields {
                     if s.kind != ServiceKind::Fileserver {
                         s.kind = ServiceKind::Fileserver;
                         s.engine = ServiceEngine::Samba;
                         parts.push("tjänsten blir en filserver".into());
+                    }
+                    if let Some(v) = service_ad_realm {
+                        s.ad_realm = v.trim().to_ascii_lowercase();
+                        parts.push("domänen".into());
                     }
                     if let Some(v) = service_shares {
                         s.shares = v.clone();
@@ -5403,6 +6080,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         }
                     }
                 }
+                parts.extend(
+                    crate::modbus::apply_settings(
+                        n,
+                        zone.as_deref(),
+                        plc.as_ref(),
+                        hmi.as_ref(),
+                        modbus_filter.as_ref(),
+                    )
+                    .map_err(anyhow::Error::msg)?
+                    .into_iter()
+                    .map(String::from),
+                );
                 if let Some(word) = iot_kind.as_deref().map(str::trim) {
                     if word.is_empty() {
                         n.ns.iot = None;
@@ -5508,6 +6197,75 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
 
 /// Kontrollerar en kontolista (brevlådor eller användare). Lösenordet
 /// skrivs aldrig ut i felmeddelandet.
+/// Prövar domänkontrollantens fält innan något ändras.
+fn check_domain(
+    realm: Option<&str>,
+    netbios: Option<&str>,
+    admin: Option<&str>,
+    accounts: Option<&[Account]>,
+    groups: Option<&[LdapGroup]>,
+    ous: Option<&[LdapGroup]>,
+    shares: Option<&[Share]>,
+) -> anyhow::Result<()> {
+    use crate::ad;
+    if let Some(r) = realm.map(|r| r.trim().to_ascii_lowercase())
+        && !r.is_empty()
+        && !ad::realm_ok(&r)
+    {
+        anyhow::bail!("\"{r}\" är inget giltigt domännamn (t.ex. labb.test).");
+    }
+    if let Some(n) = netbios.map(|n| n.trim().to_ascii_uppercase())
+        && !n.is_empty()
+        && !ad::netbios_ok(&n)
+    {
+        anyhow::bail!("NetBIOS-namnet \"{n}\" är inte giltigt (högst 15 tecken: A-Z, 0-9 och -).");
+    }
+    if let Some(p) = admin
+        && !p.is_empty()
+        && let Some(why) = ad::password_problem("administrator", p)
+    {
+        anyhow::bail!("Administratörens lösenord godtas inte av domänen: {why}.");
+    }
+    let accounts = accounts.unwrap_or_default();
+    if accounts.len() > ad::MAX_USERS {
+        anyhow::bail!("Högst {} användare.", ad::MAX_USERS);
+    }
+    for (i, a) in accounts.iter().enumerate() {
+        let name = a.name.trim();
+        if !ad::name_ok(name) {
+            anyhow::bail!("\"{name}\" går inte att använda som användarnamn i en domän.");
+        }
+        if accounts[..i].iter().any(|b| b.name.trim() == name) {
+            anyhow::bail!("Kontot \"{name}\" finns två gånger.");
+        }
+        if !a.password.is_empty()
+            && let Some(why) = ad::password_problem(name, &a.password)
+        {
+            anyhow::bail!("Lösenordet för \"{name}\" godtas inte av domänen: {why}.");
+        }
+    }
+    for (list, max) in [(groups, ad::MAX_GROUPS), (ous, ad::MAX_OUS)] {
+        let list = list.unwrap_or_default();
+        if list.len() > max {
+            anyhow::bail!("Högst {max} grupper eller enheter.");
+        }
+        if let Some(g) = list.iter().find(|g| !ad::name_ok(g.name.trim())) {
+            anyhow::bail!("\"{}\" går inte att använda som namn i en domän.", g.name.trim());
+        }
+    }
+    if let Some(sh) = shares
+        .unwrap_or_default()
+        .iter()
+        .find(|sh| !crate::fileserver::share_ok(sh.name.trim()))
+    {
+        anyhow::bail!(
+            "\"{}\" är inget giltigt utdelningsnamn (gemener, siffror, - och _).",
+            sh.name.trim()
+        );
+    }
+    Ok(())
+}
+
 fn check_accounts(accounts: &[Account]) -> anyhow::Result<()> {
     if accounts.len() > crate::mail::MAX_ACCOUNTS {
         anyhow::bail!("Högst {} konton.", crate::mail::MAX_ACCOUNTS);
@@ -5851,6 +6609,25 @@ pub(crate) fn iface_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Resu
 /// Hittar kabeländen att ändra för `iface` på enheten. För VM och befintliga
 /// gränssnitt (som bara har ett gränssnitt) bor inställningarna på andra änden.
 /// Returnerar (länk, är a-sidan).
+fn cipher_of(name: &str) -> anyhow::Result<crate::macsec::Cipher> {
+    crate::macsec::Cipher::ALL
+        .into_iter()
+        .find(|c| c.name().eq_ignore_ascii_case(name.trim()))
+        .ok_or_else(|| anyhow::anyhow!("Okänt chiffer \"{name}\": gcm-aes-128 eller gcm-aes-256."))
+}
+
+/// Är länkens trådlösa nät skyddat med en delad nyckel (inte Enterprise)?
+fn shared_key_network(t: &Topology, lid: LinkId) -> bool {
+    let Some(l) = t.link(lid) else { return true };
+    let login = l.a.iface.wifi.as_ref().or(l.b.iface.wifi.as_ref());
+    let ssid = login.map_or("", |w| w.ssid.as_str());
+    [l.a.node, l.b.node]
+        .into_iter()
+        .find_map(|n| t.node(n)?.ns.ap.as_ref())
+        .and_then(|c| c.net(ssid))
+        .is_none_or(|n| n.security.shared_key())
+}
+
 pub(crate) fn find_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {
     let n = t.node(node).unwrap();
     let iface = iface.trim();
@@ -5892,7 +6669,7 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
     let row = |k: NodeKind| match k {
         NodeKind::Router | NodeKind::External => 0,
         NodeKind::Switch | NodeKind::OvsSwitch | NodeKind::Host => 1,
-        NodeKind::Pc | NodeKind::Container | NodeKind::Vm | NodeKind::Azure => 2,
+        NodeKind::Pc | NodeKind::Container | NodeKind::Vm | NodeKind::Azure | NodeKind::Aws => 2,
     };
     let base_y = 120.0 + row(kind) as f32 * DY;
     let max_x = t
@@ -6728,6 +7505,29 @@ mod tests {
 
     fn apply(t: &mut Topology, v: serde_json::Value) -> anyhow::Result<String> {
         apply_edit(t, &ed(v))
+    }
+
+    #[test]
+    fn domanens_falt_satts_och_felaktiga_nekas() {
+        let mut t = Topology::default();
+        t.add_appliance(Appliance::Domankontrollant, [0.0, 0.0]);
+        let name = t.nodes[0].name.clone();
+        let set = |t: &mut Topology, key: &str, value: &str| {
+            apply(t, json!({"op": "set_device", "name": name.clone(), key: value}))
+        };
+        set(&mut t, "service_realm", "skolan.test").unwrap();
+        set(&mut t, "service_admin_password", "Hemligt-2027").unwrap();
+        for (key, value) in [
+            ("service_realm", "skolan"),
+            ("service_realm", "x.test\nrm"),
+            ("service_netbios", "två ord"),
+            ("service_admin_password", "kort"),
+        ] {
+            assert!(set(&mut t, key, value).is_err(), "{key} {value}");
+        }
+        let s = &node(&t, &name).ns.services[0];
+        assert_eq!(crate::ad::realm(s), "skolan.test");
+        assert_eq!(crate::ad::admin_password(s), "Hemligt-2027");
     }
 
     fn node<'a>(t: &'a Topology, name: &str) -> &'a crate::model::Node {
@@ -8770,7 +9570,7 @@ mod tests {
         apply(&mut t, json!({"op": "auto_address"})).unwrap();
         apply(&mut t, json!({"op": "clear"})).unwrap();
         assert!(t.nodes.is_empty() && t.links.is_empty());
-        assert_eq!(NodeKind::ALL.len(), 9);
+        assert_eq!(NodeKind::ALL.len(), 10);
     }
 
     #[test]

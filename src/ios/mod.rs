@@ -19,6 +19,7 @@ mod aaa;
 mod acl;
 mod config;
 pub mod ifname;
+mod macsec;
 mod routemap;
 mod running;
 mod show;
@@ -131,6 +132,7 @@ pub enum Mode {
     Ospf,
     Bgp(u32),
     Rip,
+    Eigrp,
     /// DHCP-poolens namn.
     Dhcp(String),
     Vrf(String),
@@ -149,6 +151,12 @@ pub enum Mode {
     RadiusServer(String),
     /// `aaa group server ...`.
     AaaGroup(String),
+    /// `key chain NAMN macsec`.
+    KeyChain(String),
+    /// `key CKN` i en nyckelkedja (kedjans namn).
+    Key(String),
+    /// `mka policy NAMN`.
+    MkaPolicy(String),
 }
 
 impl Mode {
@@ -164,6 +172,7 @@ impl Mode {
             Mode::Ospf => mode::OSPF,
             Mode::Bgp(_) => mode::BGP,
             Mode::Rip => mode::RIP,
+            Mode::Eigrp => mode::EIGRP,
             Mode::Dhcp(_) => mode::DHCP,
             Mode::Vrf(_) => mode::VRF,
             Mode::Line => mode::LINE,
@@ -172,6 +181,8 @@ impl Mode {
             Mode::PubkeyUser(_) | Mode::KeyString(_) => mode::CHAINUSER,
             Mode::TacacsServer(_) | Mode::RadiusServer(_) => mode::SERVER,
             Mode::AaaGroup(_) => mode::GROUP,
+            Mode::KeyChain(_) | Mode::Key(_) => mode::KEYCHAIN,
+            Mode::MkaPolicy(_) => mode::MKA,
         }
     }
 
@@ -190,7 +201,7 @@ impl Mode {
             Mode::Vlan(_) => "(config-vlan)#",
             Mode::Svi(_) => "(config-if)#",
             Mode::RouteMap(..) => "(config-route-map)#",
-            Mode::Ospf | Mode::Bgp(_) | Mode::Rip => "(config-router)#",
+            Mode::Ospf | Mode::Bgp(_) | Mode::Rip | Mode::Eigrp => "(config-router)#",
             Mode::Dhcp(_) => "(dhcp-config)#",
             Mode::Vrf(_) => "(config-vrf)#",
             Mode::Line => "(config-line)#",
@@ -203,6 +214,9 @@ impl Mode {
             Mode::TacacsServer(_) => "(config-server-tacacs)#",
             Mode::RadiusServer(_) => "(config-radius-server)#",
             Mode::AaaGroup(_) => "(config-sg)#",
+            Mode::KeyChain(_) => "(config-keychain)#",
+            Mode::Key(_) => "(config-keychain-key)#",
+            Mode::MkaPolicy(_) => "(config-mka-policy)#",
         }
     }
 }

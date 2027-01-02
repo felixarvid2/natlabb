@@ -443,7 +443,7 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
                 format!("{}: datorn finns inte i listan.", n.name),
             );
         }
-        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure) {
+        if n.kind == NodeKind::Vm || n.kind.is_cloud() {
             problem(
                 out,
                 Error,
@@ -465,6 +465,21 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
                 Some(n.id),
                 None,
                 format!("{}: IoT-nät går inte när labbet ligger på flera datorer.", n.name),
+            );
+        }
+    }
+    // Styrnätet läses och skrivs bara på den här datorn.
+    for n in &t.nodes {
+        if crate::modbus::on_node(n) {
+            problem(
+                out,
+                Error,
+                Some(n.id),
+                None,
+                format!(
+                    "{}: industrinät går inte när labbet ligger på flera datorer.",
+                    n.name
+                ),
             );
         }
     }

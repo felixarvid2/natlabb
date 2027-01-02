@@ -195,6 +195,7 @@ fn gasten_kan_inte_bygga_och_far_sitt_eget_tillbaka() {
         Cmd::Datorer,
         Cmd::Containrar,
         Cmd::Azure,
+        Cmd::Aws,
         Cmd::KopplaAi,
         Cmd::Assistent,
     ] {

@@ -425,6 +425,7 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::mail::is_mail(s)
         || crate::ldap::is_ldap(s)
         || crate::fileserver::is_files(s)
+        || crate::ad::is_ad(s)
         || crate::radius::is_radius(s)
         || s.kind == ServiceKind::Pbx
         || s.kind == ServiceKind::Mqtt
@@ -552,6 +553,7 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::mail::is_mail(s)
         || crate::radius::is_radius(s)
         || crate::fileserver::is_files(s)
+        || crate::ad::is_ad(s)
         || s.kind == ServiceKind::Pbx
         || s.kind == ServiceKind::Mqtt
     {
@@ -599,6 +601,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::mail::installed()
     } else if e == ServiceEngine::Slapd {
         crate::ldap::installed()
+    } else if e == ServiceEngine::SambaAd {
+        crate::ad::installed()
     } else if matches!(e, ServiceEngine::Samba | ServiceEngine::Ganesha) {
         crate::fileserver::installed(e)
     } else if e == ServiceEngine::Freeradius {
@@ -674,6 +678,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::fileserver::is_files(s) {
         return crate::fileserver::start_argv(n, index);
+    }
+    if crate::ad::is_ad(s) {
+        return crate::ad::start_argv(n, index);
     }
     if crate::radius::is_radius(s) {
         return crate::radius::start_argv(n, index);
@@ -798,6 +805,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     }
     if crate::fileserver::is_files(s) {
         return crate::fileserver::log_paths(s.engine, &p.dir);
+    }
+    if crate::ad::is_ad(s) {
+        return crate::ad::log_paths(&p.dir);
     }
     if crate::radius::is_radius(s) {
         return crate::radius::log_paths(&p.dir);
@@ -984,9 +994,26 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Styrenheten, panelen och Modbusfiltret också.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::modbus::device::start_script()
+        && *name == crate::modbus::device::START_NAME
+        && crate::modbus::device::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     // Filserverns startskript skriver pid-filen i tjänstekatalogen.
     if let ["sh", "-c", script, name, dir, ..] = argv
         && crate::fileserver::start_engine(script, name).is_some()
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Domänkontrollantens och domänfilserverns startskript skriver pid-filen
+    // i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && ((*script == crate::ad::start_script() && *name == crate::ad::START_NAME)
+            || (*script == crate::ad::member_start_script() && *name == crate::ad::MEMBER_START_NAME))
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -1224,12 +1251,35 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     {
         return Some(format!("startar IoT-enheten på {ns}"));
     }
+    if let ["sh", "-c", script, name, _, _, role] = &a[4..]
+        && *script == crate::modbus::device::start_script()
+        && *name == crate::modbus::device::START_NAME
+    {
+        return Some(match *role {
+            "plc" => format!("startar styrenheten på {ns}"),
+            "hmi" => format!("startar operatörspanelen på {ns}"),
+            _ => format!("startar Modbusfiltret på {ns}"),
+        });
+    }
     // Filservern startar med ett fast skript per motor.
     if let ["sh", "-c", script, name, ..] = &a[4..]
         && let Some(e) = crate::fileserver::start_engine(script, name)
     {
         let kind = ServiceKind::Fileserver;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // Domänkontrollanten och filservern i domänen.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::ad::start_script()
+        && *name == crate::ad::START_NAME
+    {
+        return Some(format!("startar domänkontrollanten (Samba AD) på {ns}"));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::ad::member_start_script()
+        && *name == crate::ad::MEMBER_START_NAME
+    {
+        return Some(format!("går med i domänen och startar filservern på {ns}"));
     }
     // IDS/IPS startar också med ett fast skript, som tar programmet och läget.
     if let ["sh", "-c", script, name, _, prog, ..] = &a[4..]

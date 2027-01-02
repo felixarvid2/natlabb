@@ -105,6 +105,13 @@ pub fn sources(n: &Node) -> Vec<(String, String)> {
             "/var/log/node/portal/portal.log".to_string(),
         ));
     }
+    // Det Modbusfiltret nekar.
+    if n.ns.modbus_filter.is_some() {
+        out.push((
+            "modbusfilter".to_string(),
+            "/var/log/node/modbus-filter/modbus.log".to_string(),
+        ));
+    }
     for (i, s) in n.ns.services.iter().enumerate() {
         if is_syslog(s) {
             continue;

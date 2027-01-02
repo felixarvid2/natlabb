@@ -92,6 +92,9 @@ pub struct Routing {
     /// MPLS med LDP och L3VPN. Se `crate::mpls`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpls: Option<crate::mpls::Mpls>,
+    /// SRv6: Segment Routing över IPv6, utan FRR. Se `crate::srv6`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srv6: Option<crate::srv6::Srv6>,
     /// BFD-tiderna för routern. BFD slås på per gränssnitt och granne, se
     /// `crate::bfd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,7 +115,15 @@ impl Routing {
             && self.evpn.is_none()
             && self.pim.is_none()
             && self.mpls.is_none()
+            && self.srv6.is_none()
             && !self.has_vrf()
+    }
+
+    /// Behövs FRR? SRv6 ensamt läggs direkt i kärnan.
+    pub fn uses_frr(&self) -> bool {
+        let mut other = self.clone();
+        other.srv6 = None;
+        !other.is_empty()
     }
 
     /// Körs OSPF eller BGP i någon VRF?
@@ -331,7 +342,7 @@ pub fn area_of(s: &str) -> Option<Ipv4Addr> {
 
 /// Kör noden någon routingdemon (även `nhrpd` för DMVPN)?
 pub fn enabled(n: &Node) -> bool {
-    n.creates_netns() && (!n.ns.routing.is_empty() || n.ns.dmvpn.is_some())
+    n.creates_netns() && (n.ns.routing.uses_frr() || n.ns.dmvpn.is_some())
 }
 
 /// Nodens gränssnitt (även VLAN-undergränssnitt) med sina adresser.
@@ -1666,7 +1677,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     let mut passive: Vec<(NodeId, Net, String)> = Vec::new();
     let segments = segments(t);
     for n in &t.nodes {
-        if n.ns.routing.is_empty() {
+        if !n.ns.routing.uses_frr() {
             continue;
         }
         let name = &n.name;

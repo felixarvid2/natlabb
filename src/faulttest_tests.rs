@@ -38,6 +38,7 @@ fn felen_gar_att_skriva_och_lasa() {
     for id in [
         "vrrp",
         "hsrp",
+        "eigrp",
         "stp",
         "ospf",
         "mlag",
@@ -134,6 +135,18 @@ fn kommandona_for_varje_slags_fel() {
     assert_eq!(c.restore[0].last().unwrap(), "eth0");
     assert!(c.restore[0].contains(&"10.50.0.254/24".to_string()));
     assert_eq!(c.restore[1], in_ns("r1", vrrp::start_argv("r1")));
+
+    let t = template("eigrp");
+    for (spec, action) in [("stoppa r1:eigrp", "stop"), ("krascha r1:eigrp", "crash")] {
+        let f = parse_fault(&t, spec).unwrap();
+        let c = commands(&t, &opts(), &[f], &all_up(&t)).unwrap();
+        assert!(
+            c.fault[0].join(" ").contains(&format!("eigrp-vakt {action} ")),
+            "{:?}",
+            c.fault
+        );
+        assert_eq!(c.restore, [in_ns("r1", crate::eigrp::start_argv("r1"))]);
+    }
 
     let t = template("hsrp");
     for (spec, action) in [("stoppa r1:hsrp", "stop"), ("krascha r1:hsrp", "crash")] {

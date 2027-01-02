@@ -30,6 +30,8 @@ use crate::validate::{self, Problem};
 #[path = "../ai_feat.rs"]
 mod ai_feat;
 mod alarms;
+#[path = "../aws_feat.rs"]
+mod aws_feat;
 #[path = "../azure_feat.rs"]
 mod azure_feat;
 #[path = "../capture_feat.rs"]
@@ -58,6 +60,8 @@ mod live_feat;
 mod matvarden_feat;
 #[path = "../mcast_win.rs"]
 mod mcast_win;
+#[path = "../modbus_feat.rs"]
+mod modbus_feat;
 #[path = "../netbox_feat.rs"]
 mod netbox_feat;
 #[path = "../portal_feat.rs"]
@@ -207,6 +211,8 @@ impl eframe::App for App {
                     let data_lab = self.journal_key();
                     let info = InspectorInfo {
                         ssh_ports: &self.ssh.served.ports,
+                        rest_ports: &self.ssh.served.rest_ports,
+                        gnmi_ports: &self.ssh.served.gnmi_ports,
                         guest: self.samtid_guest(),
                         data_lab: &data_lab,
                         k8s: &self.k8s.status,
@@ -216,6 +222,7 @@ impl eframe::App for App {
                         problems: &self.problems,
                         reads: &self.live.out,
                         az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
+                        aws: aws_feat::aws_ui(&self.aw.win),
                         vm: inspector::VmUi {
                             downloads: &self.feat.dl_view,
                             running: &self.feat.run_set,
@@ -325,6 +332,7 @@ impl eframe::App for App {
         self.feat_tick(&ctx);
         if !guest {
             self.az_tick(&ctx);
+            self.aws_tick(&ctx);
             self.alarm_tick();
             self.live_tick(&ctx);
         }
@@ -345,10 +353,13 @@ impl eframe::App for App {
         self.metrics_windows(&ctx);
         self.grafana_tick(&ctx);
         self.iot_windows(&ctx);
+        self.modbus_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
+        self.aws_help_window(&ctx);
+        self.aws_window(&ctx);
         if !guest {
             self.ct_windows(&ctx);
             self.k8s_tick(&ctx);

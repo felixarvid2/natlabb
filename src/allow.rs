@@ -373,6 +373,20 @@ fn apply_pid_ok(p: &str) -> bool {
     run_path_ok(p) && p.ends_with(".apply.pid")
 }
 
+/// En fil direkt i en tjänstekatalog för prefixdelegering.
+fn pd_file_ok(p: &str) -> bool {
+    p.rsplit_once('/').is_some_and(|(dir, name)| {
+        crate::pd::dir_ok(dir) && matches!(name, "ra.pid" | "ra.leases" | "ra.log")
+    })
+}
+
+/// Pid-filerna som prefixdelegeringens stopp får läsa.
+fn pd_pid_ok(dir: &str, f: &str) -> bool {
+    f.strip_prefix(dir)
+        .is_some_and(|r| matches!(r, "/kea.pid" | "/routes.pid" | "/helper.pid" | "/ra.pid"))
+        || (crate::dhclient::path_ok(f, ".pid") && f.ends_with(".pd.pid"))
+}
+
 /// En pid-fil som `pkill -F` och tjänsterna får röra.
 fn pid_path_ok(p: &str) -> bool {
     (run_path_ok(p)
@@ -380,7 +394,8 @@ fn pid_path_ok(p: &str) -> bool {
         || crate::services::path_ok(p)
         || crate::services::bind_path_ok(p)
         || p.strip_suffix("/service.pid")
-            .is_some_and(crate::kryptdns::dir_ok))
+            .is_some_and(crate::kryptdns::dir_ok)
+        || pd_file_ok(p))
         && p.ends_with(".pid")
 }
 
@@ -512,6 +527,19 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 _ => Err("iot-agent tar device, motor eller send med ett ämne och ett kommando".into()),
             };
         }
+        // Modbus: ett enda anrop från en nods namnrymd (panelens skrivningar
+        // och kommandoraden). Servrarna startas bara av det fasta skriptet.
+        if let [_, c, op, rest @ ..] = argv
+            && c == crate::modbus::agent::COMMAND
+        {
+            need_ns(ctx, "Modbus-anropet")?;
+            let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+            return if op == "request" && crate::modbus::agent::parse_request(&args).is_some() {
+                Ok(())
+            } else {
+                Err("modbus-agent tar bara request med adress, port, unit id, tabell, register, las eller skriv och värde".into())
+            };
+        }
         // IP-telefonen: agenten i telefonens namnrymd tar inga argument, och
         // talet skrivs bara i en telefonkatalog.
         if let [_, c, rest @ ..] = argv
@@ -636,6 +664,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Ok(())
             } else {
                 Err("flödesprogrammen tar bara planens argument".into())
+            };
+        }
+        if argv.get(1).is_some_and(|c| c == crate::eigrp::COMMAND) {
+            // Tjänsten körs alltid i en nods namnrymd: den tar bort rutter
+            // med `proto eigrp` där.
+            return if crate::eigrp::args_ok(&argv[2..]) && ctx.in_ns {
+                Ok(())
+            } else {
+                Err("EIGRP-tjänsten tar bara planens argument".into())
             };
         }
         if argv.get(1).is_some_and(|c| c == crate::hsrp::COMMAND) {
@@ -776,6 +813,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::pppoe::RUN_DIR
                     || d == crate::nat64::RUN_DIR
                     || d == crate::wifi::RUN_DIR
+                    || d == crate::ad::CLIENT_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
@@ -809,7 +847,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             [p] if run_path_ok(p)
                 || crate::services::path_ok(p)
                 || crate::services::bind_path_ok(p)
-                || p.strip_suffix("/state.json").is_some_and(crate::hsrp::dir_ok) =>
+                || p.strip_suffix("/state.json").is_some_and(crate::hsrp::dir_ok)
+                || p.strip_suffix("/state.json").is_some_and(crate::eigrp::dir_ok) =>
             {
                 Ok(())
             }
@@ -929,6 +968,7 @@ const LINK_TYPES: &[&str] = &[
     "bridge_slave",
     "bond_slave",
     "gre",
+    "macsec",
 ];
 
 fn ip(ctx: Ctx, args: &[String]) -> R {
@@ -963,6 +1003,15 @@ fn ip(ctx: Ctx, args: &[String]) -> R {
         "neigh" | "neighbor" | "neighbour" | "n" | "nei" | "neig" => ip_neigh(ctx, rest),
         "tuntap" | "tap" => ip_tuntap(ctx, rest),
         "rule" => ip_rule(ctx, rest),
+        // Avsändaren på SRv6:s yttre huvud.
+        "sr" => match rest {
+            [t, s, a]
+                if ctx.in_ns && t == "tunsrc" && s == "set" && a.parse::<std::net::Ipv6Addr>().is_ok() =>
+            {
+                Ok(())
+            }
+            _ => Err("ip sr får bara sätta tunsrc till en IPv6-adress i en namnrymd".into()),
+        },
         other => Err(format!("ip {} är inte tillåtet", short(other))),
     }
 }
@@ -1318,6 +1367,9 @@ fn ip_route(ctx: Ctx, args: &[String]) -> R {
         return Ok(());
     }
     // Datorns egen namnrymd.
+    if rest.iter().any(|t| t == "seg6" || t == "seg6local") {
+        return Err("SRv6-rutter får bara läggas i en namnrymd".into());
+    }
     if let Some(t) = rest.iter().find(|t| is_default_dest(t)) {
         return Err(format!(
             "ip route {verb} {t} i datorns namnrymd skulle ändra standardrutten; kör det inuti en namnrymd"
@@ -1985,6 +2037,10 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
         if let Some(rest) = k.strip_prefix("net/ipv6/conf/") {
             match rest.split_once('/') {
                 Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
+                // SRv6: ta emot segmentlistor, av eller på.
+                Some((ifc, "seg6_enabled")) if ctx.in_ns && name_ok(ifc) && matches!(v, "0" | "1") => {
+                    continue;
+                }
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
         }
@@ -1999,6 +2055,10 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
                 }
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
+        }
+        // SRv6:s End.DT46 kräver strikt VRF-läge, bara i en namnrymd.
+        if ctx.in_ns && k == "net.vrf.strict_mode" && v == "1" {
+            continue;
         }
         // MPLS: bara antalet etiketter och indata på ett kort, i en namnrymd.
         if k.starts_with("net/mpls/") || k.starts_with("net.mpls.") {
@@ -2364,7 +2424,7 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
                 return Err("dnsmasq --conf-file får bara vara /dev/null".into());
             }
             "user" | "group" if v != "root" => return Err(format!("dnsmasq --{k} får bara vara root")),
-            "pid-file" | "dhcp-leasefile" | "log-facility" if !run_path_ok(v) => {
+            "pid-file" | "dhcp-leasefile" | "log-facility" if !run_path_ok(v) && !pd_file_ok(v) => {
                 return Err(format!("dnsmasq --{k} måste peka under /run/natlabb/dhcp"));
             }
             "port" => need_num("Porten", v)?,
@@ -2411,7 +2471,7 @@ fn dhclient(args: &[String]) -> R {
     let mut ifaces = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-4" | "-6" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
+            "-4" | "-6" | "-P" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
             flag @ ("-pf" | "-lf") => {
                 let v = args.get(i + 1).ok_or("saknar fil")?;
                 let ext = if flag == "-pf" { ".pid" } else { ".leases" };
@@ -2618,6 +2678,19 @@ fn dot1x_log_ok(p: &str) -> bool {
         || (crate::dot1x::dir_ok(dir, 'c') && file.strip_suffix(".log").is_some_and(crate::dot1x::iface_ok))
 }
 
+/// En dators mapp för Kerberos-filer: ett enda ofarligt namn under
+/// `crate::ad::CLIENT_DIR`.
+fn ad_client_dir_ok(d: &str) -> bool {
+    d.strip_prefix(crate::ad::CLIENT_DIR)
+        .and_then(|r| r.strip_prefix('/'))
+        .is_some_and(|n| {
+            !n.is_empty()
+                && !n.starts_with(['-', '.'])
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
 fn rm(args: &[String]) -> R {
     let dir = crate::dhcp::RUN_DIR;
     let svc = crate::services::RUN_DIR;
@@ -2627,13 +2700,16 @@ fn rm(args: &[String]) -> R {
         // och `bind_path_ok` nekar `..`, så inget utanför Nätlabbs mappar träffas.
         [f, d]
             if f == "-rf"
-                && (d == dir
+                && (crate::pd::dir_ok(d)
+                    || d == dir
                     || d == svc
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::frr::RUN_DIR
                     || crate::frr::dir_ok(d)
                     || d == crate::vrrp::RUN_DIR
                     || crate::vrrp::dir_ok(d)
+                    || d == crate::eigrp::RUN_DIR
+                    || crate::eigrp::dir_ok(d)
                     || d == crate::hsrp::RUN_DIR
                     || crate::hsrp::dir_ok(d)
                     || d == crate::wan::RUN_DIR
@@ -2645,6 +2721,8 @@ fn rm(args: &[String]) -> R {
                     || crate::nat64::dir_ok(d)
                     || d == crate::wifi::RUN_DIR
                     || crate::wifi::dir_ok(d)
+                    || d == crate::macsec::RUN_DIR
+                    || crate::macsec::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::kryptdns::dir_ok(d)
@@ -2652,6 +2730,7 @@ fn rm(args: &[String]) -> R {
                     || d == crate::zerotrust::CLIENT_DIR
                     || crate::pxe::node_dir_ok(d)
                     || netns_ssl_ok(d)
+                    || ad_client_dir_ok(d)
                     || crate::portsecurity::path_ok(d)
                     || crate::dot1x::dir_ok(d, 's')
                     || crate::dot1x::dir_ok(d, 'c')) =>
@@ -3099,6 +3178,12 @@ enum Script {
     MailStart,
     LdapSetup,
     LdapStart,
+    AdSetup,
+    AdStart,
+    AdClient,
+    AdMemberSetup,
+    AdMemberStart,
+    AdLogin,
     RadiusSetup,
     TacacsSetup,
     RadiusStart,
@@ -3114,6 +3199,8 @@ enum Script {
     PortalStart,
     IotStart,
     IotSend,
+    ModbusSetup,
+    ModbusStart,
     Dot1xSwitchSetup,
     Dot1xDir(&'static str),
     Dot1xClientSetup,
@@ -3125,6 +3212,7 @@ enum Script {
     FrrStop,
     FrrShow,
     VrrpSetup,
+    EigrpSetup,
     HsrpSetup,
     VrrpStart,
     VrrpStop,
@@ -3134,6 +3222,11 @@ enum Script {
     PppoeClient,
     PppoeStop,
     PppoeShow,
+    Srv6Show,
+    PdServer,
+    PdClient,
+    PdStop,
+    PdShow,
     Nat64Start,
     Nat64Stop,
     Nat64Show,
@@ -3145,6 +3238,12 @@ enum Script {
     WifiSta,
     WifiStop,
     WifiShow,
+    MacsecSetup,
+    MacsecStart,
+    MacsecApply,
+    MacsecWait,
+    MacsecStop,
+    MacsecShow,
     WifiStaRoam,
     WifiRoam,
     Pcap,
@@ -3195,6 +3294,7 @@ fn scripts() -> &'static [(String, Script)] {
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
         add(crate::dhclient::apply_argv("n", "eth0", false), Script::DhcpApply);
         add(crate::dhclient::stop_argv("n", "eth0", false), Script::DhcpStop);
+        add(crate::pd::client_argv("n", &Default::default()), Script::PdClient);
         add(
             ["sh", "-c", crate::services::setup_script()]
                 .map(String::from)
@@ -3484,6 +3584,16 @@ fn scripts() -> &'static [(String, Script)] {
             Script::LdapStart,
         );
         add(crate::svcdata::list_argv(), Script::Data);
+        for (script, kind) in [
+            (crate::ad::setup_script(), Script::AdSetup),
+            (crate::ad::start_script(), Script::AdStart),
+            (crate::ad::client_script(), Script::AdClient),
+            (crate::ad::member_setup_script(), Script::AdMemberSetup),
+            (crate::ad::member_start_script(), Script::AdMemberStart),
+            (crate::ad::login_script(), Script::AdLogin),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::fileserver::setup_script()]
                 .map(String::from)
@@ -3503,6 +3613,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::iot::broker::send_script(), Script::IotSend),
             (crate::iot::device::setup_script(), Script::IotSetup),
             (crate::iot::device::start_script(), Script::IotStart),
+            (crate::modbus::device::setup_script(), Script::ModbusSetup),
+            (crate::modbus::device::start_script(), Script::ModbusStart),
             (crate::gastportal::setup_script(), Script::PortalSetup),
             (crate::gastportal::start_script(), Script::PortalStart),
             (crate::radius::start_script(), Script::RadiusStart),
@@ -3555,12 +3667,17 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::bfd::show_script(), Script::FrrShow),
             (crate::mpls::show_script(), Script::FrrShow),
             (crate::sr::show_script(), Script::FrrShow),
+            (crate::srv6::show_script(), Script::Srv6Show),
+            (crate::pd::server_script(), Script::PdServer),
+            (crate::pd::stop_script(), Script::PdStop),
+            (crate::pd::show_script(), Script::PdShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
             (crate::dmvpn::nhrp_script(), Script::FrrShow),
             (crate::dmvpn::dmvpn_script(), Script::FrrShow),
             (crate::dmvpn::nhrp6_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
+            (crate::eigrp::setup_script(), Script::EigrpSetup),
             (crate::hsrp::setup_script(), Script::HsrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -3581,6 +3698,12 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::wifi::sta_script(), Script::WifiSta),
             (crate::wifi::stop_script(), Script::WifiStop),
             (crate::wifi::show_script(), Script::WifiShow),
+            (crate::macsec::setup_script(), Script::MacsecSetup),
+            (crate::macsec::start_script(), Script::MacsecStart),
+            (crate::macsec::apply_script(), Script::MacsecApply),
+            (crate::macsec::wait_script(), Script::MacsecWait),
+            (crate::macsec::stop_script(), Script::MacsecStop),
+            (crate::macsec::show_script(), Script::MacsecShow),
             (crate::wifi_roam::start_script(), Script::WifiStaRoam),
             (crate::wifi_roam::roam_script(), Script::WifiRoam),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
@@ -4366,6 +4489,64 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
         },
+        Script::AdSetup => {
+            let [n, dir, data, _name, pairs @ ..] = rest else {
+                return Err(
+                    "domänskriptet tar katalog, datamapp, namn och par av filnamn och innehåll".into(),
+                );
+            };
+            if n != crate::ad::SETUP_NAME
+                || !crate::services::dir_ok(dir)
+                || !crate::svcdata::dir_ok(data)
+                || !data.ends_with("/ad")
+                || pairs.len() % 2 != 0
+            {
+                return Err("domänskriptet tar en tjänstekatalog, en domänmapp och par".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::ad::file_ok(&pair[0]) {
+                    return Err(format!("domänskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::AdStart => match rest {
+            [n, dir] if n == crate::ad::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("domänkontrollantens startskript tar en tjänstekatalog".into()),
+        },
+        Script::AdClient => match rest {
+            [n, dir, conf] if n == crate::ad::CLIENT_NAME && ad_client_dir_ok(dir) => base64_ok(conf),
+            _ => Err("domänklientens skript tar datorns mapp och en fil".into()),
+        },
+        Script::AdMemberSetup => match rest {
+            [n, dir, krb5, resolv, join]
+                if n == crate::ad::MEMBER_SETUP_NAME && crate::services::dir_ok(dir) =>
+            {
+                base64_ok(krb5)?;
+                base64_ok(resolv)?;
+                base64_ok(join)
+            }
+            _ => Err("domänfilserverns skript tar en tjänstekatalog och tre filer".into()),
+        },
+        Script::AdMemberStart => match rest {
+            [n, dir] if n == crate::ad::MEMBER_START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("domänfilserverns startskript tar en tjänstekatalog".into()),
+        },
+        Script::AdLogin => match rest {
+            [n, dir, user, realm, server, password]
+                if n == crate::ad::LOGIN_NAME
+                    && ad_client_dir_ok(dir)
+                    && (crate::ad::name_ok(user) || user == "administrator")
+                    && crate::ad::realm_ok(&realm.to_ascii_lowercase())
+                    && server
+                        .strip_suffix(&format!(".{}", realm.to_ascii_lowercase()))
+                        .is_some_and(|h| h == crate::ad::host_name(h)) =>
+            {
+                base64_ok(password)
+            }
+            _ => Err("inloggningsprovet tar datorns mapp, användare, domän, server och lösenord".into()),
+        },
         Script::PbxSetup => {
             let [n, dir, pairs @ ..] = rest else {
                 return Err("växelns skript tar katalog och par av filnamn och innehåll".into());
@@ -4441,6 +4622,27 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IoT-startskriptet tar en enhetskatalog och programmet".into()),
+        },
+        Script::ModbusSetup => match rest {
+            [n, dir, config]
+                if n == crate::modbus::device::SETUP_NAME && crate::modbus::device::dir_ok(dir) =>
+            {
+                base64_ok(config)
+            }
+            _ => Err("Modbus-skriptet tar en rollkatalog och en fil".into()),
+        },
+        Script::ModbusStart => match rest {
+            [n, dir, exe, role]
+                if n == crate::modbus::device::START_NAME
+                    && crate::modbus::device::dir_ok(dir)
+                    && *exe == crate::rstpd::exe()
+                    && crate::modbus::device::Role::ALL.iter().any(|r| {
+                        r.word() == role.as_str() && dir.ends_with(&format!("/modbus-{}", r.word()))
+                    }) =>
+            {
+                need_ns(ctx, "Modbus")
+            }
+            _ => Err("Modbus-startskriptet tar en rollkatalog, programmet och rollen".into()),
         },
         Script::PortalSetup => match rest {
             [n, dir, config] if n == crate::gastportal::SETUP_NAME && crate::gastportal::dir_ok(dir) => {
@@ -4881,6 +5083,10 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("keepalived-skriptet tar nodens katalog och konfigurationen".into()),
         },
+        Script::EigrpSetup => match rest {
+            [n, dir, conf] if n == crate::eigrp::SETUP_NAME && crate::eigrp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("EIGRP-skriptet tar nodens katalog och konfigurationen".into()),
+        },
         Script::HsrpSetup => match rest {
             [n, dir, conf] if n == crate::hsrp::SETUP_NAME && crate::hsrp::dir_ok(dir) => base64_ok(conf),
             _ => Err("HSRP-skriptet tar nodens katalog och konfigurationen".into()),
@@ -4998,6 +5204,60 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::PdServer => {
+            need_ns(ctx, "Prefixdelegeringen")?;
+            match rest {
+                [n, dir, iface, config]
+                    if n == crate::pd::SERVER_NAME
+                        && crate::pd::dir_ok(dir)
+                        && config
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("prefixservern tar katalog, gränssnitt och konfiguration".into()),
+            }
+        }
+        Script::PdClient => {
+            need_ns(ctx, "Prefixdelegeringen")?;
+            match rest {
+                [n, dir, lease, lans @ ..]
+                    if n == crate::pd::CLIENT_NAME
+                        && crate::pd::dir_ok(dir)
+                        && crate::dhclient::path_ok(lease, ".leases")
+                        && !lans.is_empty() =>
+                {
+                    lans.iter().try_for_each(|l| need_name("Gränssnittet", l))
+                }
+                _ => Err("prefixklienten tar katalog, lånefil och LAN-portar".into()),
+            }
+        }
+        Script::PdStop => match rest {
+            [n, dir, files @ ..]
+                if n == crate::pd::STOP_NAME
+                    && crate::pd::dir_ok(dir)
+                    && !files.is_empty()
+                    && files.iter().all(|f| pd_pid_ok(dir, f)) =>
+            {
+                Ok(())
+            }
+            _ => Err("prefixstoppet tar bara Nätlabbs egna pid-filer".into()),
+        },
+        Script::PdShow => {
+            need_ns(ctx, "Läsningen av prefixdelegeringen")?;
+            match rest {
+                [n, dir] if n == crate::pd::SHOW_NAME && crate::pd::dir_ok(dir) => Ok(()),
+                _ => Err("läsningen tar bara tjänstekatalogen".into()),
+            }
+        }
+        Script::Srv6Show => {
+            need_ns(ctx, "SRv6-läsningen")?;
+            match rest {
+                [n] if n == crate::srv6::SHOW_NAME => Ok(()),
+                _ => Err("SRv6-läsningen tar inga argument".into()),
+            }
+        }
         Script::PppoeServer => {
             need_ns(ctx, "PPPoE-serverns startskript")?;
             match rest {
@@ -5095,6 +5355,15 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             {
                 base64_ok(data)
             }
+            [n, dir, file, data]
+                if n == crate::wifi::SETUP_NAME
+                    && crate::wifi::dir_ok(dir)
+                    && matches!(file.as_str(), "vlan0" | "vlan1" | "vlan2" | "vlan3")
+                    && crate::services::unbase64(data)
+                        .is_some_and(|t| crate::wifi_enterprise::vlan_file_ok(&t)) =>
+            {
+                base64_ok(data)
+            }
             _ => Err("det trådlösa skriptet tar nodens katalog, filnamn och innehåll".into()),
         },
         // Radiokorten flyttas och får gränssnitt bara inne i en namnrymd;
@@ -5131,6 +5400,69 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 _ => Err("startskriptet tar nodens katalog och gränssnittet".into()),
             }
         }
+        Script::MacsecSetup => match rest {
+            [n, dir, file, content]
+                if n == crate::macsec::SETUP_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && matches!(file.as_str(), "wpa.conf" | "sa.batch") =>
+            {
+                base64_ok(content)?;
+                if crate::macsec::content_ok(dir, file, content) {
+                    Ok(())
+                } else {
+                    Err(format!("{file} är inte den som planen skriver"))
+                }
+            }
+            _ => Err("MACsec-skriptet tar ändens katalog, filen och innehållet".into()),
+        },
+        Script::MacsecStart => match rest {
+            [n, dir, under]
+                if n == crate::macsec::START_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && crate::macsec::underlay_ok(under) =>
+            {
+                Ok(())
+            }
+            _ => Err("MACsec-startskriptet tar ändens katalog och veth-änden".into()),
+        },
+        Script::MacsecApply => match rest {
+            [n, dir] if n == crate::macsec::APPLY_NAME && crate::macsec::dir_ok(dir) => Ok(()),
+            _ => Err("MACsec-nycklarna tar ändens katalog".into()),
+        },
+        Script::MacsecWait => match rest {
+            [n, dir, under, dev, secs, watch]
+                if n == crate::macsec::WAIT_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && crate::macsec::underlay_ok(under)
+                    && is_num(secs)
+                    && secs.len() <= 2
+                    && matches!(watch.as_str(), "watch" | "nowatch") =>
+            {
+                need_name("Gränssnittet", dev)?;
+                protect(ctx, dev, "MACsec")
+            }
+            _ => Err("MACsec-väntan tar katalogen, veth-änden, porten, sekunder och watch".into()),
+        },
+        Script::MacsecStop => match rest {
+            [n, dir, what]
+                if n == crate::macsec::STOP_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && matches!(what.as_str(), "all" | "wpa") =>
+            {
+                Ok(())
+            }
+            _ => Err("MACsec-stoppskriptet tar ändens katalog och all eller wpa".into()),
+        },
+        Script::MacsecShow => match rest {
+            [n, dir, under, dev]
+                if n == crate::macsec::SHOW_NAME
+                    && crate::macsec::dir_ok(dir)
+                    && crate::macsec::underlay_ok(under) =>
+            {
+                need_name("Gränssnittet", dev)
+            }
+            _ => Err("MACsec-lägesskriptet tar katalogen, veth-änden och porten".into()),
+        },
         Script::WifiStop => match rest {
             [n, dir] if n == crate::wifi::STOP_NAME && crate::wifi::dir_ok(dir) => Ok(()),
             _ => Err("det trådlösa stoppskriptet tar nodens katalog".into()),
@@ -6145,6 +6477,53 @@ mod tests {
     }
 
     #[test]
+    fn eigrp_kommandona_tillats_bara_i_sina_former() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "eigrp")
+            .unwrap()
+            .build)();
+        let n = t.nodes.iter().find(|n| n.name == "r1").unwrap();
+        let in_r1 = |a: Vec<String>| {
+            let mut x: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+            x.extend(a);
+            x
+        };
+        for ok in [
+            crate::eigrp::setup_argv(&t, n),
+            in_r1(crate::eigrp::start_argv("r1")),
+            in_r1(crate::eigrp::stop_argv("r1")),
+            in_r1(crate::eigrp::crash_argv("r1")),
+            crate::eigrp::show_argv("r1"),
+            v("rm -rf /run/natlabb/eigrp/r1"),
+            v("rm -rf /run/natlabb/eigrp"),
+        ] {
+            assert!(check(&ok).is_ok(), "{ok:?}: {:?}", check(&ok));
+        }
+        let exe = crate::rstpd::exe();
+        let daemon =
+            |action: &str, dir: &str| vec![exe.clone(), "eigrp-vakt".to_string(), action.into(), dir.into()];
+        let mut setup = crate::eigrp::setup_argv(&t, n);
+        *setup.last_mut().unwrap() = "inte base64!".into();
+        for bad in [
+            // Aldrig i datorns egen namnrymd, inte ens för att stoppa.
+            daemon("start", "/run/natlabb/eigrp/r1"),
+            daemon("stop", "/run/natlabb/eigrp/r1"),
+            daemon("crash", "/run/natlabb/eigrp/r1"),
+            in_r1(daemon("run", "/run/natlabb/eigrp/r1")),
+            in_r1(daemon("start", "/tmp/r1")),
+            in_r1(daemon("start", "/run/natlabb/eigrp/..")),
+            in_r1(daemon("start", "/run/natlabb/eigrp/r1/x")),
+            setup,
+            v("cat /run/natlabb/eigrp/r1/config.json"),
+            v("cat /run/natlabb/eigrp/../state.json"),
+            v("rm -rf /run/natlabb/eigrp/.."),
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn hsrp_kommandona_tillats_bara_i_sina_former() {
         let mut t = (crate::templates::all()
             .into_iter()
@@ -6442,6 +6821,51 @@ mod tests {
             }
         }
         assert!(n > 200, "borde ha kontrollerat många kommandon, fick {n}");
+    }
+
+    #[test]
+    fn modbus_bara_de_fasta_formerna() {
+        let exe = crate::rstpd::exe();
+        let dir = "/run/natlabb/svc/plc/modbus-plc";
+        let start = |dir: &str, role: &str| {
+            let mut v: Vec<String> = ["ip", "netns", "exec", "plc", "sh", "-c"]
+                .map(String::from)
+                .to_vec();
+            v.push(crate::modbus::device::start_script().into());
+            v.extend([crate::modbus::device::START_NAME, dir, &exe, role].map(String::from));
+            v
+        };
+        let request = |args: &str| {
+            let mut v: Vec<String> = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+            v.extend([exe.clone(), "modbus-agent".into()]);
+            v.extend(args.split(' ').map(String::from));
+            v
+        };
+        for good in [
+            start(dir, "plc"),
+            request("request 10.0.0.1 502 1 holding 0 las 2"),
+            request("request 10.0.0.1 502 1 holding 0 skriv 70"),
+            request("request 10.0.0.1 502 1 coil 0 skriv 1,0"),
+        ] {
+            assert!(check_with(&good, &fake()).is_ok(), "borde gå: {good:?}");
+        }
+        for bad in [
+            start(dir, "hmi"),
+            start("/run/natlabb/svc/plc/modbus-x", "plc"),
+            start("/etc/modbus-plc", "plc"),
+            // Utan namnrymd når programmet datorns eget nät.
+            request("request 10.0.0.1 502 1 holding 0 las 2")[4..].to_vec(),
+            request("plc"),
+            request("hmi"),
+            request("request example.com 502 1 holding 0 las 2"),
+            request("request 10.0.0.1 0 1 holding 0 las 2"),
+            request("request 10.0.0.1 502 1 holding 0 las 200"),
+            request("request 10.0.0.1 502 1 input 0 skriv 1"),
+            request("request 10.0.0.1 502 1 holding 0 radera 1"),
+            request("request 10.0.0.1 502 1 holding 0 las 2 --x"),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
+        }
     }
 
     #[test]
@@ -7990,6 +8414,67 @@ mod tests {
             *bad.last_mut().unwrap() = "/etc".into();
             assert!(check(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn ad_commands_are_allowed() {
+        let t = (crate::templates::all()
+            .iter()
+            .find(|t| t.id == "ad")
+            .unwrap()
+            .build)();
+        let node = |name: &str| t.nodes.iter().find(|n| n.name == name).unwrap();
+        let (dc, fil, pc) = (node("dc1"), node("fil1"), node("pc1"));
+        let dom = crate::ad::find(&t, "labb.test").unwrap();
+        let setup = crate::ad::setup_argv(&t, dc, 0, "labb");
+        let start = in_ns("dc1", crate::ad::start_argv(dc, 0));
+        let client = crate::ad::client_argv(&t, pc).unwrap();
+        let member = crate::fileserver::member_setup_argv(fil, 0, "labb", &dom);
+        let join = crate::ad::member_setup_argv(fil, 0, &dom);
+        let member_start = in_ns("fil1", crate::ad::member_start_argv(fil, 0));
+        let login = in_ns("pc1", crate::ad::login_argv("pc1", &dom, "anna", "Natlabb123!"));
+        all_ok(
+            "domän",
+            &[
+                setup.clone(),
+                start.clone(),
+                client.clone(),
+                member,
+                join.clone(),
+                member_start.clone(),
+                login.clone(),
+            ],
+        );
+        let denied = |argv: &Vec<String>, i: usize, value: &str| {
+            let mut bad = argv.clone();
+            let i = bad.len() - i;
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        };
+        // Räknat bakifrån, så att `ip netns exec` framför inte spelar någon roll.
+        denied(&start, 1, "/var/lib/samba");
+        denied(&start, 2, "natlabb-annat");
+        denied(&member_start, 1, "/etc");
+        denied(&client, 2, "/etc");
+        denied(&client, 1, "inte base64!");
+        denied(&login, 1, "inte base64!");
+        denied(&login, 2, "server.annan.test");
+        denied(&login, 3, "labb.test; rm");
+        denied(&login, 4, "anna; rm -rf /");
+        denied(&login, 4, "-k");
+        denied(&login, 5, "/etc");
+        let mut bad = setup.clone();
+        bad[5] = "/var/lib/samba".into();
+        assert!(check(&bad).is_err());
+        for (i, value) in [(1, "inte base64!"), (2, "../smb.conf")] {
+            denied(&setup, i, value);
+        }
+        denied(&join, 1, "inte base64!");
+        // Bara skripten som Nätlabb själv skickar.
+        let mut bad = start.clone();
+        let i = bad.len() - 3;
+        bad[i].push_str("\nid");
+        assert!(check(&bad).is_err());
     }
 
     #[test]

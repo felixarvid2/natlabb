@@ -270,7 +270,7 @@ pub fn paint_kind_icon(painter: &Painter, center: Pos2, size: f32, kind: NodeKin
                 painter.line_segment([p(x, 7.0), p(x, 16.0)], Stroke::new(st.width * 1.2, c));
             }
         }
-        NodeKind::Azure => {
+        NodeKind::Azure | NodeKind::Aws => {
             let a = c.gamma_multiply(0.25);
             painter.circle(p(-9.0, 5.0), 10.0 * s, a, st);
             painter.circle(p(3.0, -4.0), 13.0 * s, a, st);

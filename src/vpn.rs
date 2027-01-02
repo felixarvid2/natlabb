@@ -866,6 +866,7 @@ mod tests {
     fn node(kind: NodeKind, name: &str) -> Node {
         Node {
             machine: None,
+            mka: Default::default(),
             id: 1,
             name: name.into(),
             kind,
@@ -879,6 +880,7 @@ mod tests {
             switch: crate::model::SwitchConfig::default(),
             vm: crate::model::VmConfig::default(),
             azure: crate::model::AzureConfig::default(),
+            aws: Default::default(),
             container: crate::model::ContainerConfig::default(),
         }
     }

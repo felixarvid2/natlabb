@@ -193,6 +193,10 @@ pub fn remove(t: &mut Topology, switch: NodeId, vid: u16) -> Result<(), String> 
     if let Some(n) = t.node_mut(router) {
         n.ns.vrrp.retain(|v| v.iface != name);
         n.ns.hsrp.retain(|g| g.iface != name);
+        if let Some(e) = &mut n.ns.eigrp {
+            e.passive.retain(|p| p != &name);
+            e.ifaces.retain(|i| i.iface != name);
+        }
         n.ns.ip_policy.retain(|p| p.iface != name);
         if let Some(r) = &mut n.ns.dhcp_relay {
             r.ifaces.retain(|i| *i != name);

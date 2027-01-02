@@ -430,6 +430,23 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        ["sh", "-c", script, name, dir, ..]
+            if (*script == crate::pd::server_script() && *name == crate::pd::SERVER_NAME)
+                || (*name == crate::pd::CLIENT_NAME && *script == crate::pd::client_script()) =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, dir, ns));
+            i.effect = Effect::Create;
+            let files: &[&str] = if *name == crate::pd::SERVER_NAME {
+                &["routes.pid", "kea.pid"]
+            } else {
+                &["helper.pid"]
+            };
+            let mut undo: Vec<String> = ["sh", "-c", crate::pd::stop_script(), crate::pd::STOP_NAME, dir]
+                .map(String::from)
+                .to_vec();
+            undo.extend(files.iter().map(|f| format!("{dir}/{f}")));
+            i.undo = Some(undo);
+        }
         ["sh", "-c", _, crate::dhclient::APPLY_NAME, fam, iface, _, pid] => {
             // Hjälpslingan stoppas, tillsammans med klienten, utanför namnrymden.
             i.res = Some(Resource::new(ResKind::Process, &base(pid), ns));
@@ -519,6 +536,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, file, _] if *script == crate::macsec::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, &format!("{dir}/{file}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::macsec::start_script() || *script == crate::macsec::wait_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("macsec {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::macsec::stop_script(),
+                crate::macsec::STOP_NAME,
+                dir,
+                "all",
+            ]));
+        }
+        ["sh", "-c", script, _, dir, _] if *script == crate::macsec::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("macsec {dir}"), None));
+            i.effect = Effect::Delete;
+        }
         [exe, crate::wifi::COMMAND, action @ ("add" | "del"), phy] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("radiokort {phy}"), None));
             if *action == "add" {
@@ -559,6 +599,30 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 None,
             ));
             i.effect = Effect::Delete;
+        }
+        ["sh", "-c", script, _, dir, _] if *script == crate::eigrp::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        [
+            exe,
+            crate::eigrp::COMMAND,
+            action @ ("start" | "stop" | "crash"),
+            dir,
+        ] => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("eigrp {}", base(dir)),
+                None,
+            ));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                // I nodens namnrymd: `stop` tar bort rutterna där den körs.
+                i.undo = Some(in_ns(ns, &[exe, crate::eigrp::COMMAND, "stop", dir]));
+            } else {
+                i.effect = Effect::Delete;
+            }
         }
         ["sh", "-c", script, _, dir, _] if *script == crate::hsrp::setup_script() => {
             i.res = Some(Resource::new(ResKind::File, dir, None));
@@ -879,6 +943,37 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
+        ["sh", "-c", script, ..] if *script == crate::ad::setup_script() => {
+            // Domänens databas ligger bland de sparade filerna och rörs inte.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..]
+            if *script == crate::ad::start_script() || *script == crate::ad::member_start_script() =>
+        {
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::ad::member_setup_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            let join = format!("{dir}/join");
+            i.res = Some(Resource::new(ResKind::File, &join, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-f", join.as_str()]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::ad::client_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::ad::CLIENT_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
         ["sh", "-c", script, ..] if *script == crate::ldap::setup_script() => {
             // Skriptet skriver katalogserverns filer.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -1021,6 +1116,12 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
+        ["sh", "-c", script, ..] if *script == crate::modbus::device::setup_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
         ["sh", "-c", script, ..]
             if *script == crate::iot::broker::setup_script()
                 || *script == crate::gastportal::setup_script() =>
@@ -1034,6 +1135,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["sh", "-c", script, ..]
             if *script == crate::iot::broker::start_script()
                 || *script == crate::iot::device::start_script()
+                || *script == crate::modbus::device::start_script()
                 || *script == crate::gastportal::start_script() =>
         {
             // Startskripten skriver pid-filen i katalogen. Regelmotorn hos

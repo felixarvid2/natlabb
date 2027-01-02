@@ -46,6 +46,9 @@ pub enum NodeKind {
     /// (WireGuard med VXLAN inuti, se `crate::azure`). Som `Vm` har den ett
     /// enda gränssnitt (VXLAN-enheten) som hamnar hos den andra sidan.
     Azure,
+    /// En virtuell maskin i Amazon EC2, kopplad på samma sätt som `Azure`
+    /// (se `crate::aws`).
+    Aws,
     /// En Docker- eller Podman-container. Containern startas med
     /// `--network none` (eller är en som redan finns), och dess namnrymd kopplas
     /// in med `ip netns attach`. Sedan byggs den som en `Pc`: veth-par,
@@ -54,7 +57,7 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 9] = [
+    pub const ALL: [NodeKind; 10] = [
         NodeKind::Pc,
         NodeKind::Router,
         NodeKind::Switch,
@@ -63,6 +66,7 @@ impl NodeKind {
         NodeKind::Vm,
         NodeKind::External,
         NodeKind::Azure,
+        NodeKind::Aws,
         NodeKind::Container,
     ];
 
@@ -77,6 +81,7 @@ impl NodeKind {
             NodeKind::Vm => "Virtuell maskin",
             NodeKind::External => "Befintligt gränssnitt",
             NodeKind::Azure => "Azure-VM",
+            NodeKind::Aws => "AWS EC2",
             NodeKind::Container => "Container",
         }
     }
@@ -92,6 +97,7 @@ impl NodeKind {
             NodeKind::Vm => "vm",
             NodeKind::External => "ext",
             NodeKind::Azure => "az",
+            NodeKind::Aws => "aws",
             NodeKind::Container => "ct",
         }
     }
@@ -111,7 +117,12 @@ impl NodeKind {
 
     /// Har noden bara ett gränssnitt, som hamnar hos den andra sidan?
     pub fn is_single_iface(self) -> bool {
-        matches!(self, NodeKind::Vm | NodeKind::External | NodeKind::Azure)
+        matches!(self, NodeKind::Vm | NodeKind::External) || self.is_cloud()
+    }
+
+    /// Är noden en maskin i ett moln, kopplad genom en tunnel?
+    pub fn is_cloud(self) -> bool {
+        matches!(self, NodeKind::Azure | NodeKind::Aws)
     }
 }
 
@@ -206,6 +217,8 @@ pub enum Appliance {
     Katalogserver,
     /// En dator med en filserver (Samba).
     Filserver,
+    /// En dator som domänkontrollant (Samba AD).
+    Domankontrollant,
     /// En dator med en RADIUS-server (FreeRADIUS).
     Radiusserver,
     /// En dator med Nätlabbs TACACS+-server.
@@ -248,7 +261,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 28] = [
+    pub const ALL: [Appliance; 29] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -258,6 +271,7 @@ impl Appliance {
         Appliance::Epostserver,
         Appliance::Katalogserver,
         Appliance::Filserver,
+        Appliance::Domankontrollant,
         Appliance::Radiusserver,
         Appliance::Tacacsserver,
         Appliance::Telefonvaxel,
@@ -292,6 +306,7 @@ impl Appliance {
             Appliance::Epostserver => "E-postserver",
             Appliance::Katalogserver => "Katalogserver",
             Appliance::Filserver => "Filserver",
+            Appliance::Domankontrollant => "Domänkontrollant",
             Appliance::Radiusserver => "RADIUS-server",
             Appliance::Tacacsserver => "TACACS+-server",
             Appliance::Telefonvaxel => "Telefonväxel",
@@ -362,6 +377,11 @@ impl Appliance {
                 "dator med filserver",
                 "En dator med en filserver (Samba) med utdelningar och användare. Kom åt filerna med \
                  smbclient från en annan dator; NFS går att välja som motor i panelen",
+            ),
+            Appliance::Domankontrollant => (
+                "Active Directory",
+                "En dator med en domänkontrollant (Samba AD) med användare, grupper och egen DNS. \
+                 Ge den en fast adress, sätt den som namnserver på datorerna och ange domänen på dem",
             ),
             Appliance::Radiusserver => (
                 "dator med RADIUS",
@@ -479,6 +499,7 @@ impl Appliance {
             | Appliance::Epostserver
             | Appliance::Katalogserver
             | Appliance::Filserver
+            | Appliance::Domankontrollant
             | Appliance::Radiusserver
             | Appliance::Tacacsserver
             | Appliance::Telefonvaxel
@@ -630,6 +651,7 @@ impl Appliance {
                 }],
                 ..Service::default()
             }),
+            Appliance::Domankontrollant => n.ns.services.push(crate::ad::new_service()),
             Appliance::Tacacsserver => n.ns.services.push(Service {
                 kind: ServiceKind::Tacacs,
                 engine: ServiceEngine::Tacacs,
@@ -774,10 +796,12 @@ pub enum ServiceKind {
     Tacacs,
     /// En webbrandvägg (nginx med ModSecurity, se `crate::waf`).
     Waf,
+    /// En domänkontrollant med Samba (se `crate::ad`).
+    DomainController,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 24] = [
+    pub const ALL: [ServiceKind; 25] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -802,6 +826,7 @@ impl ServiceKind {
         ServiceKind::Mqtt,
         ServiceKind::Tacacs,
         ServiceKind::Waf,
+        ServiceKind::DomainController,
     ];
 
     pub fn label(self) -> &'static str {
@@ -830,6 +855,7 @@ impl ServiceKind {
             ServiceKind::Mqtt => "MQTT-mäklaren",
             ServiceKind::Tacacs => "TACACS+-servern",
             ServiceKind::Waf => "webbrandväggen",
+            ServiceKind::DomainController => "domänkontrollanten",
         }
     }
 
@@ -861,6 +887,7 @@ impl ServiceKind {
             ServiceKind::Prometheus => crate::matvarden::PROMETHEUS_PORT,
             ServiceKind::Mqtt => crate::iot::PORT,
             ServiceKind::Tacacs => 49,
+            ServiceKind::DomainController => 88,
         }
     }
 }
@@ -1007,10 +1034,12 @@ pub enum ServiceEngine {
     Mosquitto,
     /// Nätlabbs egen TACACS+-server.
     Tacacs,
+    /// Samba som domänkontrollant (`samba`).
+    SambaAd,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 29] = [
+    pub const ALL: [ServiceEngine; 30] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -1040,6 +1069,7 @@ impl ServiceEngine {
         ServiceEngine::Prometheus,
         ServiceEngine::Mosquitto,
         ServiceEngine::Tacacs,
+        ServiceEngine::SambaAd,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -1073,6 +1103,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "prometheus",
             ServiceEngine::Mosquitto => "mosquitto",
+            ServiceEngine::SambaAd => "samba",
         }
     }
 
@@ -1106,6 +1137,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "prometheus",
             ServiceEngine::Mosquitto => "mosquitto",
+            ServiceEngine::SambaAd => "samba-ad-dc winbind krb5-user",
         }
     }
 
@@ -1138,6 +1170,7 @@ impl ServiceEngine {
             ServiceEngine::Flowcollector | ServiceEngine::Siem | ServiceEngine::Tacacs => "natlabb",
             ServiceEngine::Prometheus => "Prometheus",
             ServiceEngine::Mosquitto => "Mosquitto",
+            ServiceEngine::SambaAd => "Samba AD",
         }
     }
 
@@ -1178,6 +1211,7 @@ impl ServiceEngine {
             ServiceEngine::Prometheus => ServiceKind::Prometheus,
             ServiceEngine::Mosquitto => ServiceKind::Mqtt,
             ServiceEngine::Tacacs => ServiceKind::Tacacs,
+            ServiceEngine::SambaAd => ServiceKind::DomainController,
         }
     }
 
@@ -1213,6 +1247,7 @@ impl ServiceEngine {
             ServiceEngine::Prometheus => kind == ServiceKind::Prometheus,
             ServiceEngine::Mosquitto => kind == ServiceKind::Mqtt,
             ServiceEngine::Tacacs => kind == ServiceKind::Tacacs,
+            ServiceEngine::SambaAd => kind == ServiceKind::DomainController,
         }
     }
 
@@ -1759,6 +1794,12 @@ pub struct Service {
     /// SIEM:ets regler. Tomt = de förvalda, se `crate::siem::rules`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siem_rules: Vec<crate::siem::Rule>,
+    /// Domänkontrollantens domän, se `crate::ad`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ad: Option<Box<crate::ad::AdConfig>>,
+    /// Filservern (Samba) går med i den här domänen. Tom = fristående.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ad_realm: String,
     /// Inställningarna för en Prometheus-server, se `crate::matvarden`.
     #[serde(default, skip_serializing_if = "crate::matvarden::PromSettings::is_default")]
     pub prometheus: crate::matvarden::PromSettings,
@@ -1821,6 +1862,8 @@ impl Default for Service {
             dns_tls: None,
             siem_rules: Vec::new(),
             prometheus: Default::default(),
+            ad: None,
+            ad_realm: String::new(),
         }
     }
 }
@@ -1905,12 +1948,18 @@ pub struct Node {
     /// För `Azure`.
     #[serde(default, skip_serializing_if = "AzureConfig::is_empty")]
     pub azure: AzureConfig,
+    /// För `Aws`.
+    #[serde(default, skip_serializing_if = "AwsConfig::is_empty")]
+    pub aws: AwsConfig,
     /// För `Container`.
     #[serde(default, skip_serializing_if = "ContainerConfig::is_empty")]
     pub container: ContainerConfig,
     /// Datorn noden ligger på (`Topology::machines`). `None` = den här.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<u32>,
+    /// Nyckelkedjor och MKA-policyer för MACsec, se `crate::macsec`.
+    #[serde(default, skip_serializing_if = "crate::macsec::Mka::is_empty")]
+    pub mka: crate::macsec::Mka,
 }
 
 /// SSH till kommandoraden: avstängt tills `enabled` sätts, och bara för
@@ -1931,6 +1980,15 @@ pub struct Ssh {
     /// Inloggning mot TACACS+ och RADIUS (se `crate::aaa`).
     #[serde(default, skip_serializing_if = "crate::aaa::Aaa::is_empty")]
     pub aaa: crate::aaa::Aaa,
+    /// `netconf-yang`: NETCONF över SSH (se `crate::prognat`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netconf: bool,
+    /// `restconf`: RESTCONF över HTTPS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restconf: bool,
+    /// `gnxi`: gNMI över gRPC med TLS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gnmi: bool,
 }
 
 impl Ssh {
@@ -2074,11 +2132,125 @@ impl AzureConfig {
     }
 }
 
+/// En EC2-instans som kopplas in i nätet, på samma sätt som `AzureConfig`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AwsConfig {
+    /// Profil i AWS CLI. Tom = den som gäller annars (`default` eller `AWS_PROFILE`).
+    #[serde(default)]
+    pub profile: String,
+    /// Region, t.ex. `eu-north-1`. Tom = profilens.
+    #[serde(default)]
+    pub region: String,
+    /// Instansens id, `i-...`.
+    #[serde(default)]
+    pub instance_id: String,
+    /// Name-taggen, bara för att visa.
+    #[serde(default)]
+    pub name: String,
+    /// Publik IPv4-adress (tunnelns andra ände). Uppdateras vid Anslut.
+    #[serde(default)]
+    pub public_ip: String,
+    /// Labbadresser på instansens VXLAN-gränssnitt (`vx-natlabb`).
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    /// Extra rutter i instansen. Aldrig en standardrutt.
+    #[serde(default)]
+    pub routes: Vec<String>,
+    /// UDP-port för WireGuard i instansen. 0 = `cloud::DEFAULT_PORT`.
+    #[serde(default)]
+    pub port: u16,
+    /// Instansens publika WireGuard-nyckel. Sätts av Anslut; tom = inte ansluten än.
+    #[serde(default)]
+    pub remote_pubkey: String,
+}
+
+impl AwsConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == AwsConfig::default()
+    }
+
+    /// Har användaren valt en instans?
+    pub fn chosen(&self) -> bool {
+        !self.instance_id.is_empty()
+    }
+
+    /// Är instansen förberedd (nycklar utbytta)? Först då kan tunneln byggas.
+    pub fn connected(&self) -> bool {
+        self.chosen() && !self.remote_pubkey.is_empty() && !self.public_ip.is_empty()
+    }
+}
+
+/// Det tunneln behöver veta om en molnmaskin, vilket moln det än är.
+#[derive(Clone, Copy, Debug)]
+pub struct CloudLink<'a> {
+    pub public_ip: &'a str,
+    pub remote_pubkey: &'a str,
+    pub addrs: &'a [String],
+    pub routes: &'a [String],
+    pub port: u16,
+    pub chosen: bool,
+    pub connected: bool,
+}
+
+impl Node {
+    /// Molninställningen för en Azure-VM eller EC2-instans.
+    pub fn cloud(&self) -> Option<CloudLink<'_>> {
+        match self.kind {
+            NodeKind::Azure => {
+                let c = &self.azure;
+                Some(CloudLink {
+                    public_ip: &c.public_ip,
+                    remote_pubkey: &c.remote_pubkey,
+                    addrs: &c.addrs,
+                    routes: &c.routes,
+                    port: c.port,
+                    chosen: c.chosen(),
+                    connected: c.connected(),
+                })
+            }
+            NodeKind::Aws => {
+                let c = &self.aws;
+                Some(CloudLink {
+                    public_ip: &c.public_ip,
+                    remote_pubkey: &c.remote_pubkey,
+                    addrs: &c.addrs,
+                    routes: &c.routes,
+                    port: c.port,
+                    chosen: c.chosen(),
+                    connected: c.connected(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Labbadresserna inuti molnmaskinen.
+    pub fn cloud_addrs_mut(&mut self) -> Option<&mut Vec<String>> {
+        match self.kind {
+            NodeKind::Azure => Some(&mut self.azure.addrs),
+            NodeKind::Aws => Some(&mut self.aws.addrs),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NsConfig {
     /// IoT-enhet: en sensor eller ett styrdon som pratar MQTT. Se `crate::iot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iot: Option<crate::iot::IotConfig>,
+    /// Styrenhet (PLC) med en Modbus-server. Se `crate::modbus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plc: Option<crate::modbus::PlcConfig>,
+    /// Operatörspanel (HMI) som läser styrenheterna.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hmi: Option<crate::modbus::HmiConfig>,
+    /// Modbusfilter framför styrenheterna.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modbus_filter: Option<crate::modbus::FilterConfig>,
+    /// Zonen enligt Purdue-modellen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purdue: Option<crate::modbus::zones::Zone>,
     /// IP-telefon: namnrymden kör en SIP-klient. Se `crate::voip`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<crate::voip::PhoneConfig>,
@@ -2181,6 +2353,12 @@ pub struct NsConfig {
     /// Router advertisements och DHCPv6 per gränssnitt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ra: Vec<RaServer>,
+    /// DHCPv6 med prefixdelegering, leverantörens sida. Se `crate::pd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pd_server: Option<crate::pd::PdServer>,
+    /// Kundens sida: begär ett prefix och delar upp det på LAN-portarna.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pd_client: Option<crate::pd::PdClient>,
     /// Gästportal per gränssnitt, se `crate::gastportal`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub portals: Vec<crate::gastportal::Portal>,
@@ -2195,6 +2373,10 @@ pub struct NsConfig {
     /// Routerns regler för DNS: spärr och omstyrning (se `crate::kryptdns`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_policy: Option<Box<crate::kryptdns::DnsPolicy>>,
+    /// Datorn är med i domänen (Active Directory) med det här namnet. Tom =
+    /// inte med. Se `crate::ad`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ad_realm: String,
     /// Tidsservrar (IPv4) noden synkar mot med en egen `chronyd`, som aldrig
     /// ändrar klockan. Se `crate::ntp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2216,6 +2398,9 @@ pub struct NsConfig {
     /// Virtuella gatewayadresser med VRRP (keepalived), se `crate::vrrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrrp: Vec<crate::vrrp::VrrpInstance>,
+    /// EIGRP med Nätlabbs egen tjänst, se `crate::eigrp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eigrp: Option<crate::eigrp::Eigrp>,
     /// Virtuella gatewayadresser med HSRP, se `crate::hsrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hsrp: Vec<crate::hsrp::HsrpGroup>,
@@ -2351,6 +2536,10 @@ impl Default for NsConfig {
         NsConfig {
             phone: None,
             iot: None,
+            plc: None,
+            hmi: None,
+            modbus_filter: None,
+            purdue: None,
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),
@@ -2375,16 +2564,20 @@ impl Default for NsConfig {
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
             ra: Vec::new(),
+            pd_server: None,
+            pd_client: None,
             portals: Vec::new(),
             nameservers: Vec::new(),
             dns_via: Default::default(),
             dns_policy: None,
+            ad_realm: String::new(),
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
             syslog_tcp: false,
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            eigrp: None,
             hsrp: Vec::new(),
             vrfs: Vec::new(),
             wan: None,
@@ -3014,6 +3207,9 @@ pub struct Link {
     /// Gruppen mot två switchar (MLAG) som kabeln ingår i, se `crate::bond`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mlag: Option<u32>,
+    /// MACsec på kabeln, se `crate::macsec`. `None` = okrypterad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macsec: Option<crate::macsec::Macsec>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3370,6 +3566,7 @@ impl Topology {
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
             azure: AzureConfig::default(),
+            aws: AwsConfig::default(),
             container: if kind == NodeKind::Container {
                 ContainerConfig {
                     image: "alpine:latest".into(),
@@ -3379,6 +3576,7 @@ impl Topology {
                 ContainerConfig::default()
             },
             machine: None,
+            mka: Default::default(),
         });
         id
     }
@@ -3456,6 +3654,7 @@ impl Topology {
             netem: None,
             bond,
             mlag,
+            macsec: None,
             a: Endpoint {
                 node: a,
                 iface: Iface {
@@ -3556,7 +3755,7 @@ impl Topology {
                 s
             }
             NodeKind::External => n.name.clone(),
-            NodeKind::Azure => {
+            NodeKind::Azure | NodeKind::Aws => {
                 let mut s = format!("vx-{}", n.name);
                 s.truncate(MAX_IFNAME);
                 s
@@ -3609,8 +3808,8 @@ impl Topology {
     /// Namnrymden en nod lever i (`None` = värdens).
     pub fn node_ns(&self, id: NodeId) -> Option<String> {
         let n = self.node(id)?;
-        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure) {
-            // En VM:s TAP (och en Azure-VM:s VXLAN-enhet) ligger hos den andra sidan.
+        if n.kind == NodeKind::Vm || n.kind.is_cloud() {
+            // En VM:s TAP (och en molnmaskins VXLAN-enhet) ligger hos den andra sidan.
             let l = self.links_of(id).next()?;
             let other = self.node(l.other(id))?;
             return other.netns().map(String::from);

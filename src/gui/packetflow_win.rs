@@ -99,6 +99,7 @@ pub fn kind_label(k: &StepKind) -> &'static str {
         StepKind::VpnEncap => tr("VPN in"),
         StepKind::VpnDecap => tr("VPN ut"),
         StepKind::Mpls => tr("MPLS"),
+        StepKind::Srv6 => tr("SRv6"),
         StepKind::IcmpEchoRequest => tr("Echo Request"),
         StepKind::IcmpEchoReply => tr("Echo Reply"),
         StepKind::Drop { .. } => tr("STOPP"),
@@ -831,6 +832,18 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
                 egui::Grid::new((id, "mplsg")).num_columns(2).show(ui, |ui| {
                     for (i, l) in h.mpls.iter().enumerate() {
                         row(ui, &trf(format!("Etikett {}", i + 1)), l);
+                    }
+                });
+            });
+    }
+    if !h.srv6.is_empty() {
+        egui::CollapsingHeader::new(title(tr("IPv6 + segmentlista (SRH)")))
+            .id_salt((id, "srv6"))
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new((id, "srv6g")).num_columns(2).show(ui, |ui| {
+                    for (i, l) in h.srv6.iter().enumerate() {
+                        row(ui, &trf(format!("Segment {}", i + 1)), l);
                     }
                 });
             });

@@ -1506,28 +1506,56 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: publika nycklar per användare, `ip scp server enable` (bara running-config och startup-config),
   egen TACACS+-server (RFC 8907) och RADIUS för administratörer, `aaa`-kommandon, kommandologg och mallen `aaa`.
   Riktigt test i `tests/real_aaa.rs`.
-- [ ] (claimed: claude) NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
+- [x] NETCONF, RESTCONF och gNMI till routrar och switchar, med en Terraform-koppling.
+  Klart: `netconf-yang`, `restconf` och `gnxi` per enhet, en gemensam datamodell (`src/prognat/`) för värdnamn,
+  gränssnitt, VLAN och statiska rutter, mallen `automation` och export av `main.tf` (`magodo/restful`).
+  Gränser: bara datalagret running, inga SVI:er eller delgränssnitt, gNMI utan ON_CHANGE, POLL och PROTO,
+  egensignerade certifikat. Riktigt test i `tests/real_netconf.rs` (ncclient, curl, grpcio) på 6.8 och 7.0;
+  pygnmi och Terraform 1.17.3 är provade för hand, inte i CI.
 - [x] Labbtester mot det byggda nätet för UDP-portar, adresser, VLAN och rutter.
   Klart: adress, VLAN/trunk och rutt läses av i det byggda nätet, UDP mäts (DNS- och NTP-svar, syslograd i loggen, annars märkt
   datagram som räknas i målet), och "når inte" kräver att tjänsten lyssnar. Gränser: andra UDP-tjänster än DNS och NTP svarar inte
   i mätningen, kommandon går inte att köra i VM, det finns inget testslag för "samma VLAN". Riktigt test i `tests/real_labbtest.rs`
   kört på 6.8 och 7.0.
-- [ ] (claimed: claude) EIGRP. FRR:s eigrpd klarar inte omkoppling (provat med 8.4 och 10.7), så Nätlabb får en egen tjänst (RFC 7868).
+- [x] EIGRP. FRR:s eigrpd klarar inte omkoppling (provat med 8.4 och 10.7), så Nätlabb får en egen tjänst (RFC 7868).
+  Klart: egen tjänst (`natlabb eigrp-vakt`, IPv4, klassisk metrik, DUAL) med `router eigrp` i kommandoraden och
+  Cisco-importen, inspektor med status, offlinerutter, feltest, mallen `eigrp`. Riktigt test `tests/real_eigrp.rs`
+  kört på 6.8 och 7.0. Gränser: ingen autentisering, summering, stub, bred metrik, VRF eller IPv6; provat mot
+  FRR:s eigrpd 8.4.4, inte mot Cisco.
 - [x] HSRP: redundant gateway som på Cisco.
   Klart: egen tjänst (`natlabb hsrp-vakt`, HSRP v1 och v2, IPv4, klartextlösenord) med macvlan för den virtuella MAC-adressen,
   `standby` i kommandoraden och Cisco-importen, inspektor med status, feltest, vägspårning, mallen `hsrp`.
   Riktigt test `tests/real_hsrp.rs` kört på 6.8 och 7.0. Gränser: ingen MD5, ingen IPv6, visas inte på ritningen.
-- [ ] (claimed: claude) SRv6: Segment Routing över IPv6.
-- [ ] (claimed: claude) IPv6-prefix från leverantören (DHCPv6-PD).
-- [ ] (claimed: claude) MACsec: krypterade länkar mellan switchar och routrar.
-- [ ] (claimed: claude) WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+- [x] SRv6: Segment Routing över IPv6.
+  Klart: locator per router, End, End.X och End.DT46 statiskt i kärnan (inget FRR, för 8.4 kan inte SRv6 i IS-IS), styrda vägar, L3VPN per VRF, mall, uppdrag och `tests/real_srv6.rs`.
+- [x] IPv6-prefix från leverantören (DHCPv6-PD).
+  Klart: kea-dhcp6 hos leverantören, dhclient -P hos kunden, /64 per LAN med SLAAC, rutt och leasar, byte av prefix, mall, uppdrag och `tests/real_dhcpv6pd.rs`. Inte över PPPoE.
+- [x] MACsec: krypterade länkar mellan switchar och routrar.
+  Klart: kabelinställning (CAK/CKN, kryptera eller signera, GCM-AES-128 med MKA, 256 med fasta nycklar,
+  replay-skydd), kommandorad, MCP, inspektor, mallen `macsec`. Inte på bond, trådlöst, VM, container,
+  befintligt gränssnitt, delade datorer eller 802.1X-portar. `tests/real_macsec.rs` körd på 6.8 och 7.0.
+- [x] WPA2- och WPA3-Enterprise mot labbets RADIUS-server.
+  Klart: skydd per SSID, PEAP-MSCHAPv2, datorn kontrollerar serverns certifikat från labbets CA, VLAN
+  per konto, inloggade i inspektorn och `show wireless client summary`, roaming med ny inloggning,
+  mallen `wifi-foretag`. Inte EAP-TLS, 192-bitarsläget, 802.11r eller server på annan dator.
+  `tests/real_wifi_enterprise.rs` körd på 6.8 och 7.0.
 - [x] Webbrandvägg (WAF) framför en webbserver.
   Klart: tjänsten Webbrandvägg (nginx med ModSecurity och CRS) med lägena Upptäck och Blockera, egna regler ur en fast lista, händelselogg till syslog och SIEM, Prova, mallen waf och övningen sak-4. Begränsningar: HTTP mot servrarna bakom, ändrad inställning startar om tjänsten, regel 920350 alltid av, händelselistan och provtabellen är inte sedda med data på skärm. tests/real_waf.rs körd på 6.8 och 7.0.
 - [x] Krypterad DNS (DoT och DoH), och hur ett företag upptäcker och styr den.
   Klart: DoT och DoH på Bind9 med certifikat från labbets CA, dnsdist som vidarebefordrare i datorn, DNS-regler på routern (spärr, omstyrning, vem som försökt), kanariedomänen, mallen doh. Begränsningar: DoH spärras bara mot kända adresser, omstyrningen är IPv4, paketflödet visar inga DNS-uppslag (skillnaden syns i fångst), försöken är inte sedda med data på skärm. tests/real_kryptdns.rs körd på 6.8 och 7.0.
-- [ ] (claimed: claude) Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
-- [ ] (claimed: claude) Active Directory med Samba: domän, inloggning och grupper.
-- [ ] (claimed: claude) AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
+- [x] Industrinät med Modbus: styrsystem som hålls åtskilt från kontoret.
+  Klart: styrenhet (egen Modbus TCP-server, tank, transportband, värme), operatörspanel, fönstret Industrinät, zoner, Modbusfilter, CLI, MCP, mallen industri och Academy-kursen. Riktigt test tests/real_modbus.rs godkänt på 6.8 och 7.0. Gränser: bara IPv4, inget registerkrav i Labbtest, paketflödet visar inte Modbus för sig, inte över flera datorer eller i Ansible/containerlab-exporten.
+- [x] Active Directory med Samba: domän, inloggning och grupper.
+  Klart: tjänsten och enhetstypen Domänkontrollant (Samba AD DC med egen DNS), användare, grupper och OU:er utan ombyggd domän, datorer som
+  medlemmar med krb5.conf och Prova inloggning (biljett och grupper), Samba-filservern som medlemsserver med winbind och utdelningar styrda av
+  domängrupper, mallen `ad`. Gränser: en domän per dator, bara IPv4, inga grupprinciper, förtroenden eller flera DC, ingen PAM-inloggning eller
+  maskinkonto för datorerna, ingen Windows-klient provad, gruppmedlemskapet i provet läses med NTLM (biljetten med Kerberos).
+  Riktigt test `tests/real_ad.rs` kört och grönt i VM med kärna 6.8 och 7.0.
+- [x] AWS: koppla en EC2-maskin till ritningen på samma sätt som en Azure-VM.
+  Klart: enhet AWS EC2, fönster, inspektor, `natlabb aws`, MCP och assistenten (ändringar kräver
+  godkännande), delad kod i `src/cloud.rs`. Gränser: bara Linux med publik IPv4 och SSM; UDP-porten
+  öppnas för 0.0.0.0/0 (som `az vm open-port`); instanser i samma säkerhetsgrupp delar regeln.
+  Provat mot `tests/fake-aws` (`tests/real_aws.rs`), aldrig mot ett riktigt AWS-konto.
 - [x] Paket för arm64, till exempel för Raspberry Pi.
   Klart: releasen bygger `.deb` för amd64 och arm64 och publicerar båda samtidigt, uppdateringskontrollen väljer rätt, och CI-jobbet
   `arm64` kör enhetstester, installerar paketet och kör ett urval av nättesterna. Gränser: virtuella maskiner är x86 och emuleras;

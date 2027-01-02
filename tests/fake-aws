@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""fake-aws: låtsas-aws för tester och demo (NATLABB_AWS=tests/fake-aws).
+
+En Linux-instans i eu-north-1, "labb-ec2" (i-0abc1234def567890, igång), en
+avstängd Windows-instans och en borttagen. Svaren har samma form som AWS CLI:s
+(describe-instances, sts get-caller-identity, authorize/describe/revoke för
+säkerhetsgruppsregler, ssm send-command och get-command-invocation).
+Tillstånd sparas i $FAKE_AWS_STATE (standard /tmp/fake-aws).
+  FAKE_AWS_PUBLIC_IP   instansens publika adress (standard 203.0.113.20)
+  FAKE_AWS_NETNS       namnrymden som låtsas vara instansen (standard fakeaws-vm1);
+                       send-command kör skriptet som root där med sh.
+  FAKE_AWS_LOGGED_OUT  sätt till 1: ingen är inloggad.
+  FAKE_AWS_NAME        instansens Name-tagg.
+  FAKE_AWS_NO_SSM      sätt till 1: instansen svarar inte i SSM.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import uuid
+
+STATE = os.environ.get("FAKE_AWS_STATE", "/tmp/fake-aws")
+PUBIP = os.environ.get("FAKE_AWS_PUBLIC_IP", "203.0.113.20")
+NETNS = os.environ.get("FAKE_AWS_NETNS", "fakeaws-vm1")
+NAME = os.environ.get("FAKE_AWS_NAME", "labb-ec2")
+ID = "i-0abc1234def567890"
+WIN = "i-0fedcba9876543210"
+GONE = "i-0123456789abcdef0"
+SG = "sg-0a1b2c3d4e5f60718"
+ACCOUNT = "123456789012"
+
+os.makedirs(STATE, exist_ok=True)
+
+
+def path(name):
+    return os.path.join(STATE, name)
+
+
+def load(name, default):
+    try:
+        with open(path(name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(name, value):
+    with open(path(name), "w") as f:
+        json.dump(value, f)
+
+
+def die(code, message, operation="Operation"):
+    print(f"\nAn error occurred ({code}) when calling the {operation} operation: {message}", file=sys.stderr)
+    sys.exit(254)
+
+
+def out(value):
+    print(json.dumps(value, indent=4))
+
+
+# Varje anrop skrivs ner, så att testerna kan se argumenten.
+with open(path("calls"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+
+opts, words = {}, []
+for a in sys.argv[1:]:
+    if a.startswith("--"):
+        key, _, value = a[2:].partition("=")
+        opts[key] = value
+    else:
+        words.append(a)
+cmd = " ".join(words)
+
+if cmd == "configure list-profiles":
+    print("default\nskola")
+    sys.exit(0)
+if cmd == "configure get region":
+    print("eu-north-1")
+    sys.exit(0)
+
+if os.environ.get("FAKE_AWS_LOGGED_OUT") == "1":
+    print("\nUnable to locate credentials. You can configure credentials by running \"aws configure\".", file=sys.stderr)
+    sys.exit(253)
+
+
+def power():
+    return load("power", "running")
+
+
+def linux():
+    state = power()
+    i = {
+        "InstanceId": ID,
+        "InstanceType": "t3.micro",
+        "Placement": {"AvailabilityZone": "eu-north-1a", "Tenancy": "default"},
+        "PlatformDetails": "Linux/UNIX",
+        "PrivateIpAddress": "172.31.1.10",
+        "State": {"Code": 16 if state == "running" else 80, "Name": state},
+        "VpcId": "vpc-0a1b2c3d4e5f60718",
+        "SubnetId": "subnet-0a1b2c3d4e5f60718",
+        "SecurityGroups": [{"GroupId": SG, "GroupName": "launch-wizard-1"}],
+        "Tags": [{"Key": "Name", "Value": NAME}],
+    }
+    if state == "running":
+        i["PublicIpAddress"] = PUBIP
+    return i
+
+
+WINDOWS = {
+    "InstanceId": WIN,
+    "InstanceType": "t3.small",
+    "Platform": "windows",
+    "PlatformDetails": "Windows",
+    "PrivateIpAddress": "172.31.1.11",
+    "State": {"Code": 80, "Name": "stopped"},
+    "VpcId": "vpc-0a1b2c3d4e5f60718",
+    "SecurityGroups": [{"GroupId": SG, "GroupName": "launch-wizard-1"}],
+    "Tags": [],
+}
+TERMINATED = {"InstanceId": GONE, "InstanceType": "t2.micro", "State": {"Code": 48, "Name": "terminated"}}
+
+
+def need_id():
+    if opts.get("instance-ids") != ID:
+        die("InvalidInstanceID.NotFound", f"The instance ID '{opts.get('instance-ids')}' does not exist", cmd)
+
+
+if cmd == "sts get-caller-identity":
+    out({"UserId": "AIDACKCEVSQ6C2EXAMPLE", "Account": ACCOUNT, "Arn": f"arn:aws:iam::{ACCOUNT}:user/anna"})
+elif cmd == "ec2 describe-regions":
+    out({"Regions": [
+        {"Endpoint": f"ec2.{r}.amazonaws.com", "RegionName": r, "OptInStatus": "opt-in-not-required"}
+        for r in ("eu-west-1", "eu-north-1")
+    ]})
+elif cmd == "ec2 describe-instances":
+    want = opts.get("instance-ids")
+    if want is None:
+        found = [linux(), WINDOWS, TERMINATED]
+    elif want == ID:
+        found = [linux()]
+    else:
+        die("InvalidInstanceID.NotFound", f"The instance ID '{want}' does not exist", "DescribeInstances")
+    out({"Reservations": [{"ReservationId": "r-0a1b2c3d4e5f60718", "OwnerId": ACCOUNT, "Instances": found}]})
+elif cmd in ("ec2 start-instances", "ec2 stop-instances"):
+    need_id()
+    before = power()
+    after = "running" if cmd == "ec2 start-instances" else "stopped"
+    save("power", after)
+    key = "StartingInstances" if after == "running" else "StoppingInstances"
+    out({key: [{"InstanceId": ID, "CurrentState": {"Name": after}, "PreviousState": {"Name": before}}]})
+elif cmd in ("ec2 wait instance-running", "ec2 wait instance-stopped"):
+    need_id()
+elif cmd == "ec2 authorize-security-group-ingress":
+    group = opts["group-id"]
+    rules = load("rules", [])
+    new = []
+    for p in json.loads(opts["ip-permissions"]):
+        for r in p["IpRanges"]:
+            rule = {
+                "SecurityGroupRuleId": "sgr-%017x" % (len(rules) + len(new) + 1),
+                "GroupId": group,
+                "GroupOwnerId": ACCOUNT,
+                "IsEgress": False,
+                "IpProtocol": p["IpProtocol"],
+                "FromPort": p["FromPort"],
+                "ToPort": p["ToPort"],
+                "CidrIpv4": r["CidrIp"],
+                "Description": r.get("Description", ""),
+            }
+            same = ("GroupId", "IpProtocol", "FromPort", "ToPort", "CidrIpv4")
+            if any(all(o[k] == rule[k] for k in same) for o in rules):
+                die("InvalidPermission.Duplicate", "the specified rule already exists", "AuthorizeSecurityGroupIngress")
+            new.append(rule)
+    save("rules", rules + new)
+    out({"Return": True, "SecurityGroupRules": new})
+elif cmd == "ec2 describe-security-group-rules":
+    groups = opts["filters"].split("Values=", 1)[1].split(",")
+    out({"SecurityGroupRules": [r for r in load("rules", []) if r["GroupId"] in groups]})
+elif cmd == "ec2 revoke-security-group-ingress":
+    rules = load("rules", [])
+    wanted = opts["security-group-rule-ids"]
+    left = [r for r in rules if not (r["SecurityGroupRuleId"] == wanted and r["GroupId"] == opts["group-id"])]
+    if len(left) == len(rules):
+        die("InvalidSecurityGroupRuleId.NotFound", "The security group rule ID does not exist", "RevokeSecurityGroupIngress")
+    save("rules", left)
+    out({"Return": True})
+elif cmd == "ssm describe-instance-information":
+    online = power() == "running" and os.environ.get("FAKE_AWS_NO_SSM") != "1"
+    out({"InstanceInformationList": [{"InstanceId": ID, "PingStatus": "Online", "PlatformType": "Linux"}] if online else []})
+elif cmd == "ssm send-command":
+    if opts.get("instance-ids") != ID or power() != "running" or os.environ.get("FAKE_AWS_NO_SSM") == "1":
+        die("InvalidInstanceId", "Instances not in a valid state for account", "SendCommand")
+    script = "\n".join(json.loads(opts["parameters"])["commands"])
+    # SSM kör skriptet med sh. Instansen har inget systemd: värdens skulle starta
+    # tunneln i värdens egna nät. `ip netns exec` ger en egen mountnamnrymd, så
+    # det här syns inte på värden.
+    hide = "if [ -d /run/systemd/system ]; then mount -t tmpfs tmpfs /run/systemd || exit 1; fi; exec sh -c \"$1\""
+    r = subprocess.run(
+        ["ip", "netns", "exec", NETNS, "sh", "-c", hide, "instans", script], capture_output=True, text=True
+    )
+    command = str(uuid.uuid4())
+    save("cmd-" + command, {"rc": r.returncode, "out": r.stdout[:24000], "err": r.stderr[:8000], "asked": 0})
+    out({"Command": {"CommandId": command, "DocumentName": opts["document-name"], "Status": "Pending", "InstanceIds": [ID]}})
+elif cmd == "ssm get-command-invocation":
+    command = opts["command-id"]
+    c = load("cmd-" + command, None)
+    if c is None:
+        die("InvocationDoesNotExist", "", "GetCommandInvocation")
+    c["asked"] += 1
+    save("cmd-" + command, c)
+    # Första frågan: inte klart än.
+    status = "InProgress" if c["asked"] == 1 else ("Success" if c["rc"] == 0 else "Failed")
+    done = status != "InProgress"
+    out({
+        "CommandId": command,
+        "InstanceId": ID,
+        "DocumentName": "AWS-RunShellScript",
+        "ResponseCode": c["rc"] if done else -1,
+        "Status": status,
+        "StatusDetails": status,
+        "StandardOutputContent": c["out"] if done else "",
+        "StandardErrorContent": c["err"] if done else "",
+    })
+else:
+    print(f"fake-aws förstår inte: {' '.join(sys.argv[1:])}", file=sys.stderr)
+    sys.exit(252)

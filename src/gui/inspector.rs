@@ -13,9 +13,13 @@ use crate::mstp::{Instance, Mstp};
 
 #[path = "inspector_acl.rs"]
 mod acl_ui;
+#[path = "inspector_ad.rs"]
+pub(super) mod ad_section;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_eigrp.rs"]
+mod eigrp_section;
 #[path = "inspector_evpn.rs"]
 mod evpn_ui;
 #[path = "inspector_flode.rs"]
@@ -30,10 +34,14 @@ mod isis_ui;
 mod mat_ui;
 #[path = "inspector_mcast.rs"]
 mod mcast_ui;
+#[path = "inspector_modbus.rs"]
+mod modbus_section;
 #[path = "inspector_mpls.rs"]
 mod mpls_ui;
 #[path = "inspector_nat64.rs"]
 mod nat64_ui;
+#[path = "inspector_pd.rs"]
+mod pd_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -42,6 +50,8 @@ mod qos_ui;
 mod routing;
 #[path = "inspector_sr.rs"]
 mod sr_ui;
+#[path = "inspector_srv6.rs"]
+mod srv6_ui;
 #[path = "inspector_ssh.rs"]
 mod ssh_ui;
 #[path = "inspector_tunnel.rs"]
@@ -75,6 +85,7 @@ pub struct InspectorInfo<'a> {
     pub problems: &'a [Problem],
     pub vm: VmUi<'a>,
     pub az: AzureUi<'a>,
+    pub aws: AwsUi<'a>,
     /// Avläsningar som appen gjort (nyckel från `InspectorAction::Read`).
     pub reads: &'a HashMap<String, ReadOut>,
     /// Labbets nyckel, som namnger sparade data utan `data_id`.
@@ -85,6 +96,8 @@ pub struct InspectorInfo<'a> {
     pub guest: bool,
     /// Portarna på 127.0.0.1 där SSH-servern lyssnar.
     pub ssh_ports: &'a std::collections::BTreeMap<NodeId, u16>,
+    pub rest_ports: &'a std::collections::BTreeMap<NodeId, u16>,
+    pub gnmi_ports: &'a std::collections::BTreeMap<NodeId, u16>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -132,12 +145,30 @@ pub struct AzureUi<'a> {
     pub manual: bool,
 }
 
+/// Läget för AWS. Jobb, lägesrader och tunnlar finns i `AzureUi` (gemensamma).
+pub struct AwsUi<'a> {
+    pub installed: bool,
+    /// `None` = vet inte än (kontrollerar).
+    pub logged_in: Option<bool>,
+    pub identity: Option<&'a crate::aws::Identity>,
+    pub profile: &'a str,
+    pub region: &'a str,
+    pub instances: &'a [crate::aws::Instance],
+    pub loading: bool,
+}
+
 /// Saker panelen ber appen göra.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
     /// Öppna fönstret Zero trust.
     OpenZeroTrust,
+    /// Prova att `user` loggar in i domänen från datorn `client`.
+    AdLogin {
+        client: String,
+        user: String,
+        password: String,
+    },
     /// Öppna kommandologgen (vem körde vad över SSH).
     OpenAudit,
     /// Öppna fönstret Webbrandvägg.
@@ -150,6 +181,7 @@ pub enum InspectorAction {
     Telefoni(NodeId),
     /// Fönstret IoT.
     OpenIot,
+    OpenModbus,
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -195,6 +227,12 @@ pub enum InspectorAction {
     AzureStartVm(NodeId),
     AzureStopVm(NodeId),
     AzureInstallWg,
+    AwsOpenWindow,
+    AwsRefresh,
+    AwsConnect(NodeId),
+    AwsDisconnect(NodeId),
+    AwsStart(NodeId),
+    AwsStop(NodeId),
     OpenUrl(String),
     /// Kör ett kommando som root en gång i bakgrunden och säg hur det gick.
     Run {
@@ -224,6 +262,11 @@ pub enum InspectorAction {
         link: LinkId,
         node: Option<NodeId>,
     },
+    /// Wireshark på veth-änden under MACsec: det krypterade på kabeln.
+    CaptureCable {
+        link: LinkId,
+        node: NodeId,
+    },
     /// Fånga till en PCAP-fil.
     CapturePcap {
         link: LinkId,
@@ -235,6 +278,8 @@ pub enum InspectorAction {
 mod dns_section;
 #[path = "inspector_k8s.rs"]
 mod k8s_section;
+#[path = "inspector_macsec.rs"]
+mod macsec_section;
 #[path = "inspector_portal.rs"]
 mod portal_section;
 #[path = "inspector_sdwan.rs"]
@@ -857,6 +902,7 @@ fn node_view(
         .into_iter()
         .map(|(name, _)| name)
         .collect();
+    let eigrp_nets = eigrp_section::suggested_networks(&crate::frr::interfaces(topo, node));
     let vrf_ifaces: Vec<(String, String)> = crate::vrf::ifaces(topo, node)
         .into_iter()
         .map(|x| (x.0, x.1))
@@ -872,6 +918,7 @@ fn node_view(
         bfd: None,
         mpls: Some(crate::mpls::defaults(topo, node)),
         pim: Some(crate::pim::Pim::default()),
+        srv6: Some(crate::srv6::Srv6::default()),
         vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
@@ -893,6 +940,13 @@ fn node_view(
         .nodes
         .iter()
         .filter(|n| crate::iot::broker_service(n).is_some())
+        .map(|n| n.name.clone())
+        .collect();
+    let plc_names: Vec<String> = crate::modbus::plcs(topo).iter().map(|n| n.name.clone()).collect();
+    let filter_names: Vec<String> = topo
+        .nodes
+        .iter()
+        .filter(|n| n.ns.modbus_filter.is_some())
         .map(|n| n.name.clone())
         .collect();
     // Enheterna som hör till den här mäklaren (för reglerna).
@@ -955,6 +1009,10 @@ fn node_view(
             );
         }
     }
+    let ad_domains = ad_section::choices(topo);
+    if let Some(n) = topo.node_mut(id) {
+        ad_section::client_section(ui, n, id, &ad_domains, info, actions);
+    }
     k8s_section::section(ui, topo, id, info, actions);
     if !info.guest {
         ssh_ui::section(ui, topo, id, info, actions);
@@ -983,9 +1041,12 @@ fn node_view(
                     Appliance::None | Appliance::Iptelefon | Appliance::Sensor | Appliance::Styrdon
                 )
         {
-            live::services_section(ui, n, id, &candidates, &roa_hints, info, actions);
+            live::services_section(ui, n, id, &candidates, &roa_hints, info, actions, &ad_domains);
         }
         iot_section::broker_section(ui, n, id, &sensors, &actuators);
+        if n.creates_netns() || n.kind.is_switch() {
+            modbus_section::section(ui, n, id, &plc_names, &filter_names, actions);
+        }
         if n.creates_netns() {
             live::client_section(ui, n, info, actions);
             dns_section::node_section(ui, n, info, actions);
@@ -1151,6 +1212,7 @@ fn node_view(
                 &rpki_servers,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            eigrp_section::settings(ui, n, id, &ospf_ifaces, &eigrp_nets);
             hsrp_section::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             acl_ui::settings(ui, n, id, &ospf_ifaces);
@@ -1321,6 +1383,9 @@ fn node_view(
         if kind == NodeKind::Azure {
             azure_section(ui, n, info, actions, &mut suggest_vm);
         }
+        if kind == NodeKind::Aws {
+            aws_section::section(ui, n, info, actions, &mut suggest_vm);
+        }
         if kind == NodeKind::External {
             heading(ui, tr("Befintligt gränssnitt"));
             ui.weak(
@@ -1337,8 +1402,8 @@ fn node_view(
             .map(|l| l.id)
             .and_then(|l| addressing::suggest(topo, l, id));
         if let (Some(a), Some(n)) = (sug, topo.node_mut(id)) {
-            if n.kind == NodeKind::Azure {
-                n.azure.addrs = vec![a];
+            if let Some(addrs) = n.cloud_addrs_mut() {
+                *addrs = vec![a];
             } else {
                 n.vm.addrs = vec![a];
             }
@@ -1348,7 +1413,10 @@ fn node_view(
     live::dhcp_section(ui, topo, id, info, actions);
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
+    srv6_ui::live_section(ui, topo, id, info, actions);
+    pd_ui::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    eigrp_section::live_section(ui, topo, id, info, actions);
     hsrp_section::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
@@ -1458,6 +1526,8 @@ fn link_view(
         }
     }
     if !radio {
+        macsec_section::fields(ui, topo, id);
+        live::macsec_status(ui, topo, id, info, actions);
         netem_fields(ui, topo, id);
         live::netem_status(ui, topo, id, info, actions);
     }
@@ -1588,7 +1658,7 @@ fn netem_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
         .any(|x| topo.node(*x).is_some_and(|x| x.kind == NodeKind::External));
     let one_way = [l.a.node, l.b.node].iter().any(|x| {
         topo.node(*x)
-            .is_some_and(|x| matches!(x.kind, NodeKind::Vm | NodeKind::Azure))
+            .is_some_and(|x| x.kind == NodeKind::Vm || x.kind.is_cloud())
     });
     heading(ui, tr("Kabelegenskaper"));
     if external {
@@ -2695,6 +2765,125 @@ fn parse_routes(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// Labbadressen och rutterna inuti en molnmaskin (steg 3), gemensamt för
+/// Azure och AWS.
+#[allow(clippy::too_many_arguments)]
+fn cloud_address_fields(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    key: &str,
+    addrs: &mut Vec<String>,
+    routes: &mut Vec<String>,
+    suggest: &mut bool,
+    addr_width: f32,
+    route_width: f32,
+) {
+    ui.horizontal(|ui| {
+        let key = egui::Id::unique((key, "addrs", id));
+        if let Some(v) = buf_edit(
+            ui,
+            key,
+            addrs,
+            |a| a.join(", "),
+            |s| Some(parse_addrs(s)),
+            "192.168.1.50/24",
+            addr_width,
+        ) {
+            *addrs = v;
+        }
+        if ui
+            .button(tr("Föreslå"))
+            .on_hover_text(tr("Föreslår en ledig adress i samma nät som kabeln"))
+            .clicked()
+        {
+            *suggest = true;
+        }
+    });
+    let aws = key == "aws";
+    ui.label(if aws {
+        tr("Extra rutter i instansen")
+    } else {
+        tr("Extra rutter i VM:en")
+    });
+    let key = egui::Id::unique((key, "routes", id));
+    if let Some(v) = buf_edit(
+        ui,
+        key,
+        routes,
+        |a| a.join(", "),
+        |s| Some(parse_routes(s)),
+        "192.168.2.0/24 via 192.168.1.1",
+        route_width,
+    ) {
+        *routes = v;
+    }
+    ui.weak(if aws {
+        tr("Exempel: 192.168.2.0/24 via 192.168.1.1, så att instansen når ett annat labbnät. Skilj flera med komma.")
+    } else {
+        tr("Exempel: 192.168.2.0/24 via 192.168.1.1, så att VM:en når ett annat labbnät. Skilj flera med komma.")
+    });
+}
+
+/// Knappen som installerar WireGuard när det saknas.
+fn wireguard_missing(ui: &mut egui::Ui, missing: bool, actions: &mut Vec<InspectorAction>) {
+    if !missing {
+        return;
+    }
+    ui.colored_label(
+        yellow(ui),
+        tr("WireGuard saknas på datorn, och tunneln behöver det."),
+    );
+    if ui
+        .button(tr("Installera WireGuard"))
+        .on_hover_text(tr(
+            "Installerar wireguard-tools (och wireguard-go om kärnan saknar WireGuard)",
+        ))
+        .clicked()
+    {
+        actions.push(InspectorAction::AzureInstallWg);
+    }
+}
+
+/// Snurran och de senaste lägesraderna för ett pågående jobb.
+fn job_progress(ui: &mut egui::Ui, label: &str, lines: Option<&Vec<String>>) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(trl(label));
+    });
+    let lines = lines.map_or(&[][..], Vec::as_slice);
+    for l in &lines[lines.len().saturating_sub(4)..] {
+        ui.weak(trl(l));
+    }
+}
+
+/// Hur den byggda tunneln mår. `hint` visas när ingen kontakt fås.
+fn tunnel_health(ui: &mut egui::Ui, tunnel: Tunnel, hint: &str) {
+    match tunnel {
+        Tunnel::Up(s) => {
+            ui.colored_label(
+                Color32::from_rgb(70, 190, 100),
+                trf(format!("Tunneln är uppe: senaste kontakt för {s} s sedan")),
+            );
+        }
+        Tunnel::Unknown => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr("Väntar på kontakt…"));
+            });
+        }
+        Tunnel::NoContact(s) if s < 30 => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(trf(format!("Väntar på kontakt ({s} s)…")));
+            });
+        }
+        Tunnel::NoContact(_) => {
+            ui.colored_label(red(ui), tr("Ingen kontakt än"));
+            ui.weak(hint);
+        }
+    }
+}
+
 fn azure_section(
     ui: &mut egui::Ui,
     n: &mut crate::model::Node,
@@ -2821,43 +3010,16 @@ fn azure_section(
     ui.add_space(6.0);
     ui.label(RichText::new(tr("3. Adress i Azure-VM:en")).strong());
     ui.weak(tr("Adressen på VM:ens nya nätkort (vx-natlabb), alltså labbnätet. VM:ens vanliga Azure-adress rörs inte."));
-    ui.horizontal(|ui| {
-        let key = egui::Id::unique(("az_addrs", id));
-        if let Some(v) = buf_edit(
-            ui,
-            key,
-            &n.azure.addrs,
-            |a| a.join(", "),
-            |s| Some(parse_addrs(s)),
-            "192.168.1.50/24",
-            150.0,
-        ) {
-            n.azure.addrs = v;
-        }
-        if ui
-            .button(tr("Föreslå"))
-            .on_hover_text(tr("Föreslår en ledig adress i samma nät som kabeln"))
-            .clicked()
-        {
-            *suggest = true;
-        }
-    });
-    ui.label(tr("Extra rutter i VM:en"));
-    let key = egui::Id::unique(("az_routes", id));
-    if let Some(v) = buf_edit(
+    cloud_address_fields(
         ui,
-        key,
-        &n.azure.routes,
-        |a| a.join(", "),
-        |s| Some(parse_routes(s)),
-        "192.168.2.0/24 via 192.168.1.1",
+        id,
+        "az",
+        &mut n.azure.addrs,
+        &mut n.azure.routes,
+        suggest,
+        150.0,
         230.0,
-    ) {
-        n.azure.routes = v;
-    }
-    ui.weak(tr(
-        "Exempel: 192.168.2.0/24 via 192.168.1.1, så att VM:en når ett annat labbnät. Skilj flera med komma.",
-    ));
+    );
     if n.azure.routes.iter().any(|r| is_default_route(r)) {
         ui.colored_label(
             red(ui),
@@ -2870,31 +3032,9 @@ fn azure_section(
     ui.label(RichText::new(tr("4. Anslut")).strong());
     let connected = n.azure.connected();
     let ready = n.azure.chosen() && az.logged_in == Some(true);
-    if az.missing_wg {
-        ui.colored_label(
-            yellow(ui),
-            tr("WireGuard saknas på datorn, och tunneln behöver det."),
-        );
-        if ui
-            .button(tr("Installera WireGuard"))
-            .on_hover_text(tr(
-                "Installerar wireguard-tools (och wireguard-go om kärnan saknar WireGuard)",
-            ))
-            .clicked()
-        {
-            actions.push(InspectorAction::AzureInstallWg);
-        }
-    }
+    wireguard_missing(ui, az.missing_wg, actions);
     if let Some(label) = busy {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(trl(label));
-        });
-        if let Some(lines) = az.progress.get(&id) {
-            for l in lines.iter().rev().take(4).rev() {
-                ui.weak(trl(l));
-            }
-        }
+        job_progress(ui, label, az.progress.get(&id));
     } else if connected {
         match az.tunnel.get(&id).copied().unwrap_or(Tunnel::Unknown) {
             _ if !info.applied => {
@@ -2903,28 +3043,13 @@ fn azure_section(
                     ui.weak(tr("Tryck på Bygg (F5) för att bygga tunneln."));
                 }
             }
-            Tunnel::Up(s) => {
-                ui.colored_label(
-                    green,
-                    trf(format!("Tunneln är uppe: senaste kontakt för {s} s sedan")),
-                );
-            }
-            Tunnel::Unknown => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tr("Väntar på kontakt…"));
-                });
-            }
-            Tunnel::NoContact(s) if s < 30 => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(trf(format!("Väntar på kontakt ({s} s)…")));
-                });
-            }
-            Tunnel::NoContact(_) => {
-                ui.colored_label(red(ui), tr("Ingen kontakt än"));
-                ui.weak(tr("Kontrollera att VM:en är igång, att UDP-porten är öppen i Azure (nätverkssäkerhetsgruppen) och att datorn når internet."));
-            }
+            t => tunnel_health(
+                ui,
+                t,
+                tr(
+                    "Kontrollera att VM:en är igång, att UDP-porten är öppen i Azure (nätverkssäkerhetsgruppen) och att datorn når internet.",
+                ),
+            ),
         }
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -2987,6 +3112,9 @@ fn azure_section(
     let _ = (blue, azure::DEFAULT_PORT);
 }
 
+#[path = "inspector_aws.rs"]
+mod aws_section;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3037,6 +3165,8 @@ mod tests {
             for selection in nodes.into_iter().chain(links) {
                 let info = InspectorInfo {
                     ssh_ports: &Default::default(),
+                    rest_ports: &Default::default(),
+                    gnmi_ports: &Default::default(),
                     guest: false,
                     applied: false,
                     status: &Default::default(),
@@ -3048,6 +3178,15 @@ mod tests {
                         starting: &starting,
                         live: &Default::default(),
                         missing_qemu: false,
+                    },
+                    aws: AwsUi {
+                        installed: true,
+                        logged_in: Some(true),
+                        identity: None,
+                        profile: "",
+                        region: "",
+                        instances: &[],
+                        loading: false,
                     },
                     az: AzureUi {
                         installed: true,

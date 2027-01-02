@@ -1,9 +1,9 @@
 # Ändringslogg
 
-## Kommande
+## 0.15.0
 
 - **Skyddade labbfiler:** kryptera labbet med ett lösenord (Arkiv, Skydda med lösenord), eller spara en kopia utan hemligheter att dela med andra. Även ögonblicksbilder och det sparade byggda nätet krypteras. `natlabb skydda`, `oppna-skydd`, `utan-hemligheter` och `--losenordsfil`. Nya labbfiler med lösenord kan bara läsas av ägaren.
-- **Lösenord i processlistan:** tjänsternas konfiguration skickas inte längre på kommandoraden när nätet byggs, så andra användare på datorn kan inte läsa den. Journalen sparar den inte heller.
+- **Lösenord i processlistan:** tjänsternas konfiguration skickas inte längre på kommandoraden när nätet byggs, så andra användare på datorn kan inte läsa den. Journalen sparar den inte heller. Undantaget är Kubernetes-klustrets token.
 - **Labbtester mot det byggda nätet:** adresser, VLAN, rutter och UDP-portar mäts nu på riktigt, och "når inte" godkänns inte när tjänsten bara är avstängd.
 - **Import från GNS3 och EVE-NG:** öppna projekt och exporterade arkiv i Arkiv-menyn eller med `natlabb import`. Importen hämtar och startar inget.
 - **Adressplanerare:** dela upp ett nät efter antal enheter, se allt som ändras och lägg in det med ett ångra-steg. Med kalkylator och `natlabb adressplan`.
@@ -12,6 +12,15 @@
 - **HSRP:** redundant gateway som på Cisco (version 1 och 2), med `standby` i kommandoraden och Cisco-importen, status i inspektorn, feltest och mallen `hsrp`. `standby` ger nu HSRP i stället för VRRP; `vrrp` fungerar som förut.
 - **Webbrandvägg (WAF):** nginx med ModSecurity och OWASP:s regler framför labbets webbservrar, med lägena Upptäck och Blockera, händelselogg, ofarliga provbegäranden och mallen `waf`.
 - **Krypterad DNS:** DoT och DoH på labbets DNS-server och datorer, spärr och omstyrning på routern, kanariedomänen och mallen `doh`.
+- **Automation:** NETCONF, RESTCONF och gNMI till routrar och switchar (`netconf-yang`, `restconf`, `gnxi`), mallen `automation` och export av en `main.tf` för Terraform eller OpenTofu.
+- **MACsec:** kablar mellan datorer, routrar och switchar kan krypteras, med nycklar som förhandlas (MKA, 128 bitar) eller är fasta (256 bitar). Mall `macsec`.
+- **Trådlöst:** WPA2- och WPA3-Enterprise mot labbets RADIUS-server, med VLAN per användare. Mall `wifi-foretag`.
+- **Industrinät med Modbus:** styrenhet, operatörspanel, Modbusfilter och zoner, mallen `industri` och en Academy-kurs om att hålla styrsystemet åtskilt från kontoret.
+- **SRv6:** Segment Routing över IPv6, med styrda vägar och L3VPN per VRF.
+- **IPv6-prefix från leverantören (DHCPv6-PD):** kundens router får ett prefix och delar ut ett eget /64 på varje LAN.
+- **AWS:** Linux-instanser i Amazon EC2 kan kopplas in i ritningen som en Azure-VM (fönstret AWS, `natlabb aws` och MCP). Anslutningsskriptet lämnar inte längre kvar en provlänk i maskinen, inte heller i Azure.
+- **Active Directory med Samba:** domänkontrollant med användare, grupper och OU:er, filserver i domänen med utdelningar efter grupp, och datorer som medlemmar med Prova inloggning. Mallen `ad`.
+- **EIGRP** på routrarna (IPv4) med egen tjänst: `router eigrp` i kommandoraden och Cisco-importen, grannar och topologi i inspektorn, `D`-rutter, omkoppling med DUAL och mallen `eigrp`. Rutter från DHCP visas i `show ip route` nu som `S` med avstånd 254, som på Cisco, för `D` är EIGRP.
 - **Vägspårningen** prövar nu brandväggen med trafikens eget protokoll och porten efter en portvidarebefordran.
 - **Paket för arm64:** Nätlabb går att installera på till exempel Raspberry Pi 5 med 64-bitars system. Virtuella maskiner emuleras där och blir långsamma.
 

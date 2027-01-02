@@ -114,6 +114,27 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     for (node, severity, message) in crate::ssh::problems(t) {
         push(&mut out, severity, Some(node), None, message);
     }
+    for n in t.nodes.iter().filter(|n| n.ssh.restconf || n.ssh.gnmi) {
+        if crate::ssh::active(n) && crate::deps::find_in_path("openssl").is_none() {
+            warning(
+                &mut out,
+                Some(n.id),
+                None,
+                format!(
+                    "Programmet openssl är inte installerat, så RESTCONF och gNMI på {} får inget certifikat.",
+                    n.name
+                ),
+            );
+        }
+    }
+    for (node, is_error, message) in crate::modbus::problems(t) {
+        let severity = if is_error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        push(&mut out, severity, Some(node), None, message);
+    }
     for (node, is_error, message) in crate::iot::problems(t) {
         let severity = if is_error {
             Severity::Error
@@ -231,6 +252,7 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
     }
     check_dns(t, &mut out);
     check_wifi(t, &mut out);
+    check_macsec(t, &mut out);
     out.extend(
         crate::evpn::problems(t)
             .into_iter()
@@ -253,6 +275,54 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
                 link: None,
             }),
     );
+    out.extend(
+        crate::srv6::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
+        crate::pd::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    for n in &t.nodes {
+        let server = crate::pd::server_of(n).is_some() && !crate::pd::server_installed();
+        let client = crate::pd::client_of(n).is_some();
+        let missing = [
+            (server, crate::pd::SERVER_PACKAGE),
+            (
+                client && crate::deps::find_in_path("dhclient").is_none(),
+                "isc-dhcp-client",
+            ),
+            (
+                client && crate::deps::find_in_path("dnsmasq").is_none(),
+                "dnsmasq-base",
+            ),
+        ];
+        for (gone, package) in missing {
+            if gone {
+                out.push(Problem {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "Paketet {package} är inte installerat, så prefixdelegeringen i `{}` startas inte.",
+                        n.name
+                    ),
+                    node: Some(n.id),
+                    link: None,
+                });
+            }
+        }
+    }
     out.extend(
         crate::nat64::problems(t)
             .into_iter()
@@ -318,6 +388,7 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
             .into_iter()
             .chain(crate::vrrp::problems(t))
             .chain(crate::hsrp::problems(t))
+            .chain(crate::eigrp::problems(t))
             .chain(crate::pppoe::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,
@@ -332,6 +403,18 @@ fn validate_view(t: &Topology) -> Vec<Problem> {
 
 /// Funktioner som behöver kärnmoduler, så att det syns före bygget och inte mitt i.
 fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
+    if crate::srv6::used(t)
+        && std::path::Path::new("/proc/sys/net/ipv6/conf/all").exists()
+        && !std::path::Path::new("/proc/sys/net/ipv6/conf/all/seg6_enabled").exists()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar SRv6 (CONFIG_IPV6_SEG6_LWTUNNEL): SID och inkapsling går inte att lägga in."
+                .into(),
+        );
+    }
     let mirrors = t
         .nodes
         .iter()
@@ -413,6 +496,22 @@ fn check_wifi(t: &Topology, out: &mut Vec<Problem>) {
     }
 }
 
+/// MACsec: vad som inte går att kombinera, nycklarna och MTU.
+fn check_macsec(t: &Topology, out: &mut Vec<Problem>) {
+    if t.links.iter().all(|l| l.macsec.is_none()) {
+        return;
+    }
+    let found = crate::macsec::problems(t, crate::macsec::module_available(), crate::macsec::installed());
+    for (error, node, message) in found {
+        out.push(Problem {
+            severity: if error { Severity::Error } else { Severity::Warning },
+            message,
+            node: Some(node),
+            link: None,
+        });
+    }
+}
+
 pub fn has_errors(problems: &[Problem]) -> bool {
     problems.iter().any(|p| p.severity == Severity::Error)
 }
@@ -477,6 +576,8 @@ fn ifname_problem(name: &str) -> Option<String> {
         Some(format!("namnet är längre än {MAX_IFNAME} tecken"))
     } else if name == "lo" {
         Some("namnet `lo` är reserverat".into())
+    } else if crate::macsec::underlay_ok(name) {
+        Some("namnen `nlms…` är reserverade för MACsec".into())
     } else if name.chars().any(|c| c == '/' || c == ':' || c.is_whitespace()) {
         Some("namnet får inte innehålla '/', ':' eller mellanslag".into())
     } else if name.starts_with('-')
@@ -559,7 +660,7 @@ fn check_netem(out: &mut Vec<Problem>, link: LinkId, q: &Netem, a: &Node, b: &No
     let has = |k: NodeKind| a.kind == k || b.kind == k;
     let note = if has(NodeKind::External) {
         "egenskaperna sätts inte, eftersom Nätlabb aldrig lägger en kö på datorns egna gränssnitt."
-    } else if has(NodeKind::Vm) || has(NodeKind::Azure) {
+    } else if has(NodeKind::Vm) || has(NodeKind::Azure) || has(NodeKind::Aws) {
         "egenskaperna gäller bara trafiken mot den virtuella maskinen, inte från den."
     } else {
         return;
@@ -1035,8 +1136,11 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
         check_vm_guest(t, out, n, &mut all_addrs);
     }
 
-    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
-        for a in &n.azure.addrs {
+    for n in &t.nodes {
+        let Some(cloud) = n.cloud() else {
+            continue;
+        };
+        for a in cloud.addrs {
             match parse_cidr(a) {
                 Some((ip, _)) => all_addrs.entry(ip).or_default().push(n.id),
                 None => error(
@@ -1051,19 +1155,22 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
             }
         }
     }
-    // Tunnlarna till Azure använder 10.254.0.0/16 för sina egna adresser.
-    if t.nodes.iter().any(|n| n.kind == NodeKind::Azure) {
+    // Tunnlarna till molnet använder 10.254.0.0/16 för sina egna adresser.
+    if t.nodes.iter().any(|n| n.kind.is_cloud()) {
         let overlay: IpAddr = "10.254.0.0".parse().unwrap();
+        let azure = t.nodes.iter().any(|n| n.kind == NodeKind::Azure);
         for (ip, nodes) in &all_addrs {
             if subnet_contains(overlay, 16, *ip) {
-                warning(
-                    out,
-                    nodes.first().copied(),
-                    None,
+                let text = if azure {
                     format!(
                         "Adressen {ip} ligger i 10.254.0.0/16, som Nätlabb använder inuti tunnlarna till Azure. Välj ett annat nät, t.ex. 192.168.1.0/24."
-                    ),
-                );
+                    )
+                } else {
+                    format!(
+                        "Adressen {ip} ligger i 10.254.0.0/16, som Nätlabb använder inuti tunnlarna till AWS. Välj ett annat nät, t.ex. 192.168.1.0/24."
+                    )
+                };
+                warning(out, nodes.first().copied(), None, text);
             }
         }
     }
@@ -1868,6 +1975,27 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
     }
+    let ec2: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Aws && n.aws.chosen())
+        .collect();
+    for (i, a) in ec2.iter().enumerate() {
+        if ec2[..i]
+            .iter()
+            .any(|b| b.aws.instance_id == a.aws.instance_id && b.aws.region == a.aws.region)
+        {
+            error(
+                out,
+                Some(a.id),
+                None,
+                format!(
+                    "Instansen `{}` är redan vald i en annan nod. Varje EC2-instans kan bara finnas en gång i nätet.",
+                    a.aws.instance_id
+                ),
+            );
+        }
+    }
     for n in &t.nodes {
         if n.kind != NodeKind::Host && n.ns.in_root {
             warning(
@@ -1879,7 +2007,7 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
         }
         let links: Vec<_> = t.links_of(n.id).filter(|l| l.a.node != l.b.node).collect();
         match n.kind {
-            NodeKind::Azure => check_azure(out, n, links.len()),
+            NodeKind::Azure | NodeKind::Aws => check_cloud(out, n, links.len()),
             // Ett nätverkssystem har en port per kabel och egna kontroller.
             NodeKind::Vm if n.system().is_some() => {
                 if let Some(sys) = n.system() {
@@ -2021,8 +2149,12 @@ fn check_container(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
     }
 }
 
-fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
+fn check_cloud(out: &mut Vec<Problem>, n: &Node, cables: usize) {
     let name = &n.name;
+    let ec2 = n.kind == NodeKind::Aws;
+    let Some(cfg) = n.cloud() else {
+        return;
+    };
     match cables {
         0 => warning(
             out,
@@ -2035,28 +2167,65 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
             out,
             Some(n.id),
             None,
-            format!("Azure-VM:en `{name}` har {k} kablar men får bara ha en. Ta bort de andra."),
+            if ec2 {
+                format!("EC2-instansen `{name}` har {k} kablar men får bara ha en. Ta bort de andra.")
+            } else {
+                format!("Azure-VM:en `{name}` har {k} kablar men får bara ha en. Ta bort de andra.")
+            },
         ),
     }
-    let cfg = &n.azure;
-    if !cfg.chosen() {
+    if ec2 {
+        let a = &n.aws;
+        let bad = [
+            (!a.instance_id.is_empty() && !crate::aws::valid_instance_id(&a.instance_id))
+                .then_some(&a.instance_id),
+            (!a.region.is_empty() && !crate::aws::valid_region(&a.region)).then_some(&a.region),
+            (!a.profile.is_empty() && !crate::aws::valid_profile(&a.profile)).then_some(&a.profile),
+        ];
+        for v in bad.into_iter().flatten() {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "`{}` i {name} är inget giltigt instans-id, region eller profil.",
+                    crate::aws::clean(v)
+                ),
+            );
+        }
+    }
+    if !cfg.chosen {
         warning(
             out,
             Some(n.id),
             None,
-            format!(
-                "Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."
-            ),
+            if ec2 {
+                format!(
+                    "Välj vilken EC2-instans {name} är: klicka på {name} och välj en instans under AWS i panelen till höger."
+                )
+            } else {
+                format!(
+                    "Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."
+                )
+            },
         );
-    } else if !cfg.connected() {
+    } else if !cfg.connected {
         warning(
             out,
             Some(n.id),
             None,
-            format!("Tryck på Anslut under {name} så förbereds Azure-VM:en. Tills dess byggs ingen tunnel."),
+            if ec2 {
+                format!(
+                    "Tryck på Anslut under {name} så förbereds EC2-instansen. Tills dess byggs ingen tunnel."
+                )
+            } else {
+                format!(
+                    "Tryck på Anslut under {name} så förbereds Azure-VM:en. Tills dess byggs ingen tunnel."
+                )
+            },
         );
     }
-    for r in &cfg.routes {
+    for r in cfg.routes {
         let mut it = r.split_whitespace();
         let dest = it.next().unwrap_or("");
         if dest == "default" || dest == "0.0.0.0/0" || dest == "::/0" {
@@ -2064,9 +2233,15 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
                 out,
                 Some(n.id),
                 None,
-                format!(
-                    "Rutten `{r}` i {name} är en standardrutt. Då skulle Azure-VM:en skicka all sin trafik, även den till Azure, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
-                ),
+                if ec2 {
+                    format!(
+                        "Rutten `{r}` i {name} är en standardrutt. Då skulle instansen skicka all sin trafik, även den till AWS, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
+                    )
+                } else {
+                    format!(
+                        "Rutten `{r}` i {name} är en standardrutt. Då skulle Azure-VM:en skicka all sin trafik, även den till Azure, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
+                    )
+                },
             );
             continue;
         }
@@ -2301,6 +2476,22 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // Domänens namn, lösenord, användare och grupper.
+            if s.kind == crate::model::ServiceKind::DomainController {
+                for message in crate::ad::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            if crate::ad::is_member(s) && !crate::ad::member_installed() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    "winbind är inte installerat, så filservern kan inte gå med i domänen. Installera \
+                     paketen winbind och libnss-winbind."
+                        .into(),
+                );
+            }
             // Filserverns utdelningar, användare och nät.
             if s.kind == crate::model::ServiceKind::Fileserver {
                 for message in crate::fileserver::problems(s) {
@@ -2345,6 +2536,19 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+        }
+        for message in crate::ad::node_problems(t, n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if crate::ad::is_client(n) && !crate::ad::client_installed() {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                "kinit är inte installerat, så datorn kan inte logga in i domänen. Installera paketet \
+                 krb5-user."
+                    .into(),
+            );
         }
         for message in crate::svcdata::problems(t, n) {
             warning(out, Some(n.id), None, message);
@@ -2590,6 +2794,29 @@ fn check_ra(t: &Topology, out: &mut Vec<Problem>) {
             }
             if let Some(seg) = segs.iter().position(|x| x.ends.contains(&key)) {
                 adverts.push((seg, n.id, s.dhcp6));
+            }
+        }
+    }
+    // En router med delegerat prefix annonserar också i sina LAN.
+    for n in t.nodes.iter() {
+        let Some(c) = crate::pd::client_of(n) else {
+            continue;
+        };
+        for (seg, x) in segs.iter().enumerate() {
+            let lan = x.ends.iter().any(|(l, node, vid)| {
+                *node == n.id
+                    && t.links
+                        .iter()
+                        .find(|k| k.id == *l)
+                        .and_then(|k| {
+                            let (me, other) = k.ends_for(n.id)?;
+                            let name = t.placement(me, other)?.ifname;
+                            Some(vid.map_or(name.clone(), |v| format!("{name}.{v}")))
+                        })
+                        .is_some_and(|name| c.lans.contains(&name))
+            });
+            if lan {
+                adverts.push((seg, n.id, false));
             }
         }
     }
@@ -3073,7 +3300,7 @@ fn check_nat6(out: &mut Vec<Problem>, n: &Node, wan: &str, nets6: &[(String, IpA
         );
     }
     // Med dynamisk routing kan de inre näten läras in, så de går inte att veta här.
-    if !n.ns.routing.is_empty() {
+    if n.ns.routing.uses_frr() {
         return;
     }
     for f in &n.ns.forwards {
@@ -3122,7 +3349,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let mut auto6: Vec<String> = Vec::new();
     for l in t.links_of(id).filter(|l| l.a.node != l.b.node) {
         if let Some((ep, peer)) = l.ends_for(id) {
-            has_dhcp |= ep.iface.dhcp;
+            has_dhcp |= ep.iface.dhcp || !ep.iface.auto6.is_off();
             let pname = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
             addrs.extend(ep.iface.addrs.iter().filter_map(|a| parse_cidr(a)));
             let v6 = |name: &str, a: &String| {

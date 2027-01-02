@@ -341,18 +341,14 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                         gw: None,
                     })
                 }
-                NodeKind::Vm | NodeKind::Azure => out.push(If3 {
+                NodeKind::Vm | NodeKind::Azure | NodeKind::Aws => out.push(If3 {
                     node: n.id,
                     link: l.id,
                     vid: None,
                     name: "eth0".into(),
                     vrf: String::new(),
                     parent: "eth0".into(),
-                    addrs: parse_addrs(if n.kind == NodeKind::Vm {
-                        &n.vm.addrs
-                    } else {
-                        &n.azure.addrs
-                    }),
+                    addrs: parse_addrs(n.cloud().map_or(&n.vm.addrs[..], |c| c.addrs)),
                     up: true,
                     live_down: None,
                     dhcp: false,
@@ -624,6 +620,10 @@ fn set_device(
         evpn: None,
         bfd: None,
         mpls: None,
+        srv6: None,
+        srv6_off: None,
+        pd_server: None,
+        pd_client: None,
         flow_export: None,
         ssh: Default::default(),
         service_zero_trust: None,
@@ -661,6 +661,10 @@ fn set_device(
         azure_addrs: None,
         azure_routes: None,
         azure_port: None,
+        aws_instance: None,
+        aws_addrs: None,
+        aws_routes: None,
+        aws_port: None,
         engine: None,
         image: None,
         command: None,
@@ -687,6 +691,12 @@ fn set_device(
         service_blocked_domains: None,
         service_sql: None,
         service_mail_domain: None,
+        service_realm: None,
+        service_netbios: None,
+        service_admin_password: None,
+        service_ous: None,
+        service_ad_realm: None,
+        ad_realm: None,
         service_accounts: None,
         service_base_dn: None,
         service_groups: None,
@@ -706,6 +716,10 @@ fn set_device(
         iot_password: None,
         iot_topic: None,
         iot_interval: None,
+        zone: None,
+        plc: None,
+        hmi: None,
+        modbus_filter: None,
         mqtt_anonymous: None,
         mqtt_acl: None,
         mqtt_rules: None,
@@ -741,6 +755,7 @@ fn set_device(
         ospf_default_originate: None,
         ospf_hello: None,
         vrrp: None,
+        eigrp: None,
         hsrp: None,
         pppoe: None,
         pppoe_server: None,
@@ -833,6 +848,7 @@ fn edit_iface(
         wifi: None,
         wifi_password: None,
         wifi_ssid: None,
+        wifi_user: None,
         stp_cost: None,
         stp_priority: None,
         voice_vlan: None,
@@ -932,6 +948,7 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         wifi: None,
         wifi_password: None,
         wifi_ssid: None,
+        wifi_user: None,
         stp_cost: None,
         stp_priority: None,
         voice_vlan: None,
@@ -1079,7 +1096,8 @@ impl<'a> Ctx<'a> {
 
     /// Räknar ut vad routingprotokollen ger, när något av dem är påslaget.
     fn assume_routing(&mut self) {
-        if self.t.nodes.iter().all(|n| n.ns.routing.is_empty()) {
+        let none = |n: &crate::model::Node| !n.ns.routing.uses_frr() && n.ns.eigrp.is_none();
+        if self.t.nodes.iter().all(none) {
             return;
         }
         let (vt, virtual_of) = split_vrfs(self.t);
@@ -1647,7 +1665,12 @@ impl<'a> Ctx<'a> {
                 && self.t.node(f.node).is_some_and(|x| {
                     matches!(
                         x.kind,
-                        NodeKind::Pc | NodeKind::Host | NodeKind::Container | NodeKind::Vm | NodeKind::Azure
+                        NodeKind::Pc
+                            | NodeKind::Host
+                            | NodeKind::Container
+                            | NodeKind::Vm
+                            | NodeKind::Azure
+                            | NodeKind::Aws
                     )
                 })
                 && f.addrs.iter().any(|a| net_of(a.0, a.1) == net && a.1 == len)
@@ -1868,6 +1891,8 @@ impl<'a> Ctx<'a> {
         let Some(node) = self.t.node(n) else {
             return (rts, bad);
         };
+        // SRv6: rutterna till de andra routrarnas locatorer.
+        let srv6 = crate::srv6::locator_routes(self.t, n);
         for &i in &mine {
             for a in self.ifs[i].addrs.iter().filter(|a| !(off && a.0.is_ipv6())) {
                 rts.push(Rt {
@@ -1929,14 +1954,17 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
         };
+        for (dst, via, dev) in &srv6 {
+            add(dst, Some((*via).into()), Some(dev), "SRv6", "");
+        }
         match node.kind {
             NodeKind::Vm => {
                 if let Ok(g) = node.vm.gateway.trim().parse() {
                     add("default", Some(g), None, "gateway", "");
                 }
             }
-            NodeKind::Azure => {
-                for r in &node.azure.routes {
+            NodeKind::Azure | NodeKind::Aws => {
+                for r in node.cloud().map_or(&[][..], |c| c.routes) {
                     let mut it = r.split_whitespace();
                     let (Some(d), Some("via"), Some(g)) = (it.next(), it.next(), it.next()) else {
                         continue;
@@ -2908,6 +2936,7 @@ impl<'a> Ctx<'a> {
             }
             if let Some(l) = &mut lsp {
                 crate::sr::advance(self.t, cur, l);
+                crate::srv6::advance(cur, l);
             }
             let (rts, bad) = self.routes(cur);
             let local = rts
@@ -2915,14 +2944,19 @@ impl<'a> Ctx<'a> {
                 .any(|r| r.vrf == w.vrf && r.len > 0 && contains(r.net, r.len, dst));
             let entered = lsp.is_none();
             if entered {
+                // SRv6:s inkapslande rutter går före de vanliga.
+                lsp = crate::srv6::lookup(self.t, cur, &w.vrf, dst);
+                if let Some(l) = &mut lsp {
+                    crate::srv6::advance(cur, l);
+                }
                 // Ett nät i en SR-policy går före routingtabellen.
-                if w.vrf.is_empty() {
+                if lsp.is_none() && w.vrf.is_empty() {
                     lsp = crate::sr::prefix_lsp(self.t, cur, dst);
                 }
                 if lsp.is_none() && !local {
                     lsp = crate::mpls::vpn_route(self.t, cur, &w.vrf, dst);
                 }
-                if let Some(l) = &mut lsp {
+                if let Some(l) = lsp.as_mut().filter(|l| l.srv6.is_empty()) {
                     crate::sr::advance(self.t, cur, l);
                 }
             }
@@ -3359,6 +3393,7 @@ impl<'a> Ctx<'a> {
                         notes.push(nat_note.clone());
                     }
                     let label = match &lsp {
+                        Some(l) if !l.srv6.is_empty() => srv6_note(self.t, l, entered, &rt.label),
                         Some(l) => l.note(self.t, entered, &rt.label, &crate::sr::wire_labels(l, o.node)),
                         None => rt.label.clone(),
                     };
@@ -4356,12 +4391,19 @@ impl<'a> Ctx<'a> {
         let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
         let mut fix = vec![];
         // Kör noden routing ska rutten komma därifrån, inte läggas för hand.
-        let routed = self.t.node(cur).filter(|n| !n.ns.routing.is_empty());
+        let routed = self
+            .t
+            .node(cur)
+            .filter(|n| n.ns.routing.uses_frr() || n.ns.eigrp.is_some());
         if let Some(n) = routed {
             ev.extend(routing_warnings(self.t).map(|(_, m)| m));
             text = format!(
                 "{nm} ska lära sig vägen med {}. Kontrollera grannarna, areorna, AS-numren och passiva gränssnitt.",
-                n.ns.routing.labels()
+                match (!n.ns.routing.uses_frr(), n.ns.eigrp.is_some()) {
+                    (true, _) => "EIGRP".to_string(),
+                    (false, true) => format!("{} och EIGRP", n.ns.routing.labels()),
+                    (false, false) => n.ns.routing.labels(),
+                }
             );
         }
         for &i in mine.iter().filter(|_| routed.is_none()) {
@@ -4848,6 +4890,18 @@ fn finish(
             tunnel: None,
         });
     }
+    // Säg till när ett hopp går över en krypterad kabel.
+    for h in &mut hops {
+        if h.links
+            .iter()
+            .any(|l| t.link(*l).is_some_and(|l| crate::macsec::of(t, l).is_some()))
+        {
+            if !h.note.is_empty() {
+                h.note.push_str(", ");
+            }
+            h.note.push_str("krypterad med MACsec på kabeln");
+        }
+    }
     Trace {
         from,
         to_ip,
@@ -4946,6 +5000,16 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
                 vec![],
                 "Tillåt TCP till mäklarens port (1883, eller 8883 med TLS).",
+                vec![],
+            ),
+        );
+    }
+    // Modbus mellan panelerna, filtren och styrenheterna.
+    for (node, message) in crate::modbus::blocked(t) {
+        out.push(
+            finding(Certainty::Hypothesis, Problem::Firewall, Some(node), message).with(
+                vec![],
+                "Tillåt TCP till styrenhetens port (502) från panelen eller filtret.",
                 vec![],
             ),
         );
@@ -5537,6 +5601,32 @@ pub fn report_findings(t: &Topology, findings: &[Finding]) -> String {
     );
     write_findings(&mut s, t, findings);
     s
+}
+
+/// Hoppets text när paketet går inkapslat i SRv6.
+fn srv6_note(t: &Topology, l: &crate::mpls::Lsp, ingress: bool, route: &str) -> String {
+    let pe = t.node(l.egress).map_or("?", |n| n.name.as_str());
+    let segments = crate::srv6::wire_segments(l);
+    if !ingress {
+        return format!(
+            "{}{pe} segment [{segments}] via {route}",
+            crate::srv6::TRANSIT_NOTE
+        );
+    }
+    let vrf = if l.vrf.is_empty() {
+        String::new()
+    } else {
+        format!(" (VRF {})", l.vrf)
+    };
+    let policy = if l.policy.is_empty() {
+        String::new()
+    } else {
+        format!(" (väg {})", l.policy)
+    };
+    format!(
+        "{}{pe}{vrf}{policy} segment [{segments}] via {route}",
+        crate::srv6::INGRESS_NOTE
+    )
 }
 
 #[cfg(test)]

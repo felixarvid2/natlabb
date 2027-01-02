@@ -63,7 +63,7 @@ command="natlabb samtid-bro",restrict ssh-ed25519 AAAA... gunnar
 
 Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spara filen. En gäst kan trycka **Föreslå bygge**. Medan ritningen delas är **Bygg direkt** avstängt, och förhandsgranskningen visas alltid när gäster har ändrat något. Allt som gästen ändrar kontrolleras mot en lista över tillåtna fält. Det här nekas (hela ändringen backas med ett meddelande):
 
-- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
+- att lägga till, ändra eller ta bort containrar, Kubernetes, Azure- och AWS-maskiner, befintliga nätverkskort och enheter i datorns egen namnrymd, och kablar till dem (de går bara att flytta), och inställningarna i virtuella maskiner,
 - egna nft-regler, SQL, mappar för sparade filer, egna IDS-regler, nätverksstart (PXE), VXLAN på switchar och "värden är datorn själv",
 - ritningens namn och anteckningar, datorer i delade labb och kluster,
 - listor som blir orimligt långa (över 1 000 poster, 16 tjänster på en enhet eller 64 konton i en tjänst),
@@ -71,7 +71,7 @@ Bara värden kan bygga, riva, köra kommandon, öppna konsoler, spela in och spa
 
 **Det som når värdens riktiga nät är låst.** Nätlabb räknar ut vilka enheter och kablar som sitter i samma lager 2-nät som ett befintligt nätverkskort, en Azure-maskin, värden själv, en befintlig container, en virtuell maskin med egna QEMU-argument, en switchtunnel eller en VXLAN-tunnel till en adress utanför ritningen. Switchar, bryggade gränssnitt, VXLAN och EVPN med samma VNI, och allt trådlöst följs, och VLAN räknas inte som en gräns. Gästen får bara flytta det som sitter där, varken ändra eller ta bort det eller koppla något nytt dit. En router i det nätet är låst, men näten på dess andra ben går att ändra. Det som ett DHCP-relä där skickar vidare till är också låst. Varje switch ligger på värddatorn, som tar emot router advertisements, så de får en gäst inte ändra på ett nät med en switch.
 
-Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen, liksom datorerna i delade labb (ssh-mål och adresser) och Azure-uppgifterna. Gästen kan inte kopiera QEMU-kommandon eller libvirt-XML. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Har värden en hemlighet inskriven i fri text stryks den där också, även efter att den bytts eller tagits bort. Det gästen själv skriver visas som skrivet, så att det inte går att gissa hemligheter genom att se vad som blir dolt. Blir det fler än 2 000 olika hemligheter under en delning avslutas den. Det gäster ändrat minns Nätlabb tills nätet är byggt som ritningen, även efter att delningen slutat. Så länge visas förhandsgranskningen alltid, AI:n frågar före varje ändring och bygge, och knappar som kör kommandon (omstart av en tjänst, Starta VM, återställning av en port med flera) använder det byggda nätet. Värdens egen AI ändrar annars ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
+Lösenord och nycklar (samma lista som för AI) visas som `[dold]` hos gästen, liksom datorerna i delade labb (ssh-mål och adresser) och Azure- och AWS-uppgifterna. Gästen kan inte kopiera QEMU-kommandon eller libvirt-XML. Ett orört `[dold]` behåller värdens värde; det går inte att flytta till ett annat fält. Har värden en hemlighet inskriven i fri text stryks den där också, även efter att den bytts eller tagits bort. Det gästen själv skriver visas som skrivet, så att det inte går att gissa hemligheter genom att se vad som blir dolt. Blir det fler än 2 000 olika hemligheter under en delning avslutas den. Det gäster ändrat minns Nätlabb tills nätet är byggt som ritningen, även efter att delningen slutat. Så länge visas förhandsgranskningen alltid, AI:n frågar före varje ändring och bygge, och knappar som kör kommandon (omstart av en tjänst, Starta VM, återställning av en port med flera) använder det byggda nätet. Värdens egen AI ändrar annars ritningen som vanligt och alla ser det; en gäst kan inte använda den, och AI-styrningen på gästens dator är avstängd.
 
 Två som ändrar olika fält får båda sina ändringar. Ändrar de samma fält vinner den sista, och den andra får ett meddelande. Tas en enhet bort medan någon annan ändrar den vinner borttagningen. **Ångra** backar bara de egna ändringarna och lämnar det som någon annan ändrat sedan dess. Tappas anslutningen försöker gästen igen och får hela ritningen; det som ritats under avbrottet skickas om där ingen annan ändrat samma sak. Gästens egen ritning läggs undan och kommer tillbaka när gästen lämnar.
 
@@ -289,9 +289,33 @@ AI-klienter har `natlabb_iot` och `natlabb_iot_command`.
 
 I mallen får kontoret nå mäklaren och enheterna, medan IoT-nätet bara når mäklarens TCP-port 8883, varken kontoret eller Internet. Kontrollen av nätet varnar för enheter utan mäklare, okända användare, ACL som stoppar enhetens eget ämne, anonyma anslutningar, avsaknad av TLS, en brandvägg eller access-lista som stoppar porten och IoT-enheter i samma nät som kontorsdatorerna.
 
-Begränsningar: bara IPv4, en mäklare per dator och en dator (inte delade labb), bara QoS 0 och 1, inga bryggor mellan mäklare. Enheter i samma VLAN når varandra. Lösenorden skickas kodade (base64) till de fasta skripten och syns därför för den som kan läsa processlistan medan nätet byggs, precis som för andra tjänster. Ansible- och containerlab-exporten sätter inte upp IoT-nätet.
+Begränsningar: bara IPv4, en mäklare per dator och en dator (inte delade labb), bara QoS 0 och 1, inga bryggor mellan mäklare. Enheter i samma VLAN når varandra. Lösenorden skickas dolda till de fasta skripten och syns inte i processlistan medan nätet byggs. Ansible- och containerlab-exporten sätter inte upp IoT-nätet.
 
 Kräver paketet `mosquitto`. Paketet startar en egen tjänst på datorn; Nätlabb använder den inte (`sudo systemctl disable --now mosquitto` stänger av den).
+
+## Industrinät med Modbus
+
+Mallen **Industrinät med Modbus** visar hur ett styrsystem (OT) hålls åtskilt från kontoret (IT): ett kontorsnät, en DMZ med historikserver och filter, ett driftnät med operatörspanelen och ett styrnät med två styrenheter. Allt är en simulering i labbet; ingenting ansluts till riktig utrustning.
+
+**Modbus har ingen inloggning och ingen kryptering.** Den som når TCP-port 502 kan läsa och skriva. Skyddet är att bara rätt datorer når porten.
+
+- **Styrenhet (PLC)** väljs i inspektorn under Industrinät på en dator. Det är en egen Modbus TCP-server (funktionskod 1–6, 15 och 16, felkod 01–03) med en enkel process: vattentank, transportband eller värme, med automatik eller manuellt läge, börvärde, gränser och nödstopp.
+- **Operatörspanel (HMI)** läser styrenheterna med valt intervall, direkt eller genom ett filter, och kan skriva.
+- Fönstret **Industrinät** (Ctrl+K) visar processbilden med värden hämtade över labbets nät genom panelen, en kurva, styrenheternas logg (vem som läste eller skrev vad och när, i UTC) och fliken **Zoner**.
+- **Zoner** (kontor, DMZ, drift, styrning, enligt Purdue-modellen) märks på enheter och switchar. Nätlabb visar vilka flöden brandväggarna och access-listorna släpper och varnar när kontoret når port 502.
+- **Modbusfiltret** på en router eller dator i DMZ släpper eller nekar per källa, unit id, funktionskod och registerområde. Utan regel får man bara läsa. Det nekade får felkod 01, loggas och kan skickas till loggservern.
+- Academy har kursen **Industrinät**, där kontoret från början når styrenheten.
+
+```
+sudo natlabb modbus status labb.json [--json]
+natlabb modbus zoner labb.json
+sudo natlabb modbus las labb.json pc1 plc-tank niva
+sudo natlabb modbus skriv labb.json hmi plc-tank borvarde 80
+```
+
+Kommandona använder samma vanliga klient som panelen och går bara mellan enheter i ritningen. AI-klienter har `natlabb_modbus` och `natlabb_modbus_write`.
+
+Begränsningar: bara IPv4. Fel unit id ger felkod 0B. Ett filter på en enhet med brandvägg går förbi reglerna för vidarebefordran (nätkontrollen varnar), så lägg det på en egen dator. Labbtest kan kräva att port 502 nås eller inte, men inte ett registervärde. Paketflödet visar inte Modbus för sig. Zoner märks inte på VLAN. Industrinätet går inte i ett labb över flera datorer och följer inte med i Ansible- eller containerlab-exporten.
 
 ## Länkaggregering (bonding och LACP)
 
@@ -379,6 +403,7 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | Databasserver | PostgreSQL | [Databasserver](#databasserver) |
 | E-postserver | Postfix och Dovecot | [E-postserver](#e-postserver) |
 | Katalogserver | OpenLDAP | [Katalogserver](#katalogserver) |
+| Domänkontrollant | Active Directory med Samba | [Active Directory](#active-directory-samba) |
 | Proxyserver | Squid eller Tinyproxy | [Proxyserver](#proxyserver) |
 | VPN-gateway | WireGuard eller OpenVPN | [VPN-gateway](#vpn-gateway-wireguard-och-openvpn) |
 | IPsec | IKEv2 med strongSwan mellan två gateways | [IPsec](#ipsec-strongswan-ikev2) |
@@ -868,6 +893,20 @@ Bara den som har loggat in får söka, och lösenorden kan aldrig läsas, bara a
 
 slapd körs i en egen mountnamnrymd där tjänstens filer ligger över `/var/lib/ldap`, så att Ubuntus AppArmor-profil för slapd gäller utan ändringar. En AI-assistent sätter fälten med `service_base_dn`, `service_accounts` och `service_groups`. Kräver paketen `slapd` och `ldap-utils`. Riktigt test i `tests/real_ldap.rs`.
 
+## Active Directory (Samba)
+
+Palettposten **Domänkontrollant** skapar en dator med en domänkontrollant (Samba AD DC): Kerberos, LDAP, SMB och DNS. Inspektorn har fälten **Domän** (t.ex. `labb.test`, inte `.local`), **NetBIOS-namn**, **Adminlösenord**, **Användare** (högst 30), **Grupper** (högst 15), **Organisationsenheter** (högst 10) och **Utdelningar**, visar de senaste inloggningarna ur loggen och har på medlemsdatorerna knappen **Prova inloggning** (biljett och gruppmedlemskap). Lösenorden måste uppfylla Windows-reglerna (minst 7 tecken, tre av fyra teckenslag, inte användarnamnet); tomt fält ger `Natlabb123!`. Mallen **ad** har en domänkontrollant, en filserver i domänen och två datorer där bara den ena användaren kommer åt utdelningen `prov`.
+
+Så hänger det ihop:
+
+- **DNS** är Sambas egen. Datorer i domänen (och filservern) ska ha domänkontrollantens adress som **namnserver**; ingen vidarebefordran från labbets DNS-server behövs. Okända namn skickas vidare till `service_forwarders` om sådana är satta. Filservern och datorerna får A-poster i domänen.
+- **Datorer** (fältet *Med i domänen*) får en `krb5.conf` under `/run/natlabb/ad/<namn>/`. I datorns kommandorad: `export KRB5_CONFIG=/run/natlabb/ad/pc1/krb5.conf`, sedan `kinit anna` och `smbclient //fil1.labb.test/prov --use-kerberos=required`. Datorn får inget maskinkonto och ingen PAM-inloggning.
+- **Filservern** (Samba, fältet *Domän*) går med i domänen med `net ads join` och kör winbind, så att utdelningar begränsas med domängrupper och domänanvändare. NFS kan inte gå med. Anslutningen görs om när tjänsten byggs om.
+- Domänen skapas första gången (några sekunder upp till flera minuter på en långsam dator) och ligger i tjänstens katalog under `/var/lib/natlabb/data/`. Den skapas om bara när domännamnet, NetBIOS-namnet, datorns namn eller adress ändras; nya användare, grupper och enheter läggs in utan att domänen byggs om. Databasen ligger kvar när nätet rivs, töm den med `natlabb data clear`.
+- Allt körs i egna mount-, pid- och nätnamnrymder: datorns `/etc/samba`, `/var/lib/samba`, `krb5.conf` och `nsswitch.conf` rörs inte, och tjänsten lyssnar bara i nodens nät. Lösenorden skickas aldrig som kommandoradsargument i klartext, syns inte i förhandsgranskningen och visas inte för AI-assistenten.
+
+Begränsningar: en domän per dator, bara IPv4, inga grupprinciper, förtroenden eller flera domänkontrollanter, och ingen Windows-klient är provad. En AI-assistent sätter fälten med `service_engine sambaad`, `service_realm`, `service_netbios`, `service_admin_password`, `service_ous`, `service_ad_realm` och `ad_realm`. Kräver paketen `samba-ad-dc`, `winbind`, `libnss-winbind` och `krb5-user`. `libnss-winbind` lägger till `winbind` i datorns `/etc/nsswitch.conf` vid installationen; det går att ta bort, labbet har en egen. Riktigt test i `tests/real_ad.rs`.
+
 ## Filserver (Samba och NFS)
 
 Palettposten **Filserver** skapar en dator med Samba (`smbd`) på port 445, en utdelning (`delad`) och användaren `anna`. Inspektorn har **Användare** (högst 20), **Utdelningar** (högst 10, med namn, bara läsning och vilka användare som får komma in; ingen ikryssad betyder alla) och **Tillåtna nät** (tomt = alla). I labbfilen:
@@ -928,6 +967,16 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 - **Blockerade domäner** nekas före tillåtelsen, så en klient når aldrig fram till dem genom proxyn. En domän gäller också dess underdomäner.
 
 Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
+
+## IPv6-prefix från leverantören (DHCPv6-PD)
+
+Hemma får routern oftast inte en adress utan ett helt nät av leverantören, ett **delegerat prefix**. Det begärs med DHCPv6 i en så kallad **IA_PD**. Ett **/56** rymmer 256 nät av storleken **/64**, och varje LAN behöver ett /64 för att datorerna ska kunna välja sina adresser själva.
+
+I routerns inspektor kryssar du i **Delar ut prefix (leverantör)**: gränssnittet mot kunden (med en IPv6-adress /64 och en router advertisement, som ger kunden standardrutten), en pool (t.ex. `fd00:100::/48`), delegerad längd (56) och lånetid. Hos kunden kryssar du i **Begär prefix (kund)**: gränssnittet mot leverantören och LAN-portarna. Varje LAN-port får sitt /64 i ordning, annonseras med SLAAC, och en `unreachable`-rutt tar hand om resten av prefixet. Leverantören får rutten till det delegerade prefixet. Byter leverantören pool begär kunden om prefixet, LAN:en får det nya och det gamla fasas ut. Ändras leverantörens inställningar börjar den med en tom leasedatabas, så att inga gamla lån förnyas.
+
+Leverantören kör `kea-dhcp6` (paketet `kea-dhcp6-server`) i en egen mountnamnrymd med katalogen `/run/natlabb/pd/<nod>/`, så att datorns `/etc/kea` och tjänster inte rörs. Kunden kör `dhclient -6 -P` och `dnsmasq`. Inspektorn och `sudo natlabb pd labb.json` visar leasarna (prefix, kundens MAC, giltighetstid) och hur kunden delat upp prefixet. Med `natlabb mcp`: `pd_server` och `pd_client`. Mallen **IPv6-prefix från leverantören** visar det, och uppdraget **Prefix från leverantören** i Academy har en för liten delegerad längd att rätta.
+
+Riktigt test i `tests/real_dhcpv6pd.rs`. Begränsningar: går inte över PPPoE; ritningens vägspårning känner inte till delegerade prefix (de bestäms först i det byggda nätet); ett delegerat prefix per kund; Ansible- och containerlab-exporten utelämnar det.
 
 ## VPN-gateway (WireGuard och OpenVPN)
 
@@ -1535,7 +1584,7 @@ Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `te
 
 **IPv6 (6VPE).** Ge varje MPLS-router även en **Loopback IPv6** (t.ex. `2001:db8:ff::1`) och kör IS-IS som underlag: då får IPv6 egna etiketter i kärnan (LDP för IPv6, eller IPv6-SID med Segment Routing), PE-routrarna byter även kundernas IPv6-rutter med VPNv6 och kunderna kan ha IPv6-adresser. Kärnans länkar behöver inga egna IPv6-adresser. Med OSPF säger valideringen ifrån, för OSPFv3 delar inte ut etiketter i FRR, och med bara IPv4-kärna läggs VPNv6-rutterna inte in i kärnan (mätt med FRR 8.4 och 10.7). Vägspårningen visar stacken även för IPv6.
 
-SRv6 används inte: FRR 10.7 installerar SID:en i IS-IS (locator, End och End.X) men FRR 8.4, som CI har, kan det inte, och BGP-tjänster över SRv6 är inte provade.
+Vägar skrivna som IPv6-adresser finns i stället i [SRv6](#srv6).
 
 ### Segment Routing
 
@@ -1547,7 +1596,19 @@ En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den h
 
 Vägspårningen och paketflödet visar etikettstacken hopp för hopp. Live-läget visar nod-SID:en, LFIB och policyerna med läge och orsak. Kommandoraden har `show segment-routing mpls`, `show segment-routing traffic-eng policy`, `show mpls forwarding-table` och `segment-routing mpls` under `router ospf`. Med `natlabb mcp`: fältet `mpls.sr`. Mallen **Segment Routing med L3VPN** har en kort och en lång väg, och en policy som skickar kunden bla den långa.
 
-Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer; adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
+Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6 genom IS-IS, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer (statisk SRv6 finns nedan); adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
+
+### SRv6
+
+Segment Routing över IPv6 skriver vägen som en lista av IPv6-adresser i paketet, utan etiketter och utan FRR. Kryssa i **SRv6** i routerns routingdel. Varje SRv6-router har en **locator** (/48 eller /64, annars väljs `fc00:0:N::/48`) som dess **SID** tas ur: `::1` skickar vidare (End), `::e00`, `::e01` ... skickar till en viss granne (End.X), `::d000` och uppåt packar upp i en VRF (End.DT46) och `::d4`, `::d6` packar upp i den vanliga tabellen. Grannar är SRv6-routrar med globala IPv6-adresser i samma nät på en gemensam länk.
+
+Nätlabb räknar ut kortaste vägen ur ritningen och lägger in allt i kärnan med `ip -6 route ... encap seg6local` och `encap seg6`. **L3VPN**: kryssa i VRF:er, så delas de med VRF:en med samma namn i de andra SRv6-routrarna, IPv4 och IPv6 (anslutna nät och statiska rutter). **Styrda vägar** har ett namn, ett mål, en lista med routrar (`p2`) eller grannlänkar (`p2>p3`) att gå genom, och vilka VRF:er eller nät de gäller. Högst 6 segment.
+
+Bara grannlänkarna är betrodda: på andra gränssnitt kastas paket till routerns locator och paket som redan har en segmentlista. Brandväggen gäller paketet efter att det packats upp. Det yttre huvudet tar 40 byte plus 8 och 16 byte per segment, så sätt MTU 1600 på länkarna mellan SRv6-routrarna.
+
+Vägspårningen och paketflödet visar segmentlistan, routerns inspektor och rapporten visar SID och vägar, och ögonblicksbilder visar skillnader i det byggda nätet. `natlabb srv6 labb.json` skriver tabellen, och i `natlabb mcp` finns fälten `srv6` och `srv6_off`. Mallen **SRv6: styrd väg och L3VPN** har en kort och en lång väg och en kund i två VRF:er.
+
+Kärnan behöver `CONFIG_IPV6_SEG6_LWTUNNEL` (och `CONFIG_NET_VRF` för L3VPN). Riktigt test i `tests/real_srv6.rs`. Begränsningar: inget routingprotokoll delar ut SID:en (FRR 8.4 kan inte, och FRR 10 används inte för det), så en bruten länk läggs inte om förrän nätet byggs om med länken borttagen; ingen komprimerad SID (uSID); ingen HMAC; Ansible- och containerlab-exporten utelämnar SRv6; delade labb på flera datorer är inte provade.
 
 ## Redundant gateway (VRRP med keepalived)
 
@@ -1584,6 +1645,22 @@ Tjänsten öppnar uttagen som root, byter sedan till `nobody` och behåller bara
 - Version 2 har inte testats mot riktig Cisco-utrustning.
 - IP-trafik till den virtuella MAC-adressen skickas in på det riktiga gränssnittet (`tc`), så att access-listor, brandväggens zoner och policyregler gäller som vanligt. ARP för den virtuella adressen kommer in på `hsrp0`.
 - Ritningen visar inte vem som är Active, precis som för VRRP: titta i inspektorn.
+
+## EIGRP
+
+Routrarna kan köra EIGRP (RFC 7868) för IPv4 med den klassiska metriken. FRR:s `eigrpd` går inte att lita på vid omkoppling, så Nätlabb kör en egen liten tjänst (`natlabb eigrp-vakt`) i routerns namnrymd. Den öppnar uttagen för IP-protokoll 88 som root, byter sedan till `nobody` och behåller bara rätten att ändra nät (CAP_NET_ADMIN). Konfiguration, läge och logg ligger i `/run/natlabb/eigrp/<nod>/`.
+
+Det som stöds: AS-nummer, `network` med jokertecken, router-id, passiva gränssnitt, `bandwidth` och `delay` per gränssnitt, hello och hold, K-värden, omfördelning av anslutna nät och statiska rutter (externa, AD 170), lika dyra vägar (`maximum-paths`, 4 som förval) och `variance`. DUAL har feasible successor, frågor och svar samt stuck-in-active. Rutterna läggs i kärnan med `proto eigrp` och tas bort när tjänsten stoppas.
+
+EIGRP sätts i inspektorn under **EIGRP**, med `router eigrp` i kommandoraden eller med `set_device` och `eigrp` i `natlabb mcp`. **EIGRP-status** visar grannar och topologi, och kommandoraden har `show ip eigrp neighbors`, `topology` och `interfaces` (`D` och `D EX` i `show ip route`). Vägspårningen och ”Vad händer om?” räknar ut rutterna utan att nätet är byggt. Feltest kan stoppa tjänsten (grannarna får veta det direkt) eller krascha den (de väntar ut hold-tiden). Mallen `eigrp` har tre routrar i en triangel och två datorer. Riktigt test i `tests/real_eigrp.rs`.
+
+**Gränser:**
+
+- Bara IPv4, ingen autentisering (MD5 går inte att kontrollera mot RFC 7868, så den finns inte alls), ingen summering, ingen stub, ingen bred metrik, ingen VRF och ingen namngiven konfiguration. En annonserad tredje parts next hop används inte.
+- Alla på ett nät kan bli grannar. Släpp bara in EIGRP på gränssnitt du litar på, och gör övriga passiva.
+- Rutterna får metriken 19 (interna) och 21 (externa) i kärnan. Anslutna och statiska rutter vinner alltid, interna EIGRP-rutter går före OSPF, RIP och BGP och externa efter dem. På Cisco vinner eBGP (AD 20) över interna EIGRP-rutter; här gör EIGRP det.
+- Provat mot FRR:s `eigrpd` 8.4.4, inte mot riktig Cisco-utrustning. Omkoppling med `eigrpd` i grannskapet går inte att lita på: den kan svara med en väg den just förlorat, och då blir ett borttaget nät kvar som en slinga hos grannarna.
+- Exporten till Ansible och containerlab tar inte med EIGRP, och säger det.
 
 ## VRF (flera routingtabeller)
 
@@ -1656,7 +1733,20 @@ Alla radiokort i en grupp skapas i den första accesspunktens namnrymd, så dato
 
 `show wlan summary` och `show wireless client summary` i kommandoraden visar näten och var datorerna är. Mallen **Trådlöst kontor: roaming och gästnät** (`natlabb template tradlost-kontor`) har två accesspunkter med ett kontorsnät i VLAN 10 och ett gästnät i VLAN 20 som bara når internet.
 
-Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktiga test i `tests/real_wifi.rs` och `tests/real_wifi_roaming.rs`.
+Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktiga test i `tests/real_wifi.rs` och `tests/real_wifi_roaming.rs`.
+
+### WPA2- och WPA3-Enterprise
+
+Välj skyddet **WPA2-Enterprise** eller **WPA3-Enterprise** på ett SSID så loggar var och en in med eget konto mot en RADIUS-server i labbet (PEAP med MSCHAPv2, samma konton som för 802.1X). Accesspunkten får en egen adress på bryggan (**AP-adress**, i samma nät som servern, otaggat), serverns adress och den delade hemligheten; den läggs själv till som klient på servern. På datorns trådlösa länk anger du användarnamn och kontots lösenord. Mallen **Trådlöst på företaget: konto och VLAN** visar det med två accesspunkter.
+
+- Har kontot ett VLAN på RADIUS-servern hamnar datorn i det, annars i nätets eget VLAN. Kabeln till switchen bär VLAN:en taggade.
+- Servern får ett certifikat från labbets CA med namnet `radius.natlabb`. Datorn kontrollerar både utfärdaren och namnet, och det går inte att stänga av: utan kontrollen kan en accesspunkt med samma nätnamn ta emot inloggningen.
+- WPA2-Enterprise använder nyckelhanteringen WPA-EAP, WPA3-Enterprise använder SHA-256 (WPA-EAP-SHA256) med obligatorisk PMF. 192-bitarsläget och EAP-TLS (certifikat för användarna) finns inte.
+- Vem som är inloggad på vilken accesspunkt, och i vilket VLAN, syns i accesspunktens panel och med `show wireless client summary`.
+- Att byta accesspunkt ger en ny inloggning; snabb övergång (802.11r) finns inte för Enterprise.
+- RADIUS-servern måste ligga på samma dator som accesspunkten. Datorernas VLAN ändras först vid nästa inloggning eller bygge.
+
+En AI-assistent sätter `ap.security` till `wpa2-enterprise` eller `wpa3-enterprise` med `ap.radius`, och `set_interface` med `wifi_user` och `wifi_password`. Riktigt test i `tests/real_wifi_enterprise.rs`.
 
 ## PPPoE (uppringning mot en leverantör)
 
@@ -2214,6 +2304,41 @@ Gränser:
 
 Riktigt test i `tests/real_natatkomst.rs`.
 
+## MACsec
+
+En kabel mellan datorer, routrar, värdar och switchar kan krypteras med **MACsec** (IEEE 802.1AE): välj kabeln och kryssa **Kryptera med MACsec**. Mallen **MACsec – krypterade kablar** har en krypterad trunk mellan två switchar och en krypterad länk mellan två routrar.
+
+- **Nyckeln** (CAK, 32 eller 64 hexsiffror) och dess namn (CKN) är labbhemligheter. Tomt fält ger en fast labbnyckel. **Annan nyckel i B-änden** ger olika nycklar och därmed ingen trafik.
+- **GCM-AES-128** förhandlar nycklarna med MKA (`wpa_supplicant`). **GCM-AES-256** har fasta nycklar räknade ur CAK, eftersom Ubuntus `wpa_supplicant` bara delar ut 128-bitarsnycklar; de byts inte under körning.
+- **Kryptera** eller bara signera, och **replay-skydd** med fönster.
+- MACsec lägger till 32 byte per ram: en routad port får MTU 1468, en bryggport behåller 1500 och kabeln får 32 byte mer.
+- I nätet får porten sitt vanliga namn (`macsec`-enheten), och veth-änden under den heter `nlms<länk>a`/`b`. Wireshark på porten visar klartext; **Visa kabeln** (under kabeln i inspektorn) visar de krypterade ramarna.
+
+Kommandoraden:
+
+```
+key chain kedja macsec
+ key 4e41544c4142
+  key-string 00112233445566778899aabbccddeeff
+interface GigabitEthernet0/1
+ macsec
+ mka pre-shared-key key-chain kedja
+show macsec summary
+show mka sessions
+```
+
+`mka policy NAMN` (chiffer, replay-fönster, bara signering), `mka pre-shared-key ckn <ckn> cak <cak>` och `macsec encrypt` / `no macsec encrypt` finns också. Byte av nyckel med MKA startar bara om förhandlingen; av/på, chiffer och fasta nycklar bygger om kabeln.
+
+Gränser:
+
+- Inte på trådlösa länkar, länkaggregat, virtuella maskiner, containrar, "Befintligt gränssnitt", kablar mellan två datorer i ett delat labb eller kablar med 802.1X.
+- Nyckelfilerna ligger i `/run/natlabb/macsec` (bara root). De skickas dolda till skriptet som skriver dem och syns inte i processlistan.
+- MKA:s hälsningar (EAPOL) går okrypterade på kabeln, som i verkligheten.
+- En port utan säker kanal släpper inget igenom. Statiska rutter som försvinner när porten stängs läggs tillbaka av en vakt.
+- Export till Ansible och containerlab tar inte med MACsec, och **Hämta in från datorn** känner inte igen det.
+
+Riktigt test i `tests/real_macsec.rs`.
+
 ## Mallar
 
 Under **Arkiv → Mallar** finns färdiga nät:
@@ -2239,6 +2364,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | natatkomst | Nätåtkomst efter användare: två datorer med 802.1X i var sitt VLAN, en skrivare med MAC-inloggning och en okänd dator i gäst-VLAN, se [Nätåtkomst efter användare](#nätåtkomst-efter-användare) |
 | aaa | Administratörsinloggning med TACACS+: två routrar, en administratörsdator och en TACACS+-server med grupperna admin och drift (drift får bara `show`), se [Inloggning mot TACACS+ och RADIUS](#inloggning-mot-tacacs-och-radius) |
+| automation | Automation med NETCONF och RESTCONF: två routrar och en switch med `netconf-yang`, `restconf` och `gnxi`, se [NETCONF, RESTCONF och gNMI](#netconf-restconf-och-gnmi) |
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
@@ -2300,6 +2426,26 @@ Så här fungerar det:
 
 I terminalen finns samma sak: `natlabb azure status`, `natlabb azure login`, `natlabb azure list` och `natlabb azure connect FIL ENHET`.
 
+## AWS (EC2)
+
+Nätlabb kan koppla in dina Linux-instanser i Amazon EC2 på samma sätt som en Azure-VM: de hamnar på samma switch som resten av labben. **Startade instanser kostar pengar hos AWS.** Även avstängda kan kosta för diskar och fasta publika adresser.
+
+1. **Installera AWS CLI** (`aws`), helst version 2 enligt [Amazons anvisning](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html). Version 1 går också.
+2. **Logga in själv** i en terminal som din vanliga användare: `aws configure`, eller `aws configure sso` en gång och sedan `aws sso login`. Nätlabb läser, sparar och visar aldrig några nycklar, och kör aldrig `aws` som root.
+3. **Lägg till instansen:** välj Nät → **AWS…**, välj profil och region, och tryck på **Lägg till**. Där kan du också starta och stoppa instanser.
+4. **Dra en kabel och ge en adress:** dra en kabel till en switch eller dator och ge instansen en labbadress under **3. Adress i instansen**.
+5. **Anslut:** tryck på **Anslut**. Programmet frågar först, eftersom det öppnar en UDP-port. Efter någon minut står tunneln uppe och du kan pinga instansen.
+
+Så här fungerar det:
+
+- **Tunneln** är densamma som för Azure: WireGuard till instansens publika IPv4-adress, med VXLAN inuti.
+- **Instansens sida** sätts upp med SSM (`aws ssm send-command`), utan SSH. Instansen behöver SSM-agenten (finns i Amazon Linux och Ubuntu) och en instansroll med `AmazonSSMManagedInstanceCore`.
+- **Säkerhetsgruppen:** bara UDP-porten (51820) öppnas, från alla adresser (`0.0.0.0/0`, som för Azure), i instansens första säkerhetsgrupp. Regeln märks `natlabb-tunnel <instans-id>`, och **Koppla från** tar bara bort sådana regler. En port som redan var öppen rörs inte. Delar flera instanser samma säkerhetsgrupp får alla porten öppen, och de med samma port delar regeln.
+- **Rättigheter:** `sts:GetCallerIdentity`, `ec2:DescribeInstances`, `ec2:DescribeRegions`, `ec2:DescribeSecurityGroupRules`, `ec2:AuthorizeSecurityGroupIngress`, `ec2:RevokeSecurityGroupIngress`, `ec2:StartInstances`, `ec2:StopInstances`, `ssm:DescribeInstanceInformation`, `ssm:SendCommand` och `ssm:GetCommandInvocation`.
+- **Krav:** Linux, publik IPv4-adress (den byts när instansen startas om, om du inte har en Elastic IP, så tryck på Anslut igen) och `wireguard-tools` på den här datorn.
+
+I terminalen: `natlabb aws status`, `natlabb aws login` (kör `aws sso login`), `natlabb aws list --region eu-north-1`, `natlabb aws connect FIL ENHET` (frågar om porten; `--yes` svarar ja) och `natlabb aws disconnect FIL ENHET`.
+
 ## AI-assistenten
 
 ![AI-assistenten har lagt till en webbserver i nätet, byggt det och testat sidan från en annan dator](docs/ai-assistent.png)
@@ -2359,9 +2505,10 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar och EC2-instanser (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 58 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 65 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_address_plan`, `natlabb_what_if`, `natlabb_test`, `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast`, `natlabb_kubernetes`, `natlabb_flows`, `natlabb_sdwan`, `natlabb_siem`, `natlabb_netbox`, `natlabb_metrics`, `natlabb_zero_trust`, `natlabb_zero_trust_probe`, `natlabb_waf`, `natlabb_waf_probe`, `natlabb_dns_attempts`, `natlabb_iot`, `natlabb_iot_command`, `natlabb_modbus`, `natlabb_modbus_write`, inspelningens `natlabb_recording_list`, `natlabb_recording_show`, `natlabb_recording_start` och `natlabb_recording_stop`, telefonins `natlabb_call_start` och `natlabb_get_calls` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+`natlabb_traffic_stop`, samt AWS-verktygen `natlabb_aws_status`, `natlabb_aws_list_instances`, `natlabb_aws_connect`, `natlabb_aws_disconnect` och `natlabb_aws_power`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -2428,6 +2575,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
 | `show vlan [brief]` | >, # | switch | VLAN och deras portar |
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
+| `show macsec summary` | >, # | båda | MACsec-portarna, chiffer och räknare |
+| `show mka sessions` | >, # | båda | Nyckelförhandlingen på MACsec-portarna |
 | `show wlan summary` | >, # | båda | Labbets trådlösa nät |
 | `show wireless client summary` | >, # | båda | Trådlösa datorer och deras accesspunkt |
 | `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
@@ -2443,6 +2592,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show rpki prefix-table` | >, # | router | ROA:erna från RPKI-servern |
 | `show rpki cache-connection` | >, # | router | Kontakten med RPKI-servern |
 | `show bgp ipv4 unicast rpki {invalid\|valid\|notfound}` | >, # | router | BGP-rutter efter ursprungskontrollen |
+| `show ip eigrp neighbors` | >, # | router | EIGRP-grannarna |
+| `show ip eigrp topology` | >, # | router | EIGRP:s topologitabell |
+| `show ip eigrp interfaces` | >, # | router | Gränssnitten i EIGRP |
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
@@ -2477,6 +2629,28 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show port-security` | >, # | switch | Portar med port security |
 | `show authentication sessions [interface <if>]` | >, # | switch | Vem som är inloggad på portarna |
 | `show dot1x all` | >, # | switch | Portarna med 802.1X |
+| `key chain <name> macsec` | config | båda | Nyckelkedja för MACsec |
+| `no key chain <name>` | config | båda | Ta bort nyckelkedjan |
+| `key <name>` | config-keychain | båda | Nyckelns namn (CKN, hex) |
+| `key-string <name>` | config-keychain | båda | Nyckeln (CAK, 32 eller 64 hex) |
+| `mka policy <name>` | config | båda | MKA-policy |
+| `no mka policy <name>` | config | båda | Ta bort MKA-policyn |
+| `macsec-cipher-suite {gcm-aes-128\|gcm-aes-256}` | config-mka-policy | båda | Chiffer (256 ger fasta nycklar) |
+| `replay-protection window-size <num>` | config-mka-policy | båda | Replay-skydd |
+| `no replay-protection` | config-mka-policy | båda | Inget replay-skydd |
+| `integrity-only` | config-mka-policy | båda | Signera utan att kryptera |
+| `no integrity-only` | config-mka-policy | båda | Kryptera |
+| `macsec` | config-if | båda | MACsec på kabeln |
+| `no macsec` | config-if | båda | Ingen MACsec |
+| `macsec encrypt` | config-if | båda | Kryptera ramarna |
+| `no macsec encrypt` | config-if | båda | Bara signera |
+| `macsec cipher-suite {gcm-aes-128\|gcm-aes-256}` | config-if | båda | Chiffer |
+| `macsec replay-protection window-size <num>` | config-if | båda | Replay-skydd |
+| `no macsec replay-protection` | config-if | båda | Inget replay-skydd |
+| `mka policy <name>` | config-if | båda | Använd MKA-policyn |
+| `mka pre-shared-key key-chain <name>` | config-if | båda | Nyckel ur en nyckelkedja |
+| `mka pre-shared-key ckn <name> cak <name>` | config-if | båda | Nyckel för den här änden |
+| `no mka pre-shared-key` | config-if | båda | Ta bort portens nyckel |
 | `hostname <name>` | config | båda | Byt namn på enheten |
 | `interface <if>` | config | båda | Ställ in ett gränssnitt |
 | `vlan <num>` | config | switch | VLAN (finns när en port använder det) |
@@ -2516,6 +2690,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no router ospf <num>` | config | router | Stäng av OSPF |
 | `router bgp <num>` | config | router | BGP |
 | `no router bgp <num>` | config | router | Stäng av BGP |
+| `router eigrp <num>` | config | router | EIGRP |
+| `no router eigrp <num>` | config | router | Stäng av EIGRP |
+| `ip hello-interval eigrp <num> <num>` | config-if | router | Sekunder mellan EIGRP:s hello |
+| `ip hold-time eigrp <num> <num>` | config-if | router | Hold-tiden grannen får |
+| `delay <num>` | config-if | router | EIGRP:s delay i tiotal mikrosekunder |
+| `bandwidth <num>` | config-if | router | Bandbredd i kbit/s för EIGRP:s metrik |
 | `router rip` | config | router | RIP version 2 |
 | `no router rip` | config | router | Stäng av RIP |
 | `vrf definition <name>` | config | router | Skapa en VRF |
@@ -2603,6 +2783,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no key-string` | ssh-pubkey-user | båda | Ta bort användarens nycklar |
 | `ip scp server enable` | config | båda | scp av running-config |
 | `no ip scp server enable` | config | båda | Ingen scp |
+| `netconf-yang` | config | båda | NETCONF över SSH |
+| `no netconf-yang` | config | båda | Ingen NETCONF |
+| `restconf` | config | båda | RESTCONF över HTTPS |
+| `no restconf` | config | båda | Ingen RESTCONF |
+| `gnxi` | config | båda | gNMI med TLS |
+| `no gnxi` | config | båda | Ingen gNMI |
 | `aaa new-model` | config | båda | Slå på AAA |
 | `no aaa new-model` | config | båda | Stäng av AAA och ta bort dess inställningar |
 | `tacacs server <name>` | config | båda | En TACACS+-server |
@@ -2750,6 +2936,17 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no redistribute {connected\|ospf}` | router bgp | router | Sluta annonsera dem |
 | `segment-routing mpls` | router ospf | router | Segment Routing i stället för LDP |
 | `no segment-routing mpls` | router ospf | router | LDP delar ut etiketterna igen |
+| `network <ip> [<ip>]` | router eigrp | router | Näten som deltar, med jokertecken |
+| `no network <ip> [<ip>]` | router eigrp | router | Ta bort ett nät |
+| `passive-interface <if>` | router eigrp | router | Annonsera men sök inga grannar här |
+| `no passive-interface <if>` | router eigrp | router | Sök grannar här igen |
+| `eigrp router-id <ip>` | router eigrp | router | Router-id |
+| `no eigrp router-id` | router eigrp | router | Automatiskt router-id |
+| `redistribute {connected\|static}` | router eigrp | router | Annonsera anslutna nät eller statiska rutter |
+| `no redistribute {connected\|static}` | router eigrp | router | Sluta annonsera dem |
+| `variance <num>` | router eigrp | router | Även dyrare vägar |
+| `maximum-paths <num>` | router eigrp | router | Högst så många vägar per nät |
+| `no auto-summary` | router eigrp | router | Näten slås aldrig ihop här |
 | `network <ip>` | router rip | router | Gränssnitten i nätet deltar |
 | `no network <ip>` | router rip | router | Gränssnitten i nätet deltar inte |
 | `passive-interface <if>` | router rip | router | Annonsera men skicka inget här |
@@ -2884,11 +3081,57 @@ Mallen **Administratörsinloggning med TACACS+** (`aaa`) visar allt: två routra
 
 Varje kommando i en SSH-session loggas med tid, enhet, användare, adress, kommando, om det tilläts och hur det gick. Lösenord och nycklar maskeras (`username anna secret ***`), också i rader som inte gick att tolka. Loggen visas i fönstret **Kommandologg** (knappen i SSH-delen av inspektorn, med sökning) och med `show accounting` i sessionen, sparas per labb i Nätlabbs tillståndskatalog (0600, högst 2000 poster och 1 MiB) och skickas till enhetens loggserver och, med `aaa accounting`, till TACACS+-servern (`accounting.log`). Loggen förs av Nätlabb: den gäller SSH, inte kommandoraden i fönstret, och skyddar inte mot den som själv sköter datorn.
 
+### NETCONF, RESTCONF och gNMI
+
+Routrar och switchar kan också styras med maskinläsbara protokoll. Alla tre är avstängda tills du slår på dem, per enhet, i inspektorns SSH-del eller på kommandoraden:
+
+```
+username admin privilege 15 secret ETT-BRA-LOSENORD
+netconf-yang
+restconf
+gnxi
+```
+
+| Protokoll | I labbet | Från den egna datorn | Klienter som provats |
+| --- | --- | --- | --- |
+| NETCONF (RFC 6241/6242) | port 830, och SSH-port 22 med subsystemet `netconf` | samma port som SSH (från 2201) | ncclient |
+| RESTCONF (RFC 8040, JSON) | HTTPS på port 443 | från 8443 | curl, Terraform |
+| gNMI 0.10 (gRPC, TLS) | port 9339 | från 9339 | pygnmi |
+
+Inspektorn visar portarna, och `sudo natlabb ssh-server FIL` skriver ut dem. Mallen **Automation med NETCONF och RESTCONF** (`automation`) har allt påslaget.
+
+**Datamodellen** är densamma för alla tre, en liten del av IETF:s modeller med två egna för det som saknas: `ietf-system` (värdnamn), `ietf-interfaces` med `ietf-ip` (beskrivning, uppe/nere, IPv4 och IPv6, räknare), `natlabb-vlans` (VLAN och switchportar, på switchar) och `natlabb-routing` (statiska rutter). Det är inte hela modellerna: gränssnitt skapas genom att dra en kabel, och inga SVI:er eller delgränssnitt kan ändras den här vägen.
+
+```
+curl -k -u admin:LOSENORD https://10.80.0.1/restconf/data/ietf-interfaces:interfaces
+curl -k -u admin:LOSENORD -X PATCH -H 'Content-Type: application/yang-data+json' \
+  -d '{"ietf-interfaces:interface":[{"name":"eth1","enabled":false}]}' \
+  'https://10.80.0.1/restconf/data/ietf-interfaces:interfaces/interface=eth1'
+```
+
+NETCONF har bara datalagret `running` (inget `candidate`), `edit-config` med `merge`, `replace`, `create`, `delete` och `remove`, `lock`, `validate`, `close-session` och `kill-session`, och subträdsfilter. gNMI har `Capabilities`, `Get`, `Set` och `Subscribe` (ONCE och SAMPLE/STREAM, minst en sekund mellan mätningarna); ON_CHANGE och POLL saknas, liksom kodningen PROTO.
+
+**Ändringar** går samma väg som i SSH-sessionen: in i ritningen och ut i det byggda nätet, med samma behörighet (skrivning kräver nivå 15), samma AAA (TACACS+ och RADIUS, även kommandoauktorisation), samma godkännanden och samma kommandologg, där varje ändring står som den kommandorad den motsvarar. Hemligheter lämnas aldrig ut: modellen har inga.
+
+**Certifikat.** Varje enhet får ett eget egensignerat certifikat för 127.0.0.1 och sina adresser, i Nätlabbs tillståndskatalog. Labbets CA används inte, eftersom dess privata nyckel aldrig sparas. Certifikatet behålls mellan starter, så det som exporterats till Terraform fortsätter gälla.
+
+**Skydd.** Samma relä och samma tak som för SSH: protokollen tolkas i Nätlabbs vanliga process, aldrig som root. Meddelanden är högst 256 KiB, XML tas utan DTD och entiteter, och antalet sessioner, anrop, noder och prenumerationer har tak.
+
+**Terraform och OpenTofu.** **Arkiv, Exportera Terraform…** (eller `natlabb terraform LABB KATALOG`) skriver en `main.tf` för enheterna med RESTCONF, med deras certifikat i `certs/`. Den använder providern [`magodo/restful`](https://registry.terraform.io/providers/magodo/restful) 0.26.0, som är allmän: de providrar som är byggda för Ciscos YANG-modeller passar inte här, och den här jämför bara fälten som står i filen och prövar certifikatet. Lösenordet står aldrig i filen:
+
+```
+export TF_VAR_password=...
+terraform init && terraform apply
+```
+
+Nätet ska vara byggt och servern igång. `destroy` tar bara bort resurserna ur Terraform; enheterna behåller adresser och rutter. Nätlabb installerar inte Terraform. Byter en enhet port (de delas ut i ordning) går det att ändra med variablerna `port_NAMN`.
+
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat, automation)
 natlabb check FIL                    # kontrollerar en topologifil
+natlabb terraform FIL KATALOG        # main.tf för enheterna med restconf på
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
 sudo natlabb test FIL [--ritning]    # kör labbtesterna (utgångskod 0, 1 eller 2)
 sudo natlabb faulttest FIL --fel F --mellan A,B   # inför ett fel, mät avbrottet, återställ
@@ -2917,6 +3160,8 @@ natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
 natlabb ai FIL "FRÅGA"               # AI-assistenten på en topologifil (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
 natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
+natlabb aws status|login|list        # AWS: inloggning och dina EC2-instanser
+natlabb aws connect FIL ENHET        # förbereder instansen för tunneln (frågar om porten)
 sudo natlabb container list [--engine docker|podman]  # Docker- och Podman-containrar
 natlabb container images             # avbilder som gränssnittet föreslår
 ```
@@ -2976,7 +3221,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 
 **Om en dator inte går att nå** byggs ingenting. Rivning tar bort det som går att nå och säger vad som ligger kvar. Riv igen när datorn svarar.
 
-**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller DNSSEC, eller som har certifikat (HTTPS eller IPsec), måste ligga på samma dator. En klient på en annan dator än webbservern litar inte på labbets CA. Den som tar emot en portspegling måste ligga på samma dator som switchen. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
+**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller DNSSEC, eller som har certifikat (HTTPS eller IPsec), måste ligga på samma dator. En klient på en annan dator än webbservern litar inte på labbets CA. Den som tar emot en portspegling måste ligga på samma dator som switchen. VM:ar, Azure- och AWS-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
 
 ## Säkra byggen: granska, återställning och märken
 

@@ -115,6 +115,7 @@ pub(super) fn exit(e: &mut Env, _: &[String]) -> R {
     e.s.mode = match e.s.mode {
         Mode::Config => Mode::Priv,
         Mode::PubkeyUser(_) => Mode::PubkeyChain,
+        Mode::Key(ref name) => Mode::KeyChain(name.clone()),
         _ => Mode::Config,
     };
     leave_notes(e)
@@ -291,6 +292,9 @@ pub(super) fn no_ipv6_route(e: &mut Env, w: &[String]) -> R {
     }
     one(routes_edit(e, routes))
 }
+
+#[path = "config_eigrp.rs"]
+pub(super) mod eigrp;
 
 #[path = "config_flow.rs"]
 pub(super) mod flow;

@@ -314,7 +314,7 @@ pub(super) fn tables_section(
     if n.system().is_some() {
         return;
     }
-    if !(n.kind.has_netns() || matches!(n.kind, NodeKind::Vm | NodeKind::Azure)) {
+    if !(n.kind.has_netns() || n.kind == NodeKind::Vm || n.kind.is_cloud()) {
         return;
     }
     let ns = topo.node_ns(id);
@@ -1251,6 +1251,7 @@ pub(super) fn port_security_section(
 
 /// Tjänster på en nod: motor, port och egen HTML, samt läget, de senaste
 /// loggraderna och en knapp som startar om tjänsten.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn services_section(
     ui: &mut egui::Ui,
     n: &mut Node,
@@ -1259,6 +1260,7 @@ pub(super) fn services_section(
     roa_hints: &(Vec<crate::rpki::Roa>, Vec<String>),
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
+    domains: &[super::ad_section::Choice],
 ) {
     heading(ui, tr("Tjänster"));
     ui.weak(tr(
@@ -1293,7 +1295,10 @@ pub(super) fn services_section(
                     }
                     if matches!(
                         s.kind,
-                        ServiceKind::Fileserver | ServiceKind::Radius | ServiceKind::Tacacs
+                        ServiceKind::Fileserver
+                            | ServiceKind::Radius
+                            | ServiceKind::Tacacs
+                            | ServiceKind::DomainController
                     ) {
                         ui.label(tr("Port"));
                         ui.label(s.engine.port().to_string());
@@ -1350,7 +1355,14 @@ pub(super) fn services_section(
                 ServiceKind::Monitor => mon::monitor_fields(ui, s),
                 ServiceKind::Mail => mail_fields(ui, s, id, i),
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
-                ServiceKind::Fileserver => share_fields(ui, s, id, i),
+                ServiceKind::Fileserver => {
+                    if !super::ad_section::member_fields(ui, s, id, i, domains) {
+                        share_fields(ui, s, id, i);
+                    }
+                }
+                ServiceKind::DomainController => {
+                    super::ad_section::dc_fields(ui, s, &node, id, i, info, actions);
+                }
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
                 ServiceKind::Tacacs => tacacs_fields(ui, &mut s.tacacs, id, i),
                 ServiceKind::FlowCollector => super::flode_ui::collector_fields(ui),
@@ -1572,6 +1584,10 @@ pub(super) fn services_section(
                     engine: ServiceEngine::Slapd,
                     ..Service::default()
                 });
+            }
+            if ui.button(tr("Domänkontrollant")).clicked() {
+                ui.close();
+                n.ns.services.push(crate::ad::new_service());
             }
             if ui.button(tr("Filserver")).clicked() {
                 ui.close();
@@ -1913,7 +1929,7 @@ fn mail_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
 }
 
 /// En rad per konto: namn, eventuellt fullständigt namn och lösenord.
-fn account_fields(
+pub(super) fn account_fields(
     ui: &mut egui::Ui,
     accounts: &mut Vec<Account>,
     id: NodeId,
@@ -3490,6 +3506,8 @@ pub(super) fn dhcp_section(
 
     if kind == NodeKind::Router {
         ra_section(ui, n, id, &name, &ifs, info, actions);
+        let names: Vec<String> = ifs.iter().map(|i| i.0.clone()).collect();
+        super::pd_ui::settings(ui, n, id, &names);
     }
 
     // Live: lån och logg.
@@ -3939,4 +3957,63 @@ pub(super) fn container_section(
             actions.push(InspectorAction::ContainerWindow);
         }
     });
+}
+
+/// MACsec på kabelns ändar just nu, i ett byggt nät.
+pub(super) fn macsec_status(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(l) = topo.link(id) else { return };
+    let ends = crate::macsec::ends(topo, l);
+    if !info.applied || ends.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(tr("Läge just nu")).italics());
+    for e in ends {
+        let key = format!("macsec:{}", e.dir);
+        want(
+            actions,
+            key.clone(),
+            crate::macsec::show_argv(e.ns.as_deref(), &e.dir, &e.under, &e.dev),
+            3_000,
+        );
+        let name = topo.node(e.node).map_or("?", |n| n.name.as_str());
+        let (state, counters) = match info.reads.get(&key) {
+            None => (tr("läser ...").to_string(), None),
+            Some(o) if o.error.is_some() => (tr("gick inte att läsa").to_string(), None),
+            Some(o) => {
+                let s = crate::macsec::parse_status(&o.text);
+                let state = if s.secured {
+                    tr("säker kanal")
+                } else {
+                    tr("ingen säker kanal")
+                };
+                let counters = format!(
+                    "{} skyddade, {} godkända, {} kastade",
+                    s.out_protected, s.in_ok, s.in_dropped
+                );
+                (state.to_string(), Some(counters))
+            }
+        };
+        ui.weak(format!("{name} {}: {state}", e.dev));
+        if let Some(c) = counters {
+            ui.weak(trf(c));
+        }
+        let tip = tr("Öppnar Wireshark på veth-änden, där ramarna är krypterade.");
+        if ui
+            .button(trf(format!("Visa kabeln från {name}")))
+            .on_hover_text(tip)
+            .clicked()
+        {
+            actions.push(InspectorAction::CaptureCable {
+                link: id,
+                node: e.node,
+            });
+        }
+    }
 }

@@ -6,9 +6,10 @@
 
 use std::collections::HashSet;
 
-use crate::azure::{self, Overlay};
+use crate::ad;
 use crate::bond::{self, BondMode};
 use crate::bondwatch;
+use crate::cloud::{self, Overlay};
 use crate::container;
 use crate::dhclient;
 use crate::dhcp;
@@ -16,6 +17,7 @@ use crate::dmvpn;
 use crate::dns;
 use crate::dnssec;
 use crate::dot1x;
+use crate::eigrp;
 use crate::evpn;
 use crate::evpn_gw;
 use crate::fileserver;
@@ -27,6 +29,7 @@ use crate::ipsec;
 use crate::k8s;
 use crate::ldap;
 use crate::lldp;
+use crate::macsec;
 use crate::mail;
 use crate::matvarden::{self, grafana};
 use crate::mcast;
@@ -38,6 +41,7 @@ use crate::model::{
 use crate::nat64;
 use crate::netem;
 use crate::ntp;
+use crate::pd;
 use crate::portsecurity;
 use crate::pppoe;
 use crate::pxe;
@@ -57,8 +61,10 @@ use crate::vrrp;
 use crate::wan;
 use crate::webcert;
 use crate::wifi;
+use crate::wifi_enterprise;
 use crate::wifi_roam;
 use crate::zerotrust;
+use crate::{aws, azure};
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -406,7 +412,7 @@ fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
 
 /// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
-    if (n.ns.phone.is_some() || n.ns.iot.is_some()) && n.netns().is_some() {
+    if (n.ns.phone.is_some() || n.ns.iot.is_some() || crate::modbus::on_node(n)) && n.netns().is_some() {
         return true;
     }
     n.creates_netns()
@@ -529,6 +535,145 @@ fn voice_args(cfg: &Iface) -> Option<[String; 3]> {
     })
 }
 
+/// Kan den gamla kabeln få de nya MACsec-nycklarna utan att byggas om?
+/// Bara med MKA: fasta nycklar får inte börja om på ramnummer ett.
+fn rekey(old: &crate::model::Link, new: &crate::model::Link) -> bool {
+    matches!((&old.macsec, &new.macsec), (Some(a), Some(b)) if a.cipher.mka() && b.cipher.mka())
+}
+
+/// `macsec`-enheterna ovanpå veth-ändarna, och veth-ändarnas inställningar.
+fn macsec_devices(
+    t: &Topology,
+    l: &crate::model::Link,
+    ends: &[macsec::End],
+    opts: &PlanOptions,
+) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    let Some(m) = macsec::of(t, l) else { return c };
+    let outer = macsec::underlay_mtu(t, l).to_string();
+    for e in ends {
+        let ns = e.ns.as_deref();
+        // Ingen länklokal adress på veth-änden: på kabeln går bara krypterat.
+        c.push(ign(in_ns(
+            ns,
+            &["ip", "link", "set", &e.under, "addrgenmode", "none"],
+        )));
+        if let Some(mac) = macsec::mac(t, l, e.a) {
+            c.push(in_ns(ns, &["ip", "link", "set", &e.under, "address", &mac]));
+        }
+        c.push(in_ns(ns, &["ip", "link", "set", &e.under, "mtu", &outer]));
+        let mut a = vec![
+            "ip",
+            "link",
+            "add",
+            "link",
+            &e.under,
+            "name",
+            &e.dev,
+            "type",
+            "macsec",
+            "port",
+            "1",
+            "cipher",
+            m.cipher.name(),
+            "encrypt",
+            if m.encrypt { "on" } else { "off" },
+            "replay",
+        ];
+        let window = m.window.to_string();
+        if m.replay {
+            a.extend(["on", "window", &window]);
+        } else {
+            a.push("off");
+        }
+        c.push(in_ns(ns, &a));
+        c.push(in_ns(
+            ns,
+            &["ip", "link", "set", &e.dev, "mtu", &e.mtu.to_string()],
+        ));
+        // Stängs porten av MKA ska dess IPv6-adresser finnas kvar.
+        if ns.is_some() {
+            let key = format!("net.ipv6.conf.{}.keep_addr_on_down=1", e.dev.replace('.', "/"));
+            c.push(ign(in_ns(ns, &["sysctl", "-w", &key])));
+        }
+        if e.up {
+            c.push(in_ns(ns, &["ip", "link", "set", &e.under, "up"]));
+        }
+        if opts.ovs_userspace && ns.is_some() && t.nodes.iter().any(|n| n.kind == NodeKind::OvsSwitch) {
+            c.push(ign(in_ns(ns, &["ethtool", "-K", &e.under, "tx", "off"])));
+        }
+    }
+    c
+}
+
+/// Nycklarna och MKA för kablarna i urvalet, och sedan väntan på att de ska
+/// bli klara.
+fn macsec_up(t: &Topology, sel: &Sel) -> (Vec<Cmd>, Vec<Cmd>) {
+    let (mut start, mut wait) = (Vec::new(), Vec::new());
+    for l in t
+        .links
+        .iter()
+        .filter(|l| sel.link(l.id) || sel.macsec.contains(&l.id))
+    {
+        let Some(m) = macsec::of(t, l) else { continue };
+        let ends = macsec::ends(t, l);
+        let secs = macsec::wait_secs(m, &ends);
+        for e in &ends {
+            let ns = e.ns.as_deref();
+            if !m.cipher.mka() {
+                let Some(peer) = macsec::mac(t, l, !e.a) else {
+                    continue;
+                };
+                let batch = macsec::batch(&e.dev, m, e.a, &peer);
+                start.push(cmd_v(macsec::setup_argv(&e.dir, "sa.batch", &batch)));
+                start.push(in_ns_v(ns, macsec::apply_argv(&e.dir)));
+                continue;
+            }
+            start.push(cmd_v(macsec::setup_argv(
+                &e.dir,
+                "wpa.conf",
+                &macsec::conf(&e.dir, m, e.a),
+            )));
+            if e.up {
+                start.push(in_ns_v(ns, macsec::start_argv(&e.dir, &e.under)));
+                wait.push(in_ns_v(
+                    ns,
+                    macsec::wait_argv(&e.dir, &e.under, &e.dev, secs, ns.is_some()),
+                ));
+            }
+        }
+    }
+    (start, wait)
+}
+
+/// Stoppar MACsec-programmen för kablarna i urvalet. En kabel som ligger kvar
+/// men får nya nycklar behåller vakten för rutterna.
+fn macsec_down(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for l in t
+        .links
+        .iter()
+        .filter(|l| sel.link(l.id) || sel.macsec.contains(&l.id))
+    {
+        let keep = !sel.link(l.id);
+        for e in macsec::ends(t, l) {
+            c.push(ign(in_ns_v(e.ns.as_deref(), macsec::stop_argv(&e.dir, !keep))));
+            if !keep {
+                c.push(ign(cmd(&["rm", "-rf", &e.dir])));
+            }
+        }
+    }
+    if !c.is_empty()
+        && t.links
+            .iter()
+            .all(|l| macsec::of(t, l).is_none() || sel.link(l.id))
+    {
+        c.push(ign(cmd(&["rm", "-rf", macsec::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    c
+}
+
 /// Kommandona som ger porten `port` dess VLAN i en Linuxbrygga med
 /// `vlan_filtering 1`: `bridge vlan add ... pvid untagged|(taggat)`.
 ///
@@ -605,10 +750,10 @@ fn is_root_host(n: &Node) -> bool {
     n.kind == NodeKind::Host && n.ns.in_root
 }
 
-/// En Azure-nod vars tunnel ska byggas: förberedd (nycklar utbytta) och med
+/// En molnnod vars tunnel ska byggas: förberedd (nycklar utbytta) och med
 /// exakt en kabel till en nod med eget gränssnitt. Ger kabeln och overlay-adresserna.
-fn azure_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
-    if n.kind != NodeKind::Azure || !n.azure.connected() {
+fn cloud_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
+    if !n.cloud().is_some_and(|c| c.connected) {
         return None;
     }
     let mut links = t.links_of(n.id).filter(|l| l.a.node != l.b.node);
@@ -619,14 +764,25 @@ fn azure_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
     if t.node(l.other(n.id)).is_none_or(|p| p.kind.is_single_iface()) {
         return None;
     }
-    Some((l.id, azure::overlay(t, n.id)?))
+    Some((l.id, cloud::overlay(t, n.id)?))
 }
 
-/// Kommandona som skapar WireGuard och VXLAN mot en Azure-VM. VXLAN-enheten
+/// Var den här datorns privata nyckel för molnnoden ligger.
+fn cloud_key_path(n: &Node) -> std::path::PathBuf {
+    match n.kind {
+        NodeKind::Aws => aws::local_key_path(&n.aws),
+        _ => azure::local_key_path(&n.azure),
+    }
+}
+
+/// Kommandona som skapar WireGuard och VXLAN mot en molnmaskin. VXLAN-enheten
 /// `vx` hamnar sedan där en TAP skulle ha hamnat (se "Kablar" och "Gränssnitt").
-fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> {
+fn cloud_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> {
     let wg = ov.local_wg.as_str();
-    let key = azure::local_key_path(&n.azure);
+    let key = cloud_key_path(n);
+    let Some(remote) = n.cloud() else {
+        return Vec::new();
+    };
     let mut c = Vec::new();
     if opts.wg_userspace {
         c.push(cmd(&["wireguard-go", wg]));
@@ -640,9 +796,9 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
         "private-key".into(),
         key.to_string_lossy().into_owned(),
         "peer".into(),
-        n.azure.remote_pubkey.clone(),
+        remote.remote_pubkey.to_string(),
         "endpoint".into(),
-        format!("{}:{}", n.azure.public_ip, ov.port),
+        format!("{}:{}", remote.public_ip, ov.port),
         "allowed-ips".into(),
         format!("{}/32", ov.remote),
         "persistent-keepalive".into(),
@@ -682,7 +838,7 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
         "set".into(),
         vx.into(),
         "mtu".into(),
-        azure::VX_MTU.to_string(),
+        cloud::VX_MTU.to_string(),
     ]));
     c
 }
@@ -830,6 +986,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             c.push(cmd_v(a));
         }
     }
+    // Datorer i en domän får en krb5.conf.
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        if let Some(a) = ad::client_argv(t, n) {
+            c.push(cmd_v(a));
+        }
+    }
     steps.extend(step("DNS", c));
 
     // Switchar och bryggor
@@ -932,29 +1094,38 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         steps.extend(step("MLAG-filter", mlag_filter(phys, false)));
     }
 
-    // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
-    let mut c = Vec::new();
-    let mut keys = Vec::new();
-    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
-        let Some((lid, ov)) = azure_active(t, n) else {
-            continue;
-        };
-        if !sel.link(lid) {
-            continue;
+    // Molnet: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
+    for kind in [NodeKind::Azure, NodeKind::Aws] {
+        let mut c = Vec::new();
+        let mut keys = Vec::new();
+        for n in t.nodes.iter().filter(|n| n.kind == kind) {
+            let Some((lid, ov)) = cloud_active(t, n) else {
+                continue;
+            };
+            if !sel.link(lid) {
+                continue;
+            }
+            let vx = t
+                .link(lid)
+                .and_then(|l| l.ends_for(n.id))
+                .map(|(me, _)| me.iface.name.clone())
+                .unwrap_or_default();
+            keys.push(cloud_key_path(n).display().to_string());
+            c.extend(cloud_cmds(opts, n, &ov, &vx));
         }
-        let vx = t
-            .link(lid)
-            .and_then(|l| l.ends_for(n.id))
-            .map(|(me, _)| me.iface.name.clone())
-            .unwrap_or_default();
-        keys.push(azure::local_key_path(&n.azure).display().to_string());
-        c.extend(azure_cmds(opts, n, &ov, &vx));
+        let title = if kind == NodeKind::Aws {
+            format!(
+                "AWS-tunnlar (AWS-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
+                keys.join(", ")
+            )
+        } else {
+            format!(
+                "Azure-tunnlar (Azure-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
+                keys.join(", ")
+            )
+        };
+        steps.extend(step(&title, c));
     }
-    let title = format!(
-        "Azure-tunnlar (Azure-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
-        keys.join(", ")
-    );
-    steps.extend(step(&title, c));
 
     // Radiokorten skapas i accesspunktens namnrymd och flyttas sedan till
     // datorerna, så att datorns egna namnrymd aldrig ser dem. En roaminggrupps
@@ -988,7 +1159,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         // Varje VLAN bland näten får en egen brygga med taggade
         // undergränssnitt på kablarna.
-        for vid in cfg.vlans() {
+        for vid in wifi_enterprise::vlans(t, cfg) {
             let br = cfg.vlan_bridge(vid);
             c.push(in_ns(
                 ap_ns,
@@ -1024,17 +1195,23 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
                 };
-                let mut argv: Vec<String> = ["ip", "link", "add", "name", &pa.ifname]
-                    .map(String::from)
-                    .to_vec();
+                // MACsec: veth-paret får egna namn, och portarnas namn går
+                // till macsec-enheterna ovanpå.
+                let mac_ends = macsec::ends(phys, l);
+                let [na, nb] = match mac_ends.as_slice() {
+                    [x, y] => [x.under.clone(), y.under.clone()],
+                    _ => [pa.ifname.clone(), pb.ifname.clone()],
+                };
+                let mut argv: Vec<String> = ["ip", "link", "add", "name", &na].map(String::from).to_vec();
                 if let Some(ns) = &pa.ns {
                     argv.extend(["netns".to_string(), ns.clone()]);
                 }
-                argv.extend(["type", "veth", "peer", "name", &pb.ifname].map(String::from));
+                argv.extend(["type", "veth", "peer", "name", &nb].map(String::from));
                 if let Some(ns) = &pb.ns {
                     argv.extend(["netns".to_string(), ns.clone()]);
                 }
                 c.push(cmd_v(argv));
+                c.extend(macsec_devices(phys, l, &mac_ends, opts));
                 // Ett bonds gränssnitt får sina inställningar på bondet.
                 for (p, e) in [(pa, a), (pb, b)] {
                     if !bonded_ends.contains(&(l.id, e.node)) {
@@ -1051,9 +1228,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let Some(p) = t.placement(owner, single) else {
                     continue;
                 };
-                // En Azure-nod utan byggd tunnel har inget gränssnitt att placera.
+                // En molnnod utan byggd tunnel har inget gränssnitt att placera.
                 if t.node(single.node)
-                    .is_some_and(|n| n.kind == NodeKind::Azure && azure_active(t, n).is_none())
+                    .is_some_and(|n| n.kind.is_cloud() && cloud_active(t, n).is_none())
                 {
                     continue;
                 }
@@ -1087,6 +1264,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Kablar", c));
+    let (start, wait) = macsec_up(phys, sel);
+    steps.extend(step("MACsec", start));
+    steps.extend(step("MACsec: väntar på nycklarna", wait));
     if sel.mlag {
         steps.extend(step("MLAG-filter (Open vSwitch)", mlag_filter(phys, true)));
     }
@@ -1793,6 +1973,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Dynamisk routing", c));
 
+    // SRv6: SID, locator-rutter och inkapsling, direkt i kärnan.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| crate::srv6::of(n).is_some() && (sel.node(n.id) || sel.srv6.contains(&n.id)))
+    {
+        for a in crate::srv6::plan_argv(t, n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("SRv6", c));
+
     // Virtuella gatewayadresser: keepalived lägger dem själv.
     let mut c = Vec::new();
     for n in t
@@ -1815,6 +2008,17 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.push(in_ns_v(n.netns(), hsrp::start_argv(&n.name)));
     }
     steps.extend(step("Redundant gateway", c));
+
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| eigrp::enabled(n) && (sel.node(n.id) || sel.eigrp.contains(&n.id)))
+    {
+        c.push(cmd_v(eigrp::setup_argv(t, n)));
+        c.push(in_ns_v(n.netns(), eigrp::start_argv(&n.name)));
+    }
+    steps.extend(step("EIGRP", c));
 
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
@@ -1886,12 +2090,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("NAT64", c));
 
-    // Trådlöst: accesspunkterna först, sedan datorerna.
+    // Trådlöst: accesspunkterna först, sedan datorerna. Datorer i nät med
+    // Enterprise-skydd loggar in först när RADIUS-servern har startats.
     let mut c = Vec::new();
+    let mut enterprise_logins = Vec::new();
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         let ns = Some(n.name.as_str());
-        for vid in cfg.vlans() {
+        for vid in wifi_enterprise::vlans(t, cfg) {
             let br = cfg.vlan_bridge(vid);
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
@@ -1908,13 +2114,30 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 c.push(in_ns(ns, &["ip", "link", "set", &sub, "up"]));
             }
         }
-        c.push(cmd_v(wifi::ap_setup_argv(n, cfg)));
+        if let Some(r) = wifi_enterprise::config(cfg).filter(|_| wifi_enterprise::needed(cfg)) {
+            let address = format!("{}/{}", r.address.0, r.address.1);
+            let br = n.ns.bridge_name();
+            c.push(in_ns(ns, &["ip", "addr", "add", &address, "dev", br]));
+        }
+        let user_vlans = wifi_enterprise::user_vlans(t, cfg);
+        for net in cfg.nets() {
+            if net.security.enterprise() && !user_vlans.is_empty() {
+                c.push(cmd_v(wifi::vlan_setup_argv(n, cfg, net.index, &user_vlans)));
+            }
+        }
+        c.push(cmd_v(wifi::ap_setup_argv(n, cfg, !user_vlans.is_empty())));
         c.push(in_ns_v(ns, wifi::ap_start_argv(&n.name)));
     }
     for n in t.nodes.iter().filter(|_| sel.wifi) {
         let Some(cfg) = wifi::ap(n) else { continue };
         for s in wifi::stations(phys, n.id) {
             let roam = wifi_roam::roaming(phys, n.id, &s.login.ssid);
+            let enterprise = cfg.net(&s.login.ssid).is_some_and(|x| x.security.enterprise());
+            let c = if enterprise {
+                &mut enterprise_logins
+            } else {
+                &mut c
+            };
             c.push(cmd_v(wifi::sta_setup_argv(
                 &s.node.name,
                 cfg,
@@ -2017,6 +2240,39 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("DHCP", c));
 
+    // Prefixdelegering: leverantörerna först, sedan kunderna som frågar dem.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| sel.node(n.id) || sel.pd.contains(&n.id))
+    {
+        if let Some(s) = pd::server_of(n)
+            && can_run(pd::server_installed())
+            && let Some(subnet) = pd::address6(t, n, &s.iface)
+            && let Some(a) = pd::server_argv(&n.name, s, subnet)
+        {
+            c.push(in_ns_v(Some(&n.name), a));
+        }
+    }
+    for n in t.nodes.iter() {
+        let Some(p) = pd::client_of(n) else { continue };
+        let full = sel.node(n.id) || sel.pd.contains(&n.id);
+        if !full && !sel.pdkick.contains(&n.id) {
+            continue;
+        }
+        let ns = Some(n.name.as_str());
+        if full {
+            c.push(in_ns_v(ns, dhcp::accept_ra_argv(&p.iface, true, n.ns.forwarding)));
+            c.push(in_ns_v(ns, pd::client_argv(&n.name, p)));
+        }
+        c.push(in_ns_v(ns, pd::dhclient_argv(&n.name, p)));
+        if full {
+            c.push(in_ns_v(ns, pd::ra_argv(&n.name, p)));
+        }
+    }
+    steps.extend(step(PD_STEP, c));
+
     // Tjänster: först skrivs konfigurationen och startsidan, sedan startas
     // programmen i nodens namnrymd. Det sker efter adresserna och rutterna, så
     // att startsidan kan visa nodens IP.
@@ -2091,6 +2347,21 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
     });
     let mut dnssec_starts: Vec<Cmd> = Vec::new();
+    // Domänkontrollanterna startas först: filservrarna i domänen går med när
+    // de andra tjänsterna är igång.
+    let mut member_starts: Vec<Cmd> = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        for i in 0..n.ns.services.len() {
+            if ad::is_ad(&n.ns.services[i]) && can_run(ad::installed()) {
+                c.push(cmd_v(ad::setup_argv(t, n, i, &opts.data_lab)));
+                c.push(in_ns_v(n.netns(), ad::start_argv(n, i)));
+            }
+        }
+    }
     // Prometheus mål och regler skrivs före starten; en server som redan kör
     // läser om dem.
     for (id, index) in matvarden::servers(t) {
@@ -2178,6 +2449,22 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // Domänkontrollanterna är redan startade.
+            if ad::is_ad(&n.ns.services[i]) {
+                continue;
+            }
+            // En filserver i en domän går med i den och startar sist. Utan
+            // domänkontrollant blir det inget kommando (validate varnar).
+            if ad::is_member(&n.ns.services[i]) {
+                if let Some(dom) = ad::find(t, &n.ns.services[i].ad_realm)
+                    && can_run(ad::member_installed())
+                {
+                    member_starts.push(cmd_v(fileserver::member_setup_argv(n, i, &opts.data_lab, &dom)));
+                    member_starts.push(cmd_v(ad::member_setup_argv(n, i, &dom)));
+                    member_starts.push(in_ns_v(n.netns(), ad::member_start_argv(n, i)));
+                }
+                continue;
+            }
             // Filservern hoppas över när programmet saknas (validate varnar).
             if fileserver::is_files(&n.ns.services[i]) {
                 if fileserver::installed(n.ns.services[i].engine) {
@@ -2228,6 +2515,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.push(cmd_v(dnssec_argv));
     }
     c.append(&mut dnssec_starts);
+    c.append(&mut member_starts);
     ipsec_starts.sort_by_key(|x| std::cmp::Reverse(x.0));
     c.extend(
         ipsec_starts
@@ -2235,6 +2523,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             .flat_map(|(_, setup, start)| [setup, start]),
     );
     steps.extend(step("Tjänster", c));
+    steps.extend(step("Trådlöst: inloggning", enterprise_logins));
 
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| {
@@ -2316,6 +2605,27 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("IoT-enheter", c));
+
+    // Styrenheterna före filtret och panelerna, så att de svarar direkt.
+    let mut c = Vec::new();
+    for role in [
+        crate::modbus::device::Role::Plc,
+        crate::modbus::device::Role::Filter,
+        crate::modbus::device::Role::Hmi,
+    ] {
+        for n in t.nodes.iter().filter(|n| {
+            crate::modbus::device::roles(n).contains(&role)
+                && n.netns().is_some()
+                && (sel.node(n.id) || sel.svc.contains(&n.id))
+        }) {
+            let setup = crate::modbus::device::setup_argv(t, n, role);
+            if !setup.is_empty() {
+                c.push(cmd_v(setup));
+                c.push(in_ns_v(n.netns(), crate::modbus::device::start_argv(n, role)));
+            }
+        }
+    }
+    steps.extend(step("Styrnät", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
@@ -2836,6 +3146,7 @@ fn ovs_add_bond(
 }
 
 /// Steget för DHCP snooping och ARP-inspektion.
+const PD_STEP: &str = "Prefixdelegering";
 const SNOOP_STEP: &str = "DHCP snooping och ARP-inspektion";
 const NETEM_STEP: &str = "Kabelegenskaper";
 const QOS_STEP: &str = "QoS";
@@ -2962,7 +3273,7 @@ pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::mod
             .collect(),
         LinkKind::Single { owner, single } => {
             let built = t.node(single.node).is_some_and(|n| {
-                n.kind == NodeKind::Vm || (n.kind == NodeKind::Azure && azure_active(t, n).is_some())
+                n.kind == NodeKind::Vm || (n.kind.is_cloud() && cloud_active(t, n).is_some())
             });
             t.placement(owner, single).filter(|_| built).into_iter().collect()
         }
@@ -3070,10 +3381,20 @@ struct Sel {
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
     hsrp: HashSet<NodeId>,
+    /// Orörda noder vars EIGRP-tjänst ska startas om.
+    eigrp: HashSet<NodeId>,
     /// Orörda noder vars PPPoE ska startas om.
     pppoe: HashSet<NodeId>,
+    /// Orörda noder vars SRv6-rutter ska läggas om.
+    srv6: HashSet<NodeId>,
+    /// Orörda noder vars prefixdelegering ska startas om.
+    pd: HashSet<NodeId>,
+    /// Orörda kunder vars `dhclient` ska begära om prefixet.
+    pdkick: HashSet<NodeId>,
     /// Orörda noder vars access-listor eller NAT-lista ska läsas in igen.
     acl: HashSet<NodeId>,
+    /// Kablar som ligger kvar men ska få nya MACsec-nycklar.
+    macsec: HashSet<LinkId>,
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
     /// gång)?
     wifi: bool,
@@ -3115,8 +3436,13 @@ impl Sel {
             span: None,
             vrrp: HashSet::new(),
             hsrp: HashSet::new(),
+            eigrp: HashSet::new(),
             pppoe: HashSet::new(),
+            srv6: HashSet::new(),
+            pd: HashSet::new(),
+            pdkick: HashSet::new(),
             acl: HashSet::new(),
+            macsec: HashSet::new(),
             wifi: true,
             sdwan: true,
             portal: HashSet::new(),
@@ -3178,10 +3504,15 @@ impl Sel {
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             hsrp: nodes(&self.hsrp),
+            eigrp: nodes(&self.eigrp),
             apps: self.apps.clone(),
             apps_prune: self.apps_prune.clone(),
             pppoe: nodes(&self.pppoe),
+            srv6: nodes(&self.srv6),
+            pd: nodes(&self.pd),
+            pdkick: nodes(&self.pdkick),
             acl: nodes(&self.acl),
+            macsec: self.macsec.clone(),
             snoop: chosen(&self.snoop),
             span: chosen(&self.span),
             dot1x: self.dot1x && any_here(&|n| dot1x::involved(t, n)),
@@ -3300,6 +3631,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut rerouted: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     let mut hsrp_changed: HashSet<NodeId> = HashSet::new();
+    // EIGRP:s inställningar beror även på kablar, adresser och rutter.
+    let mut eigrp_changed: HashSet<NodeId> = old
+        .nodes
+        .iter()
+        .filter_map(|o| {
+            let n = new.node(o.id)?;
+            (eigrp::conf(old, o) != eigrp::conf(new, n)).then_some(o.id)
+        })
+        .collect();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
@@ -3311,6 +3651,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
                 o2.lldp = n.lldp;
+                // Nyckelkedjorna bygger ingenting förrän en kabel använder dem.
+                o2.mka = n.mka.clone();
                 // Flödesexporten startas om för sig.
                 o2.flow_export = n.flow_export.clone();
                 // SSH: servern läser inställningarna själv, reläet startas för sig.
@@ -3327,6 +3669,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
+                o2.aws.addrs = n.aws.addrs.clone();
+                o2.aws.routes = n.aws.routes.clone();
+                o2.aws.name = n.aws.name.clone();
                 // Det mesta om en VM gäller först när den startas. Bara det som
                 // nätet bygger på byter ut noden, annars tappar en VM som kör
                 // sina nätkort när till exempel minnet ändras.
@@ -3354,6 +3699,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.services = n.ns.services.clone();
                 o2.ns.phone = n.ns.phone.clone();
                 o2.ns.iot = n.ns.iot.clone();
+                o2.ns.plc = n.ns.plc.clone();
+                o2.ns.hmi = n.ns.hmi.clone();
+                o2.ns.modbus_filter = n.ns.modbus_filter.clone();
+                // Zonen är bara en märkning och bygger ingenting.
+                o2.ns.purdue = n.ns.purdue;
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
@@ -3412,6 +3762,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.hsrp != n.ns.hsrp {
                     hsrp_changed.insert(o.id);
                 }
+                // Prefixdelegeringen startas om för sig.
+                o2.ns.pd_server = n.ns.pd_server.clone();
+                o2.ns.pd_client = n.ns.pd_client.clone();
+                o2.ns.eigrp = n.ns.eigrp.clone();
                 // PPPoE startas också om för sig.
                 o2.ns.ap = n.ns.ap.clone();
                 o2.ns.pppoe = n.ns.pppoe.clone();
@@ -3491,6 +3845,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                     .into_iter()
                     .map(|(name, ip)| format!("{name} {ip}")),
             );
+            for role in crate::modbus::device::roles(n) {
+                v.extend(crate::modbus::device::setup_argv(t, n, role));
+            }
             if n.ns.phone.is_some() {
                 v.extend(voip::phone::setup_argv(t, n));
                 v.extend(voip::phone::sound_argv(n));
@@ -3529,6 +3886,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         a.is_some_and(|a| {
             let mut a = a.clone();
             a.netem = b.netem;
+            // Nya MACsec-nycklar startar bara om MKA; enheterna ligger kvar.
+            if rekey(&a, b) {
+                a.macsec = b.macsec.clone();
+            }
             // Köerna byts för sig (`qos_changes`).
             a.a.iface.qos = b.a.iface.qos.clone();
             a.b.iface.qos = b.b.iface.qos.clone();
@@ -3602,6 +3963,14 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dl.extend(t.links.iter().filter(|l| l.is_radio()).map(|l| l.id));
         }
     }
+    let rekeyed: HashSet<LinkId> = new
+        .links
+        .iter()
+        .filter(|l| !dl.contains(&l.id))
+        .filter(|l| old.link(l.id).is_some_and(|o| o.macsec != l.macsec))
+        .map(|l| l.id)
+        .collect();
+
     // Orörda switchar vars port security ändras (en port får eller tappar
     // regler): bara nft-reglerna eller OpenFlow-flödena skrivs om, inte
     // bryggan.
@@ -3642,6 +4011,65 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 rstpd::config(&bond::logical(old), o) != rstpd::config(&bond::logical(new), n)
             })
         })
+        .map(|n| n.id)
+        .collect();
+
+    // SRv6 på en orörd nod läggs om när kommandona ändras eller en av dess
+    // kablar byggs om (då försvinner rutterna genom gränssnittet).
+    let srv6_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let any = crate::srv6::of(o).is_some() || crate::srv6::of(n).is_some();
+            let recabled = || {
+                old.links_of(o.id)
+                    .chain(new.links_of(n.id))
+                    .any(|l| dl.contains(&l.id))
+            };
+            any && (crate::srv6::plan_argv(old, o) != crate::srv6::plan_argv(new, n) || recabled())
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+
+    // Prefixdelegeringen på en orörd nod startas om när den ändras. Ändras en
+    // leverantör begär kunderna om sitt prefix.
+    let pd_state = |t: &Topology, n: &Node| {
+        let server =
+            n.ns.pd_server
+                .as_ref()
+                .map(|s| (s.clone(), pd::address6(t, n, &s.iface)));
+        (server, n.ns.pd_client.clone())
+    };
+    let pd_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, n)))
+        .filter(|(o, n)| {
+            let any = o.ns.pd_server.is_some()
+                || o.ns.pd_client.is_some()
+                || n.ns.pd_server.is_some()
+                || n.ns.pd_client.is_some();
+            let recabled = || {
+                old.links_of(o.id)
+                    .chain(new.links_of(n.id))
+                    .any(|l| dl.contains(&l.id))
+            };
+            any && (pd_state(old, o) != pd_state(new, n) || recabled())
+        })
+        .map(|(_, n)| n.id)
+        .collect();
+    let server_changed = new
+        .nodes
+        .iter()
+        .any(|n| n.ns.pd_server.is_some() && (pd_changed.contains(&n.id) || dn.contains(&n.id)));
+    let pd_kick: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| server_changed && pd::client_of(n).is_some())
+        .filter(|n| !dn.contains(&n.id) && !pd_changed.contains(&n.id))
         .map(|n| n.id)
         .collect();
 
@@ -3771,6 +4199,14 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
 
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
+    // Porten kan stängas medan nycklarna byts, och då försvinner rutterna.
+    for l in new.links.iter().filter(|l| rekeyed.contains(&l.id)) {
+        for id in [l.a.node, l.b.node] {
+            if new.node(id).is_some_and(|n| n.creates_netns()) && !dn.contains(&id) {
+                route.insert(id);
+            }
+        }
+    }
     let mut vx = HashSet::new();
     for l in old
         .links
@@ -3793,6 +4229,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 vrrp_changed.insert(id);
                 // Macvlan-gränssnitten försvinner med kortet.
                 hsrp_changed.insert(id);
+                // Uttaget hör till kortet.
+                eigrp_changed.insert(id);
                 pppoe_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
@@ -3844,9 +4282,29 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // RADIUS-servern för ett Enterprise-nät skrivs om när accesspunkterna som
+    // får fråga den ändras.
+    if wifi_enterprise::involved(old) || wifi_enterprise::involved(new) {
+        let files = |t: &Topology, id: NodeId| {
+            let n = t.node(id)?;
+            let i = n.ns.services.iter().position(radius::is_radius)?;
+            Some(radius::files(t, n, i))
+        };
+        for n in &new.nodes {
+            let before = files(old, n.id);
+            if before.is_some() && before != files(new, n.id) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
     // HTTPS: CA:ns nyckel sparas inte, så alla certifikat utfärdas om när ett
     // av dem ska bytas, och datorerna får det nya CA-certifikatet.
-    let has_https = |n: &Node| n.ns.services.iter().any(webcert::enabled);
+    let has_https = |n: &Node| {
+        n.ns.services.iter().any(webcert::enabled)
+            || wifi_enterprise::is_server_node(old, n.id)
+            || wifi_enterprise::is_server_node(new, n.id)
+    };
     if (webcert::used(old) || webcert::used(new))
         && (webcert::signature(old) != webcert::signature(new)
             || touched(&dn, &has_https)
@@ -3854,12 +4312,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             || ipsec_touched)
     {
         for n in old.nodes.iter().chain(&new.nodes) {
-            if n.ns
-                .services
-                .iter()
-                .any(|s| webcert::enabled(s) || ipsec::is_ipsec(s))
-                || webcert::trusts(n)
-            {
+            if has_https(n) || n.ns.services.iter().any(ipsec::is_ipsec) || webcert::trusts(n) {
                 svc_changed.insert(n.id);
             }
         }
@@ -4035,6 +4488,26 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         })
         .map(|(_, n)| n.id)
         .collect();
+    // En ny domän (annat namn, annan domänkontrollant eller adress) gör att
+    // filservrarna i den måste gå med igen.
+    if ad::identities(old) != ad::identities(new) {
+        svc_changed.extend(
+            new.nodes
+                .iter()
+                .filter(|n| old.node(n.id).is_some() && !dn.contains(&n.id))
+                .filter(|n| n.ns.services.iter().any(ad::is_member))
+                .map(|n| n.id),
+        );
+    }
+    // Domänkontrollanten lägger in medlemmarnas namn i sin DNS när den startar.
+    for d in ad::domains(new) {
+        if !dn.contains(&d.node.id)
+            && old.node(d.node.id).is_some()
+            && ad::dns_hosts(old, &d.realm) != ad::dns_hosts(new, &d.realm)
+        {
+            svc_changed.insert(d.node.id);
+        }
+    }
     let flush: Vec<(NodeId, String)> = new
         .nodes
         .iter()
@@ -4102,8 +4575,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             hsrp: hsrp_changed.clone(),
+            eigrp: eigrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            srv6: srv6_changed.clone(),
+            pd: pd_changed.clone(),
+            pdkick: pd_kick.clone(),
             acl: acl_changed.clone(),
+            macsec: rekeyed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
             portal: portal.clone(),
@@ -4184,8 +4662,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             hsrp: hsrp_changed.clone(),
+            eigrp: eigrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            srv6: srv6_changed.clone(),
+            pd: pd_changed.clone(),
+            pdkick: pd_kick.clone(),
             acl: acl_changed.clone(),
+            macsec: rekeyed.clone(),
             wifi: wifi_changed,
             sdwan: sdwan_changed,
             portal: portal.clone(),
@@ -4260,8 +4743,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored),
             vrrp: vrrp_changed,
             hsrp: hsrp_changed,
+            eigrp: eigrp_changed,
             pppoe: pppoe_changed,
+            srv6: srv6_changed,
+            pd: pd_changed,
+            pdkick: pd_kick,
             acl: acl_changed,
+            macsec: rekeyed,
             wifi: wifi_changed,
             sdwan: sdwan_changed,
             portal,
@@ -4411,6 +4899,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // Speglingen först, medan köerna och portarna finns kvar.
     steps.extend(step("Portspegling", span_down(phys, sel)));
 
+    // MACsec-programmen medan kablarna och namnrymderna finns.
+    steps.extend(step("MACsec", macsec_down(phys, sel)));
+
     // MLAG-vakterna innan något annat försvinner.
     if sel.mlag {
         steps.extend(step("MLAG (två switchar)", mlag_stop(phys)));
@@ -4432,7 +4923,16 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(wifi::stop_argv(&n.name))));
         c.push(ign(in_ns_v(ns, wifi::radio_argv("del", &n.name))));
         c.push(ign(cmd(&["rm", "-rf", &wifi::node_dir(&n.name)])));
-        for vid in cfg.vlans().into_iter().filter(|_| !dirty(n.id)) {
+        if let Some(r) = wifi_enterprise::config(cfg).filter(|_| wifi_enterprise::needed(cfg) && !dirty(n.id))
+        {
+            let address = format!("{}/{}", r.address.0, r.address.1);
+            let br = n.ns.bridge_name();
+            c.push(ign(in_ns(ns, &["ip", "addr", "del", &address, "dev", br])));
+        }
+        for vid in wifi_enterprise::vlans(t, cfg)
+            .into_iter()
+            .filter(|_| !dirty(n.id))
+        {
             for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
                 let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
                 if let Some(p) = port {
@@ -4473,6 +4973,27 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         .map(|n| ign(cmd_v(rstpd::stop_argv(n.id))))
         .collect();
     steps.extend(step("Rapid spanning tree", c));
+
+    // Prefixdelegeringens processer.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id)) {
+        let gone = dirty(n.id) || sel.pd.contains(&n.id);
+        if let Some(p) = pd::client_of(n) {
+            if gone {
+                c.push(ign(cmd_v(pd::client_stop_argv(&n.name, p))));
+            } else if sel.pdkick.contains(&n.id) {
+                c.push(ign(cmd_v(pd::kick_argv(&n.name, p))));
+            }
+        }
+        if pd::server_of(n).is_some() && gone {
+            c.push(ign(in_ns_v(Some(&n.name), pd::server_stop_argv(&n.name))));
+        }
+        // Mappen tas bara bort med enheten: Keas lån överlever en omstart.
+        if (pd::client_of(n).is_some() || pd::server_of(n).is_some()) && dirty(n.id) {
+            c.push(ign(cmd(&["rm", "-rf", &pd::dir(&n.name)])));
+        }
+    }
+    steps.extend(step(PD_STEP, c));
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
@@ -4663,7 +5184,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
         if t.nodes
             .iter()
-            .filter(|n| n.ns.services.iter().any(webcert::enabled))
+            .filter(|n| {
+                n.ns.services.iter().any(webcert::enabled) || wifi_enterprise::is_server_node(t, n.id)
+            })
             .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
         {
             c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
@@ -4715,6 +5238,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
         if n.ns.iot.is_some() {
             c.push(ign(cmd_v(crate::iot::device::stop_argv(&n.name))));
+        }
+        for role in crate::modbus::device::roles(n) {
+            c.push(ign(cmd_v(crate::modbus::device::stop_argv(&n.name, role))));
         }
         if crate::gastportal::enabled(n) {
             c.push(ign(in_ns_v(n.netns(), crate::gastportal::stop_argv(&n.name))));
@@ -4775,6 +5301,25 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| eigrp::enabled(n) && t.is_here(n.id)) {
+        any = true;
+        if !(dirty(n.id) || sel.eigrp.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        // Stoppet säger adjö till grannarna, så kablarna ska finnas kvar.
+        c.push(ign(in_ns_v(n.netns(), eigrp::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &eigrp::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", eigrp::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("EIGRP", c));
 
     // SD-WAN: agenten stoppas och tunnlarna tas bort före namnrymden.
     let c = sdwan::build(t)
@@ -4864,6 +5409,19 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("NAT64", c));
+
+    // SRv6 i en router som inte byggs om tas bort innan det läggs på nytt.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| sel.srv6.contains(&n.id) && !dirty(n.id) && t.is_here(n.id))
+    {
+        for a in crate::srv6::clear_argv(t, n) {
+            c.push(ign(in_ns_v(n.netns(), a)));
+        }
+    }
+    steps.extend(step("SRv6", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();
@@ -4982,7 +5540,8 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 if !(dirty(owner.node) && is_container(t, owner)) {
                     continue;
                 }
-                if is_kind(t, single, NodeKind::Vm) || is_kind(t, single, NodeKind::Azure) {
+                if is_kind(t, single, NodeKind::Vm) || t.node(single.node).is_some_and(|n| n.kind.is_cloud())
+                {
                     c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                 } else {
                     // Ett befintligt kort flyttas tillbaka till datorns namnrymd.
@@ -5020,6 +5579,18 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(dns::resolv_rm_argv(&n.name))));
         // Katalogen skapades av skriptet; ta bort den om den är tom.
         c.push(ign(cmd(&["rmdir", &dns::resolv_dir(&n.name)])));
+    }
+    let joined: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| ad::is_client(n) && dirty(n.id))
+        .collect();
+    for n in &joined {
+        c.push(ign(cmd(&["rm", "-rf", &ad::client_dir(&n.name)])));
+    }
+    if !joined.is_empty() {
+        c.push(ign(cmd(&["rmdir", ad::CLIENT_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("DNS", c));
 
@@ -5106,6 +5677,12 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 };
                 ovs_port(&mut c, a, &pa.ifname);
                 ovs_port(&mut c, b, &pb.ifname);
+                // Med MACsec tas veth-paret bort, och enheterna ovanpå följer med.
+                let (mut pa, mut pb) = (pa, pb);
+                if macsec::of(phys, l).is_some() {
+                    pa.ifname = macsec::underlay(l.id, true);
+                    pb.ifname = macsec::underlay(l.id, false);
+                }
                 if gone(a) || gone(b) {
                     // Kärnan städar en borttagen namnrymd i efterhand. Änden i datorns
                     // namnrymd eller hos en orörd granne tas därför bort här, annars kan
@@ -5125,12 +5702,13 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                     continue;
                 };
                 if t.node(single.node)
-                    .is_some_and(|n| n.kind == NodeKind::Azure && azure_active(t, n).is_none())
+                    .is_some_and(|n| n.kind.is_cloud() && cloud_active(t, n).is_none())
                 {
                     continue;
                 }
                 ovs_port(&mut c, owner, &p.ifname);
-                if is_kind(t, single, NodeKind::Vm) || is_kind(t, single, NodeKind::Azure) {
+                if is_kind(t, single, NodeKind::Vm) || t.node(single.node).is_some_and(|n| n.kind.is_cloud())
+                {
                     if !gone(owner) {
                         c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                     }
@@ -5144,7 +5722,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     // WireGuard i datorns egen namnrymd; att ta bort den avslutar också wireguard-go.
     for n in &t.nodes {
-        if let Some((lid, ov)) = azure_active(t, n)
+        if let Some((lid, ov)) = cloud_active(t, n)
             && sel.link(lid)
         {
             c.push(ign(cmd(&["ip", "link", "del", &ov.local_wg])));
@@ -5286,8 +5864,11 @@ pub(crate) fn can_run(installed: bool) -> bool {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 21] = [
+const SECRET_SCRIPTS: [&str; 24] = [
+    crate::ad::SETUP_NAME,
+    crate::ad::MEMBER_SETUP_NAME,
     crate::aaa::service::SETUP_NAME,
+    crate::macsec::SETUP_NAME,
     crate::iot::broker::SETUP_NAME,
     crate::iot::device::SETUP_NAME,
     crate::gastportal::SETUP_NAME,
@@ -5347,6 +5928,7 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::frr::SECRET_SETUP_NAME,
             crate::pppoe::SETUP_NAME,
             crate::wifi::SETUP_NAME,
+            crate::macsec::SETUP_NAME,
             crate::sdwan::WG_SETUP_NAME,
             crate::voip::pbx::SETUP_NAME,
             crate::voip::phone::SETUP_NAME,
@@ -6682,6 +7264,49 @@ mod tests {
 
     fn dp(old: &Topology, new: &Topology) -> Vec<String> {
         lines(&diff_plan(old, new, &PlanOptions::default()))
+    }
+
+    #[test]
+    fn eigrp_startas_efter_rutterna_och_har_angra() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "eigrp")
+            .unwrap()
+            .build)();
+        let opts = PlanOptions::default();
+        let lines = |p: &Plan| -> Vec<String> { p.cmds().map(|c| c.argv.join(" ")).collect() };
+        let plan = build_plan(&t, &opts);
+        let up = lines(&plan);
+        let pos = |v: &[String], x: &str| {
+            v.iter()
+                .position(|l| l.contains(x))
+                .unwrap_or_else(|| panic!("{x}: {v:#?}"))
+        };
+        let start = "eigrp-vakt start /run/natlabb/eigrp/r1";
+        assert!(pos(&up, "natlabb-eigrp /run/natlabb/eigrp/r1") < pos(&up, start));
+        let daemon = plan.cmds().find(|c| c.argv.join(" ").contains(start)).unwrap();
+        let undo = daemon.undo.as_ref().unwrap().join(" ");
+        assert!(undo.contains("ip netns exec r1 "), "{undo}");
+        assert!(undo.contains("eigrp-vakt stop /run/natlabb/eigrp/r1"), "{undo}");
+        let down = lines(&teardown_plan(&t));
+        assert!(pos(&down, "eigrp-vakt stop /run/natlabb/eigrp/r1") < pos(&down, "ip netns del r1"));
+        assert!(pos(&down, "rm -rf /run/natlabb/eigrp") < pos(&down, "ip netns del r1"));
+
+        // Ändrad fördröjning startar bara om r2:s tjänst.
+        let mut new = t.clone();
+        let r2 = new.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.eigrp.as_mut().unwrap().iface_mut("eth1").delay = 50;
+        let d = lines(&diff_plan(&t, &new, &opts));
+        assert!(
+            pos(&d, "eigrp-vakt stop /run/natlabb/eigrp/r2")
+                < pos(&d, "eigrp-vakt start /run/natlabb/eigrp/r2")
+        );
+        assert!(
+            !d.iter()
+                .any(|l| l.contains("eigrp/r1") || l.contains("netns del")),
+            "{d:?}"
+        );
+        assert!(diff_plan(&t, &t, &opts).cmds().next().is_none());
     }
 
     #[test]

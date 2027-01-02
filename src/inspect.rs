@@ -34,6 +34,7 @@ impl RouteEntry {
             "ospf" => "OSPF",
             "bgp" => "BGP",
             "rip" => "RIP",
+            "eigrp" | "192" => "EIGRP",
             "isis" => "IS-IS",
             // RIPng; en del `ip` saknar namnet och skriver numret.
             "ripng" | "190" => "RIPng",
@@ -647,7 +648,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
     for n in t
         .nodes
         .iter()
-        .filter(|n| !n.ns.routing.is_empty() && t.is_here(n.id))
+        .filter(|n| n.ns.routing.uses_frr() && t.is_here(n.id))
     {
         let Some(ns) = n.netns() else { continue };
         if live.missing_ns.iter().any(|m| m == ns) {

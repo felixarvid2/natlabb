@@ -40,6 +40,13 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
 
 /// Fälten som är lösenord och nycklar (inte fri text).
 fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
+    for c in t.nodes.iter_mut().flat_map(|n| &mut n.mka.chains) {
+        f(&mut c.cak);
+    }
+    for m in t.links.iter_mut().filter_map(|l| l.macsec.as_mut()) {
+        f(&mut m.cak);
+        f(&mut m.cak_b);
+    }
     for c in &mut t.clusters {
         f(&mut c.token);
     }
@@ -66,6 +73,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             f(&mut s.key);
         }
         for s in &mut n.ns.services {
+            if let Some(a) = &mut s.ad {
+                f(&mut a.admin_password);
+            }
             f(&mut s.tacacs.key);
             for u in &mut s.tacacs.users {
                 f(&mut u.password);
@@ -107,6 +117,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             f(&mut a.password);
             for s in &mut a.extra {
                 f(&mut s.password);
+            }
+            if let Some(r) = &mut a.radius {
+                f(&mut r.secret);
             }
         }
         for g in &mut n.ns.gre {
@@ -341,6 +354,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             ap,
             phone_password,
             iot_password,
+            service_admin_password,
             ..
         } => {
             let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
@@ -367,6 +381,13 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 (nft, Some(n.ns.nft.as_str())),
                 (phone_password, n.ns.phone.as_ref().map(|p| p.password.as_str())),
                 (iot_password, n.ns.iot.as_ref().map(|c| c.password.as_str())),
+                (
+                    service_admin_password,
+                    n.ns.services
+                        .iter()
+                        .find_map(|s| s.ad.as_ref())
+                        .map(|c| c.admin_password.as_str()),
+                ),
             ] {
                 if let Some(f) = field {
                     back(f, stored);
@@ -392,6 +413,9 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             }
             if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
                 back(&mut a.password, Some(&o.password));
+                if let Some(r) = &mut a.radius {
+                    back(&mut r.secret, o.radius.as_ref().map(|r| r.secret.as_str()));
+                }
                 for s in &mut a.extra {
                     let old = o.extra.iter().find(|x| x.ssid == s.ssid);
                     back(&mut s.password, old.map(|x| x.password.as_str()));
@@ -440,6 +464,42 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                     let old = old.clone().find(|o| o.address == x.address.trim());
                     back(&mut x.password, old.map(|o| o.password.as_str()));
                 }
+            }
+        }
+        Edit::SetMacsec {
+            device,
+            iface,
+            cak,
+            local_cak,
+            ..
+        } => {
+            let Some(n) = t.nodes.iter().find(|n| &n.name == device) else {
+                return;
+            };
+            if let Ok((link, _)) = control::find_end(t, n.id, iface)
+                && let Some(l) = t.link(link)
+                && let Some(m) = &l.macsec
+            {
+                let own = if l.a.node == n.id || m.cak_b.is_empty() {
+                    &m.cak
+                } else {
+                    &m.cak_b
+                };
+                if let Some(k) = cak {
+                    back(k, Some(m.cak.as_str()));
+                }
+                if let Some(k) = local_cak {
+                    back(k, Some(own.as_str()));
+                }
+            }
+        }
+        Edit::SetKeyChain {
+            device, name, cak, ..
+        } => {
+            let old = t.nodes.iter().find(|n| &n.name == device);
+            if let Some(k) = cak {
+                let old = old.and_then(|n| n.mka.chains.iter().find(|c| &c.name == name));
+                back(k, old.map(|c| c.cak.as_str()));
             }
         }
         Edit::SetInterface {
@@ -723,6 +783,11 @@ pub(crate) mod tests {
         let mail = t.add_appliance(Appliance::Epostserver, [400.0, 100.0]);
         let ldap = t.add_appliance(Appliance::Katalogserver, [400.0, 200.0]);
         let radius = t.add_appliance(Appliance::Radiusserver, [400.0, 300.0]);
+        let dc = t.add_appliance(Appliance::Domankontrollant, [400.0, 400.0]);
+        let mut ad = crate::ad::AdConfig::default();
+        plant(&mut ad.admin_password);
+        t.node_mut(dc).unwrap().ns.services[0].ad = Some(Box::new(ad));
+        plant(&mut t.node_mut(dc).unwrap().ns.services[0].accounts[0].password);
         for id in [mail, ldap, radius] {
             plant(&mut t.node_mut(id).unwrap().ns.services[0].accounts[0].password);
         }
@@ -777,6 +842,9 @@ pub(crate) mod tests {
         let mut extra = crate::wifi::Ssid::default();
         plant(&mut extra.password);
         ap.extra.push(extra);
+        let mut radius_client = crate::wifi_enterprise::Radius::default();
+        plant(&mut radius_client.secret);
+        ap.radius = Some(radius_client);
         t.node_mut(web).unwrap().ns.ap = Some(ap);
         let mut tunnel = crate::gre::Gre::default();
         plant(&mut tunnel.psk);
@@ -801,6 +869,13 @@ pub(crate) mod tests {
         };
         plant(&mut login.password);
         t.link_mut(l).unwrap().b.iface.eap = Some(login);
+        let mut chain = crate::macsec::KeyChain::default();
+        plant(&mut chain.cak);
+        t.node_mut(gw).unwrap().mka.chains = vec![chain];
+        let mut macsec = crate::macsec::Macsec::default();
+        plant(&mut macsec.cak);
+        plant(&mut macsec.cak_b);
+        t.link_mut(l).unwrap().macsec = Some(macsec);
         let l = t.add_link(sw, web);
         let mut login = crate::wifi::WifiLogin::default();
         plant(&mut login.password);
@@ -845,7 +920,8 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 28] = [
+        const MASKED: [(&str, &str); 30] = [
+            ("AdConfig", "admin_password"),
             ("Ssh", "enable_secret"),
             ("SshUser", "password"),
             ("Server", "key"),
@@ -862,6 +938,7 @@ pub(crate) mod tests {
             ("PppoeAccount", "password"),
             ("PppoeClient", "password"),
             ("WifiLogin", "password"),
+            ("Radius", "secret"),
             ("Account", "password"),
             ("BgpNeighbor", "password"),
             ("Dot1x", "secret"),
@@ -878,7 +955,7 @@ pub(crate) mod tests {
         // Publika nycklar och BGP:s communities är inga hemligheter.
         // IoT-agentens inställningar byggs ur ritningen och sparas inte i den.
         // `Spec` är VM-lösenordets väg till övervakaren över stdin och sparas aldrig.
-        const OPEN: [(&str, &str); 8] = [
+        const OPEN: [(&str, &str); 9] = [
             // En klients ändring, som `Edit`: maskeras där ändringar maskeras.
             ("SshSettings", "enable_secret"),
             // Publika nycklar.
@@ -887,6 +964,7 @@ pub(crate) mod tests {
             ("DeviceConfig", "password"),
             ("EngineConfig", "password"),
             ("AzureConfig", "remote_pubkey"),
+            ("AwsConfig", "remote_pubkey"),
             ("Rule", "community"),
             ("VpnLive", "public_key"),
         ];
@@ -998,6 +1076,9 @@ pub(crate) mod tests {
                         e[key] = v.clone().into();
                     }
                 }
+                if let Some(c) = &s.ad {
+                    e["service_admin_password"] = c.admin_password.clone().into();
+                }
                 if !s.accounts.is_empty() {
                     e["service_accounts"] = serde_json::to_value(&s.accounts).unwrap();
                 }
@@ -1091,6 +1172,25 @@ pub(crate) mod tests {
                 edits.push(
                     serde_json::from_value(serde_json::json!({"op": "set_device", "name": n.name,
                         "service_tacacs": c}))
+                    .unwrap(),
+                );
+            }
+        }
+        for n in &masked.nodes {
+            for c in &n.mka.chains {
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_key_chain", "device": n.name,
+                        "name": c.name, "cak": c.cak}))
+                    .unwrap(),
+                );
+            }
+        }
+        for l in &masked.links {
+            if let Some(m) = &l.macsec {
+                let device = &t.node(l.b.node).unwrap().name;
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_macsec", "device": device,
+                        "iface": l.b.iface.name, "cak": m.cak, "local_cak": m.cak_b}))
                     .unwrap(),
                 );
             }

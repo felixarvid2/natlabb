@@ -205,6 +205,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         ));
         out.push(format!("interface {}", port.alias()));
         out.extend(port_lines(n, &settings));
+        macsec_lines(link, n.id, out);
         if let Some(g) = group {
             out.push(format!(" channel-group {} mode active", g.0));
         }
@@ -216,6 +217,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         policy_line(n, &port.name, out);
         flow_line(t, n, &port.name, out);
         ospf_lines(n, &port.name, out);
+        eigrp_lines(n, &port.name, out);
         standby_lines(n, &port.name, out, |i| name_of(t, n.id, i));
         super::acl::group_lines(n, &port.name, out);
         out.push("!".into());
@@ -234,6 +236,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
             }
             policy_line(n, &name, out);
             ospf_lines(n, &name, out);
+            eigrp_lines(n, &name, out);
             standby_lines(n, &name, out, |i| name_of(t, n.id, i));
             super::acl::group_lines(n, &name, out);
             out.push("!".into());
@@ -353,6 +356,23 @@ fn svis(t: &Topology, switch: NodeId, out: &mut Vec<String>) {
     super::acl::config_lines(n, out);
     route_maps(n, out);
     vrrp_lines(t, n, out, super::switching::vlan_name_of);
+}
+
+fn eigrp_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
+    let Some(e) = &n.ns.eigrp else { return };
+    let i = e.iface(iface);
+    if i.bandwidth > 0 {
+        out.push(format!(" bandwidth {}", i.bandwidth));
+    }
+    if i.delay > 0 {
+        out.push(format!(" delay {}", i.delay));
+    }
+    if i.hello > 0 {
+        out.push(format!(" ip hello-interval eigrp {} {}", e.asn, i.hello));
+    }
+    if i.hold > 0 {
+        out.push(format!(" ip hold-time eigrp {} {}", e.asn, i.hold));
+    }
 }
 
 fn ospf_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
@@ -487,6 +507,34 @@ fn routing(t: &Topology, n: &Node, out: &mut Vec<String>) {
         if b.redistribute_ospf {
             out.push(" redistribute ospf".into());
         }
+        out.push("!".into());
+    }
+    if let Some(e) = &n.ns.eigrp {
+        out.push(format!("router eigrp {}", e.asn));
+        if !e.router_id.is_empty() {
+            out.push(format!(" eigrp router-id {}", e.router_id));
+        }
+        for net in &e.networks {
+            if let Some((a, wild)) = crate::eigrp::parse_network(net) {
+                out.push(format!(" network {a} {wild}"));
+            }
+        }
+        for p in &e.passive {
+            out.push(format!(" passive-interface {}", name_of(t, n.id, p)));
+        }
+        if e.redistribute_connected {
+            out.push(" redistribute connected".into());
+        }
+        if e.redistribute_static {
+            out.push(" redistribute static".into());
+        }
+        if e.variance > 1 {
+            out.push(format!(" variance {}", e.variance));
+        }
+        if e.maximum_paths > 0 {
+            out.push(format!(" maximum-paths {}", e.maximum_paths));
+        }
+        out.push(" no auto-summary".into());
         out.push("!".into());
     }
     if let Some(r) = &n.ns.routing.rip {
@@ -723,6 +771,15 @@ fn ssh_lines(n: &Node, out: &mut Vec<String>) {
     if ssh.scp {
         out.push("ip scp server enable".into());
     }
+    for (on, line) in [
+        (ssh.netconf, "netconf-yang"),
+        (ssh.restconf, "restconf"),
+        (ssh.gnmi, "gnxi"),
+    ] {
+        if on {
+            out.push(line.into());
+        }
+    }
     if ssh.enabled {
         out.push("ip ssh version 2".into());
     }
@@ -732,6 +789,58 @@ fn ssh_lines(n: &Node, out: &mut Vec<String>) {
         format!(" transport input {}", if ssh.enabled { "ssh" } else { "none" }),
         "!".into(),
     ]);
+}
+
+/// Enhetens nyckelkedjor och MKA-policyer.
+fn mka_lines(n: &Node, out: &mut Vec<String>) {
+    for c in &n.mka.chains {
+        out.push(format!("key chain {} macsec", c.name));
+        if !c.ckn.is_empty() {
+            out.push(format!(" key {}", c.ckn));
+        }
+        if !c.cak.is_empty() {
+            out.push(format!("  key-string {}", c.cak));
+        }
+        out.push("!".into());
+    }
+    for p in &n.mka.policies {
+        out.push(format!("mka policy {}", p.name));
+        out.push(format!(" macsec-cipher-suite {}", p.cipher.name()));
+        if p.replay {
+            out.push(format!(" replay-protection window-size {}", p.window));
+        } else {
+            out.push(" no replay-protection".into());
+        }
+        if !p.encrypt {
+            out.push(" integrity-only".into());
+        }
+        out.push("!".into());
+    }
+}
+
+/// MACsec på kabeln vid porten.
+fn macsec_lines(l: &crate::model::Link, node: NodeId, out: &mut Vec<String>) {
+    let Some(m) = &l.macsec else { return };
+    out.push(" macsec".into());
+    if m.cipher != crate::macsec::Cipher::Aes128 {
+        out.push(format!(" macsec cipher-suite {}", m.cipher.name()));
+    }
+    if !m.encrypt {
+        out.push(" no macsec encrypt".into());
+    }
+    if !m.replay {
+        out.push(" no macsec replay-protection".into());
+    } else if m.window > 0 {
+        out.push(format!(" macsec replay-protection window-size {}", m.window));
+    }
+    let key = if l.a.node != node && !m.cak_b.is_empty() {
+        &m.cak_b
+    } else {
+        &m.cak
+    };
+    if !key.is_empty() {
+        out.push(format!(" mka pre-shared-key ckn {} cak {key}", m.name()));
+    }
 }
 
 /// Enhetens inställningar som kommandon.
@@ -755,6 +864,7 @@ pub fn running_config(t: &Topology, node: NodeId) -> String {
     if n.lldp {
         out.extend(["lldp run".into(), "!".into()]);
     }
+    mka_lines(n, &mut out);
     if n.kind.is_switch() {
         switch(&masked, n, &mut out);
     } else {

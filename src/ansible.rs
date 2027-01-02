@@ -551,6 +551,10 @@ fn add_services(
             skipped.push(format!("{}: telefonväxeln (Asterisk) sätts inte upp", n.name));
             continue;
         }
+        if svc.kind == ServiceKind::DomainController || crate::ad::is_member(svc) {
+            skipped.push(format!("{}: Active Directory sätts inte upp", n.name));
+            continue;
+        }
         p.packages
             .extend(e.package().split_whitespace().map(String::from));
         let port = services::port(svc);
@@ -767,6 +771,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             n.ns.routing.bgp.as_ref().is_some_and(|b| b.rpki.on()),
         ),
         ("PPPoE", n.ns.pppoe.is_some() || n.ns.pppoe_server.is_some()),
+        (
+            "prefixdelegering",
+            n.ns.pd_server.is_some() || n.ns.pd_client.is_some(),
+        ),
         ("trådlös accesspunkt", n.ns.ap.is_some()),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
@@ -789,6 +797,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("DMVPN", n.ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", n.ns.phone.is_some()),
         ("IoT-enheter (MQTT)", n.ns.iot.is_some()),
+        (
+            "styrenheter, operatörspaneler och Modbusfilter",
+            crate::modbus::on_node(n),
+        ),
         ("gästportal", !n.ns.portals.is_empty()),
     ]
     .into_iter()
@@ -799,6 +811,9 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
 /// Ritningen som inventory, playbook och exempelfil för hemligheterna.
 pub fn export(t: &Topology) -> Bundle {
     let mut skipped = Vec::new();
+    if t.links.iter().any(|l| l.macsec.is_some()) {
+        skipped.push("MACsec (kablarna sätts upp utan kryptering)".into());
+    }
     let hidden = mask::secrets(t);
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
@@ -829,6 +844,12 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+        if n.ns.routing.srv6.take().is_some() {
+            skipped.push(format!(
+                "{}: SRv6 (SID, rutter och L3VPN följde inte med)",
+                n.name
+            ));
+        }
         if n.ns.services.iter().any(crate::siem::is_siem) {
             n.ns.services.retain(|s| !crate::siem::is_siem(s));
             skipped.push(format!("{}: SIEM:et (körs bara i Nätlabb)", n.name));
@@ -842,8 +863,11 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
-        if std::mem::take(&mut n.ssh).enabled {
-            skipped.push(format!("{}: SSH-servern (körs bara i Nätlabb)", n.name));
+        if crate::ssh::wanted(&std::mem::take(&mut n.ssh)) {
+            skipped.push(format!(
+                "{}: SSH, NETCONF, RESTCONF och gNMI (körs bara i Nätlabb)",
+                n.name
+            ));
         }
         if n.flow_export.take().is_some() {
             skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
@@ -861,6 +885,12 @@ pub fn export(t: &Topology) -> Bundle {
         {
             skipped.push(format!(
                 "{}: RA Guard och DHCPv6 Guard (spärrarna följde inte med)",
+                n.name
+            ));
+        }
+        if n.ns.eigrp.take().is_some() {
+            skipped.push(format!(
+                "{}: EIGRP (Nätlabbs egen tjänst följde inte med)",
                 n.name
             ));
         }

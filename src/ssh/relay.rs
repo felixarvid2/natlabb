@@ -1,6 +1,7 @@
-//! `natlabb ssh-rela KATALOG ENHET UID`: reläet i enhetens namnrymd.
+//! `natlabb ssh-rela KATALOG ENHET UID [PORTAR]`: reläet i enhetens
+//! namnrymd.
 //!
-//! Öppnar port 22 som root, går i bakgrunden och lämnar sedan root för gott
+//! Öppnar port 22 (och för NETCONF, RESTCONF och gNMI de portarna) som root, går i bakgrunden och lämnar sedan root för gott
 //! (användaren `UID`, inga grupper, inga capabilities, `no_new_privs`, går inte
 //! att spåra). Därefter kopierar det bara byte mellan TCP och serverns
 //! unix-uttag. Före byten skickas en rad med klientens adress. Motparten på
@@ -23,8 +24,8 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 /// Så länge får en skrivning vänta på en mottagare som inte läser.
 const WRITE_WAIT: Duration = Duration::from_secs(60);
 
-/// Ett uttag på port 22 för både IPv4 och IPv6 (IPv4 ensamt utan IPv6).
-fn listen() -> anyhow::Result<TcpListener> {
+/// Ett uttag på porten för både IPv4 och IPv6 (IPv4 ensamt utan IPv6).
+fn listen(port: u16) -> anyhow::Result<TcpListener> {
     let six = || -> std::io::Result<TcpListener> {
         // SAFETY: anropen får giltiga argument; filbeskrivaren ägs av `OwnedFd` direkt.
         unsafe {
@@ -46,7 +47,7 @@ fn listen() -> anyhow::Result<TcpListener> {
             set(libc::SOL_SOCKET, libc::SO_REUSEADDR, 1);
             let mut a: libc::sockaddr_in6 = std::mem::zeroed();
             a.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-            a.sin6_port = 22u16.to_be();
+            a.sin6_port = port.to_be();
             a.sin6_addr.s6_addr = Ipv6Addr::UNSPECIFIED.octets();
             if libc::bind(
                 fd.as_raw_fd(),
@@ -62,7 +63,8 @@ fn listen() -> anyhow::Result<TcpListener> {
     };
     match six() {
         Ok(l) => Ok(l),
-        Err(_) => TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 22))).context("port 22 är upptagen"),
+        Err(_) => TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+            .with_context(|| format!("port {port} är upptagen")),
     }
 }
 
@@ -154,8 +156,7 @@ fn copy(tcp: TcpStream, unix: UnixStream, idle: Duration) -> std::io::Result<()>
     }
 }
 
-fn serve(listener: TcpListener, socket: String, uid: u32) -> ! {
-    let open: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
+fn serve(listener: TcpListener, socket: String, uid: u32, open: Arc<Mutex<Vec<IpAddr>>>) -> ! {
     loop {
         let Ok((tcp, from)) = listener.accept() else {
             std::thread::sleep(Duration::from_millis(100));
@@ -189,12 +190,14 @@ fn serve(listener: TcpListener, socket: String, uid: u32) -> ! {
 
 /// `natlabb ssh-rela KATALOG ENHET UID`, redan inne i namnrymden.
 pub fn main(args: &[String]) -> anyhow::Result<()> {
-    let Some((dir, device, uid)) = super::relay_args(args) else {
-        bail!("användning: ssh-rela KATALOG ENHET UID");
+    let Some((dir, device, uid, ports)) = super::relay_args(args) else {
+        bail!("användning: ssh-rela KATALOG ENHET UID [PORTAR]");
     };
     crate::flode::daemon::create_dir(dir)?;
-    let listener = listen()?;
-    let socket = super::socket_path(uid, device);
+    let listeners = ports
+        .iter()
+        .map(|p| Ok((listen(*p)?, super::port_path(uid, device, *p))))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let log = crate::flode::daemon::open(dir, "error.log")?;
     let pid_file = crate::flode::daemon::open(dir, "service.pid")?;
     let null = std::fs::File::options()
@@ -222,7 +225,17 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
         libc::dup2(log.as_raw_fd(), 2);
     }
     confine(uid)?;
-    serve(listener, socket, uid)
+    // Gränsen för antalet förbindelser gäller alla portarna tillsammans.
+    let open: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
+    let mut listeners = listeners.into_iter();
+    let Some((first, socket)) = listeners.next() else {
+        bail!("ingen port att lyssna på");
+    };
+    for (listener, socket) in listeners {
+        let open = open.clone();
+        std::thread::spawn(move || serve(listener, socket, uid, open));
+    }
+    serve(first, socket, uid, open)
 }
 
 // ------------------------------------------------- frågor till AAA-servrar

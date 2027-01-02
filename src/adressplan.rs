@@ -324,8 +324,15 @@ pub fn segments(t: &Topology) -> Vec<Seg> {
             }
         }
         let devices = hosts.len() as u32 + dhcp_clients + bare;
-        // Ett nät som bara har IPv6 ska inte få IPv4.
-        if devices == 0 || (old.is_none() && old6.is_some() && hosts.is_empty() && dhcp_clients == 0) {
+        // Ett nät som bara har IPv6 ska inte få IPv4, inte heller när adresserna
+        // delas ut (SLAAC, DHCPv6 eller ett delegerat prefix).
+        let has_v6 = old6.is_some()
+            || s.ends.iter().any(|&(l, n, _)| {
+                lt.link(l)
+                    .and_then(|l| l.ends_for(n))
+                    .is_some_and(|(e, _)| !e.iface.auto6.is_off())
+            });
+        if devices == 0 || (old.is_none() && has_v6 && hosts.is_empty() && dhcp_clients == 0) {
             continue;
         }
         let dhcp_server = s.ends.iter().any(|&(l, n, v)| {
@@ -1670,10 +1677,10 @@ pub fn plan(t: &Topology, o: &Options) -> Result<Plan, String> {
         );
     }
     for n in &t.nodes {
-        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure)
+        if (n.kind == NodeKind::Vm || n.kind.is_cloud())
             && result
                 .node(n.id)
-                .is_some_and(|r| r.vm.addrs != n.vm.addrs || r.azure != n.azure)
+                .is_some_and(|r| r.vm.addrs != n.vm.addrs || r.azure != n.azure || r.aws != n.aws)
         {
             review.insert(trf(format!(
                 "{}: ställ in de nya adresserna inne i den virtuella maskinen.",
@@ -1750,9 +1757,9 @@ fn add_address(
                 n.vm.addrs.push(addr.clone());
             }
         }
-        Some(NodeKind::Azure) => {
-            if let Some(n) = result.node_mut(node) {
-                n.azure.addrs.push(addr.clone());
+        Some(NodeKind::Azure | NodeKind::Aws) => {
+            if let Some(addrs) = result.node_mut(node).and_then(|n| n.cloud_addrs_mut()) {
+                addrs.push(addr.clone());
             }
         }
         _ => {

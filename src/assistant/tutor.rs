@@ -289,6 +289,7 @@ mod tests {
             Request::Edit { edits: Vec::new() },
             Request::Troubleshoot { device: None },
             Request::AzureConnect { device: "a".into() },
+            Request::AwsConnect { device: "a".into() },
             Request::StartVm { device: "a".into() },
         ] {
             assert!(!allows(&r), "{r:?}");

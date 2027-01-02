@@ -116,12 +116,21 @@ pub struct NodeState {
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
+    /// EIGRP: `"granne ADRESS på gränssnitt"` och `"nät via ADRESS"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub eigrp: BTreeSet<String>,
     /// HSRP: `"gränssnitt grupp N adress: Active"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hsrp: BTreeSet<String>,
     /// MPLS: LDP-grannar, etikettabellen och VPN-rutterna.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub mpls: BTreeSet<String>,
+    /// DHCPv6-PD: delegerade prefix och LAN-adresser.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pd: BTreeSet<String>,
+    /// SRv6: SID och inkapslingar, `"väg 10.1.2.0/24: fc00:.."`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub srv6: BTreeSet<String>,
     /// BFD-sessionerna: `"granne på gränssnitt: uppe"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub bfd: BTreeSet<String>,
@@ -637,6 +646,31 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
             }
         }
         if !s.missing
+            && (crate::pd::server_of(n).is_some() || crate::pd::client_of(n).is_some())
+            && let Ok(out) = run(&crate::pd::show_argv(&n.name))
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let live = crate::pd::parse_show(&out, now);
+            s.pd.extend(live.leases.iter().map(|l| format!("{} till {}", l.prefix, l.mac)));
+            s.pd.extend(live.lans.iter().map(|(port, addr)| format!("{port}: {addr}")));
+        }
+        if !s.missing
+            && crate::srv6::of(n).is_some()
+            && let Ok(out) = run(&crate::srv6::show_argv(&n.name))
+        {
+            s.srv6
+                .extend(crate::srv6::parse_show(&out).routes.iter().map(|r| {
+                    let table = if r.table.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" tabell {}", r.table)
+                    };
+                    format!("{}{table}: {} {}", r.dst, r.kind, r.what)
+                }));
+        }
+        if !s.missing
             && let Some(argv) = if crate::frr::runs(t, n, "ldpd") {
                 Some(crate::mpls::show_argv(&n.name))
             } else {
@@ -696,6 +730,20 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
             }
         }
         if !s.missing
+            && crate::eigrp::enabled(n)
+            && let Ok(out) = run(&crate::eigrp::show_argv(&n.name))
+            && let Some(st) = crate::eigrp::parse_status(&out)
+        {
+            for x in st.neighbors.iter().filter(|x| x.up) {
+                s.eigrp.insert(format!("granne {} på {}", x.address, x.iface));
+            }
+            for r in &st.routes {
+                for p in r.paths.iter().filter(|p| p.successor) {
+                    s.eigrp.insert(format!("{} via {}", r.prefix, p.via));
+                }
+            }
+        }
+        if !s.missing
             && crate::hsrp::enabled(n)
             && let Ok(out) = run(&crate::hsrp::show_argv(&n.name))
         {
@@ -741,6 +789,11 @@ pub fn collect_both(t: &Topology, run: &Runner) -> (LiveState, Option<NetState>)
                 let pid = format!("{}/service.pid", crate::voip::phone::dir(&n.name));
                 let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
                 s.services.insert("IP-telefon".into(), up);
+            }
+            for role in crate::modbus::device::roles(n) {
+                let pid = crate::modbus::device::pid_path(&n.name, role);
+                let up = run(&["pkill", "-0", "-F", pid.as_str()].map(String::from)).is_ok();
+                s.services.insert(role.label().into(), up);
             }
             if n.ns.iot.is_some() {
                 let pid = crate::iot::device::pid_path(&n.name);
@@ -1455,6 +1508,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         for new in y.isis.difference(&x.isis) {
             d.add(name, format!("IS-IS-granne ny: {new}"));
         }
+        for gone in x.eigrp.difference(&y.eigrp) {
+            d.add(name, format!("EIGRP borta: {gone}"));
+        }
+        for new in y.eigrp.difference(&x.eigrp) {
+            d.add(name, format!("EIGRP ny: {new}"));
+        }
         for gone in x.hsrp.difference(&y.hsrp) {
             d.add(name, format!("HSRP borta: {gone}"));
         }
@@ -1466,6 +1525,18 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.mpls.difference(&x.mpls) {
             d.add(name, format!("MPLS ny: {new}"));
+        }
+        for gone in x.pd.difference(&y.pd) {
+            d.add(name, format!("Delegerat prefix borta: {gone}"));
+        }
+        for new in y.pd.difference(&x.pd) {
+            d.add(name, format!("Delegerat prefix nytt: {new}"));
+        }
+        for gone in x.srv6.difference(&y.srv6) {
+            d.add(name, format!("SRv6 borta: {gone}"));
+        }
+        for new in y.srv6.difference(&x.srv6) {
+            d.add(name, format!("SRv6 ny: {new}"));
         }
         for gone in x.bfd.difference(&y.bfd) {
             d.add(name, format!("BFD-session borta: {gone}"));

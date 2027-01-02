@@ -196,6 +196,18 @@ pub fn all() -> Vec<Template> {
             build: aaa_login,
         },
         Template {
+            id: "macsec",
+            title: "MACsec – krypterade kablar",
+            description: "Två switchar med en krypterad trunk för två VLAN, och två routrar med en krypterad länk till en server.",
+            build: macsec,
+        },
+        Template {
+            id: "automation",
+            title: "Automation med NETCONF och RESTCONF",
+            description: "Två routrar och en switch som går att läsa och ändra med NETCONF, RESTCONF, gNMI och Terraform.",
+            build: automation,
+        },
+        Template {
             id: "bond",
             title: "Länkaggregering med LACP",
             description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
@@ -274,6 +286,18 @@ pub fn all() -> Vec<Template> {
             build: segment_routing,
         },
         Template {
+            id: "prefixdelegering",
+            title: "IPv6-prefix från leverantören (DHCPv6-PD)",
+            description: "Leverantören ger kundens router ett /56. Routern ger varje LAN ett eget /64, och datorerna får sina adresser själva.",
+            build: prefix_delegation,
+        },
+        Template {
+            id: "srv6",
+            title: "SRv6: styrd väg och L3VPN",
+            description: "Operatörsnät med IPv6 där vägen skrivs som adresser i paketet. Två kontor i samma VPN, och trafiken mellan dem styrs den längre vägen. Kräver inget FRR.",
+            build: srv6,
+        },
+        Template {
             id: "spineleaf-gateway",
             title: "EVPN med distribuerad gateway",
             description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
@@ -292,10 +316,22 @@ pub fn all() -> Vec<Template> {
             build: vrrp,
         },
         Template {
+            id: "eigrp",
+            title: "EIGRP i en triangel",
+            description: "Tre routrar i en triangel med EIGRP och en dator på varje sida, så att man ser hur vägen kopplar om.",
+            build: eigrp,
+        },
+        Template {
             id: "hsrp",
             title: "Redundant gateway med HSRP",
             description: "Två routrar som delar en gateway med HSRP som på Cisco, två datorer och ett nät bakom en uppströmsrouter.",
             build: hsrp,
+        },
+        Template {
+            id: "ad",
+            title: "Active Directory med Samba",
+            description: "En domänkontrollant, en filserver i domänen och två datorer. Bara användaren i gruppen larare kommer åt utdelningen prov. Kräver paketen samba, winbind och krb5-user.",
+            build: ad,
         },
         Template {
             id: "gre",
@@ -346,6 +382,12 @@ pub fn all() -> Vec<Template> {
             build: iot,
         },
         Template {
+            id: "industri",
+            title: "Industrinät med Modbus",
+            description: "Kontor, DMZ med historikserver, driftnät med operatörspanel och ett styrnät med två styrenheter. En brandvägg skiljer dem åt och ett Modbusfilter släpper bara läsning från DMZ.",
+            build: industri,
+        },
+        Template {
             id: "trafik",
             title: "Trafik: kontor över en smal WAN-länk",
             description: "Samtal, webb, nedladdning och säkerhetskopiering samtidigt över 2 Mbit/s, med QoS på routrarna.",
@@ -380,6 +422,12 @@ pub fn all() -> Vec<Template> {
             title: "Trådlöst kontor: roaming och gästnät",
             description: "Två accesspunkter med ett kontorsnät (VLAN 10) och ett gästnät (VLAN 20, bara internet) och en dator som byter mellan dem.",
             build: tradlost_kontor,
+        },
+        Template {
+            id: "wifi-foretag",
+            title: "Trådlöst på företaget: konto och VLAN",
+            description: "WPA3-Enterprise mot en RADIUS-server: anställda och gäster hamnar i olika VLAN efter kontot.",
+            build: wifi_foretag,
         },
         Template {
             id: "pppoe",
@@ -576,6 +624,110 @@ fn tradlost_kontor() -> Topology {
                feltestet: datorn byter av sig själv. gast når internet (203.0.113.10) men inte intranat \
                (10.70.10.10), eftersom r1 har access-listan GAST. Radiokorten är simulerade \
                (mac80211_hwsim); datorns egna wifi rörs inte."
+        .into();
+    t
+}
+
+/// Anställda och gäster på samma trådlösa nät, men i var sitt VLAN efter
+/// vilket konto de loggar in med (WPA3-Enterprise).
+fn wifi_foretag() -> Topology {
+    let mut t = Topology::default();
+    let r = node(&mut t, NodeKind::Router, "r1", [320.0, 80.0]);
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [320.0, 260.0]);
+    let srv = node(&mut t, NodeKind::Pc, "intranat", [120.0, 360.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [120.0, 200.0]);
+    t.node_mut(radius).unwrap().name = "radius1".into();
+    let trunk = VlanMode::Trunk(vec![10, 20]);
+
+    let l = t.add_link(sw, r);
+    set(&mut t, l, r, "eth0", Some("10.30.0.1/24"));
+    let port = end(&mut t, l, sw);
+    port.vlan = trunk.clone();
+    port.native_vlan = Some(1);
+    end(&mut t, l, r).vlans = [10, 20]
+        .map(|vid| SubIface {
+            vid,
+            addrs: vec![format!("10.30.{vid}.1/24")],
+            ..Default::default()
+        })
+        .to_vec();
+    let l = t.add_link(sw, radius);
+    set(&mut t, l, radius, "eth0", Some("10.30.0.10/24"));
+    let l = t.add_link(sw, srv);
+    set(&mut t, l, srv, "eth0", Some("10.30.10.10/24"));
+    end(&mut t, l, sw).vlan = VlanMode::Access(10);
+    t.node_mut(srv).unwrap().ns.gateway = "10.30.10.1".into();
+
+    let mut aps = Vec::new();
+    for (name, channel, host, y) in [("ap1", 1, 251, 180.0), ("ap2", 11, 252, 400.0)] {
+        let ap = t.add_appliance(Appliance::Accesspunkt, [540.0, y]);
+        let n = t.node_mut(ap).unwrap();
+        n.name = name.into();
+        n.ns.ap = Some(crate::wifi::ApConfig {
+            ssid: "foretag".into(),
+            security: crate::wifi::Security::Wpa3Enterprise,
+            channel,
+            // Ett konto utan VLAN hamnar i gästnätet.
+            vlan: Some(20),
+            group: "foretag".into(),
+            radius: Some(crate::wifi_enterprise::Radius {
+                address: format!("10.30.0.{host}/24"),
+                server: "10.30.0.10".into(),
+                secret: String::new(),
+            }),
+            ..Default::default()
+        });
+        let l = t.add_link(sw, ap);
+        end(&mut t, l, ap).name = "eth0".into();
+        // Det otaggade VLAN 1 bär accesspunktens väg till RADIUS-servern.
+        let port = end(&mut t, l, sw);
+        port.vlan = trunk.clone();
+        port.native_vlan = Some(1);
+        aps.push(ap);
+    }
+    for (name, ap, user, y) in [
+        ("anna-dator", aps[0], "anna", 180.0),
+        ("gast-dator", aps[1], "gast", 400.0),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [760.0, y]);
+        let l = t.add_link(pc, ap);
+        let i = end(&mut t, l, pc);
+        i.dhcp = true;
+        if let Some(w) = &mut i.wifi {
+            w.user = user.into();
+            w.password = format!("{user}-hemligt-1");
+        }
+    }
+    t.node_mut(radius).unwrap().ns.services[0].accounts = [("anna", 10), ("gast", 20)]
+        .map(|(name, vlan)| Account {
+            name: name.into(),
+            full_name: String::new(),
+            password: format!("{name}-hemligt-1"),
+            vlan: Some(vlan),
+            level: None,
+        })
+        .to_vec();
+    let router = &mut t.node_mut(r).unwrap().ns;
+    router.forwarding = true;
+    router.dhcp_servers = [10, 20]
+        .map(|vid| DhcpServer {
+            iface: format!("eth0.{vid}"),
+            pool_start: format!("10.30.{vid}.100"),
+            pool_end: format!("10.30.{vid}.150"),
+            gateway: format!("10.30.{vid}.1"),
+            dns: Vec::new(),
+            lease_secs: 3600,
+            pxe: None,
+        })
+        .to_vec();
+    t.name = "Trådlöst på företaget: konto och VLAN".into();
+    t.notes = "ap1 och ap2 sänder nätet foretag med WPA3-Enterprise. Alla loggar in med eget konto \
+               mot radius1 (10.30.0.10): anna (lösenord anna-hemligt-1) hamnar i VLAN 10 och når \
+               intranat (10.30.10.10), gast (gast-hemligt-1) i VLAN 20. Datorerna kontrollerar att \
+               serverns certifikat kommer från labbets CA och har namnet radius.natlabb. Vem som är \
+               inloggad på vilken accesspunkt syns i panelen för ap1 och ap2 och med show wireless \
+               client summary. Markera anna-dator och tryck Flytta till ap2 för att byta \
+               accesspunkt: hon loggar in på nytt."
         .into();
     t
 }
@@ -1011,6 +1163,117 @@ fn iot() -> Topology {
         action: FirewallAction::Allow,
         ..FirewallRule::default()
     }];
+    t
+}
+
+/// Purdue i liten skala: kontor, DMZ, drift och styrning bakom en brandvägg.
+fn industri() -> Topology {
+    use crate::modbus::zones::Zone;
+    use crate::modbus::{FilterConfig, FilterTarget, HmiConfig, PlcConfig, ProcessKind};
+    let mut t = Topology {
+        name: "Industrinät med Modbus".into(),
+        notes: "Bygg nätet och öppna Industrinät: tanken och bandet styrs från panelen hmi. Historikservern \
+                i DMZ läser genom filtret på mfilter, som nekar skrivning. Modbus har ingen inloggning och \
+                ingen kryptering: prova natlabb modbus från pc1 och se att brandväggen stoppar det."
+            .into(),
+        ..Topology::default()
+    };
+    let r = node(&mut t, NodeKind::Router, "r1", [400.0, 160.0]);
+    let dmz = node(&mut t, NodeKind::Switch, "sw-dmz", [600.0, 160.0]);
+    let styr = node(&mut t, NodeKind::Switch, "sw-styr", [400.0, 320.0]);
+    t.node_mut(dmz).unwrap().ns.purdue = Some(Zone::Dmz);
+    t.node_mut(styr).unwrap().ns.purdue = Some(Zone::Styrning);
+
+    for (sw, iface, address, port) in [
+        (dmz, "eth1", "10.20.20.1/24", "v-r1d"),
+        (styr, "eth3", "10.20.40.1/24", "v-r1s"),
+    ] {
+        let l = t.add_link(r, sw);
+        set(&mut t, l, r, iface, Some(address));
+        set(&mut t, l, sw, port, None);
+    }
+    let direct = |t: &mut Topology, name: &str, pos, iface: &str, net: u8, zone| {
+        let id = node(t, NodeKind::Pc, name, pos);
+        let l = t.add_link(r, id);
+        set(t, l, r, iface, Some(&format!("10.20.{net}.1/24")));
+        set(t, l, id, "eth0", Some(&format!("10.20.{net}.10/24")));
+        let n = t.node_mut(id).unwrap();
+        n.ns.gateway = format!("10.20.{net}.1");
+        n.ns.purdue = Some(zone);
+        id
+    };
+    direct(&mut t, "pc1", [200.0, 60.0], "eth0", 10, Zone::Kontor);
+    let hmi = direct(&mut t, "hmi", [200.0, 260.0], "eth2", 30, Zone::Drift);
+    t.node_mut(hmi).unwrap().ns.hmi = Some(HmiConfig::default());
+
+    let cable = |t: &mut Topology, sw: NodeId, name: &str, pos, net: u8, host: u8| {
+        let id = node(t, NodeKind::Pc, name, pos);
+        let l = t.add_link(id, sw);
+        set(t, l, id, "eth0", Some(&format!("10.20.{net}.{host}/24")));
+        set(t, l, sw, &format!("v-{name}"), None);
+        t.node_mut(id).unwrap().ns.gateway = format!("10.20.{net}.1");
+        id
+    };
+    let historian = cable(&mut t, dmz, "historik", [760.0, 80.0], 20, 10);
+    t.node_mut(historian).unwrap().ns.hmi = Some(HmiConfig {
+        via: "mfilter".into(),
+        ..HmiConfig::default()
+    });
+    let filter = cable(&mut t, dmz, "mfilter", [760.0, 240.0], 20, 5);
+    t.node_mut(filter).unwrap().ns.modbus_filter = Some(FilterConfig {
+        targets: [(502, "plc-tank"), (503, "plc-band")]
+            .map(|(port, plc)| FilterTarget {
+                port,
+                plc: plc.into(),
+            })
+            .to_vec(),
+        rules: Vec::new(),
+    });
+    for (name, process, x, host) in [
+        ("plc-tank", ProcessKind::Tank, 300.0, 11),
+        ("plc-band", ProcessKind::Band, 500.0, 12),
+    ] {
+        let id = cable(&mut t, styr, name, [x, 420.0], 40, host);
+        t.node_mut(id).unwrap().ns.plc = Some(PlcConfig {
+            process,
+            ..PlcConfig::default()
+        });
+    }
+
+    let zone = |name: &str, iface: &str| FirewallZone {
+        name: name.into(),
+        ifaces: vec![iface.into()],
+        policy: FirewallAction::Deny,
+    };
+    let modbus = |from: &str, out: &str, source: &str| FirewallRule {
+        in_zone: from.into(),
+        out_zone: out.into(),
+        source: source.into(),
+        proto: FirewallProto::Tcp,
+        port: crate::modbus::PORT,
+        action: FirewallAction::Allow,
+        ..FirewallRule::default()
+    };
+    let ns = &mut t.node_mut(r).unwrap().ns;
+    ns.firewall_zones = vec![
+        zone("kontor", "eth0"),
+        zone("dmz", "eth1"),
+        zone("drift", "eth2"),
+        zone("ot", "eth3"),
+    ];
+    ns.firewall_rules = vec![
+        // Kontoret får pinga DMZ men inget mer.
+        FirewallRule {
+            in_zone: "kontor".into(),
+            out_zone: "dmz".into(),
+            proto: FirewallProto::Icmp,
+            action: FirewallAction::Allow,
+            ..FirewallRule::default()
+        },
+        // Bara filtret i DMZ och panelen i driftnätet når styrenheterna.
+        modbus("dmz", "ot", "10.20.20.5"),
+        modbus("drift", "ot", "10.20.30.10"),
+    ];
     t
 }
 
@@ -1660,6 +1923,56 @@ fn ospf() -> Topology {
     t
 }
 
+/// Tre routrar i en triangel med EIGRP och en dator bakom r1 och r3.
+fn eigrp() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [220.0, 260.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [400.0, 90.0]);
+    let r3 = node(&mut t, NodeKind::Router, "r3", [580.0, 260.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [120.0, 420.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [680.0, 420.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.3.0.10/24", r3, "eth0", "10.3.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+        (r1, "eth2", "10.0.13.1/30", r3, "eth1", "10.0.13.2/30"),
+        (r2, "eth2", "10.0.23.1/30", r3, "eth2", "10.0.23.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.3.0.1".into();
+    for (i, id) in [r1, r2, r3].into_iter().enumerate() {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        let mut e = crate::eigrp::Eigrp {
+            asn: 10,
+            router_id: format!("{0}.{0}.{0}.{0}", i + 1),
+            networks: vec!["10.0.0.0".into()],
+            // Nätet med datorn annonseras, men där söks inga grannar.
+            passive: if i == 1 { Vec::new() } else { vec!["eth0".into()] },
+            ..crate::eigrp::Eigrp::default()
+        };
+        for name in ["eth1", "eth2"] {
+            let c = e.iface_mut(name);
+            c.hello = 2;
+            c.hold = 6;
+        }
+        n.ns.eigrp = Some(e);
+    }
+    t.name = "EIGRP i en triangel".into();
+    t.notes = "r1, r2 och r3 kör EIGRP i AS 10 och lär sig varandras nät utan statiska rutter. Starta \
+               nätet, vänta några sekunder och kör ping 10.3.0.10 från pc1. Stäng sedan av eth2 på r1 \
+               (eller ta bort kabeln mellan r1 och r3) och se i r1:s EIGRP-topologi och routingtabell \
+               att trafiken går via r2. Nät, Feltest mäter avbrottet."
+        .into();
+    tests(&mut t, vec![reaches("pc1", "pc2", None, true)]);
+    t
+}
+
 /// Två kontor bakom var sin router, en leverantör mellan dem som inte känner
 /// till kontorens nät, och en GRE-tunnel med OSPF inuti.
 fn gre() -> Topology {
@@ -2114,6 +2427,140 @@ fn segment_routing() -> Topology {
     t
 }
 
+/// Leverantör med prefixdelegering, en kundrouter med två LAN och en server
+/// bortom leverantören.
+fn prefix_delegation() -> Topology {
+    let mut t = Topology::default();
+    let server = node(&mut t, NodeKind::Pc, "server", [700.0, 100.0]);
+    let isp = node(&mut t, NodeKind::Router, "isp", [500.0, 100.0]);
+    let cpe = node(&mut t, NodeKind::Router, "cpe", [300.0, 220.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [140.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [460.0, 380.0]);
+    let l = t.add_link(isp, server);
+    set(&mut t, l, isp, "eth1", Some("2001:db8:9::1/64"));
+    set(&mut t, l, server, "eth0", Some("2001:db8:9::10/64"));
+    let l = t.add_link(isp, cpe);
+    set(&mut t, l, isp, "eth0", Some("2001:db8:1::1/64"));
+    set(&mut t, l, cpe, "wan", None);
+    end(&mut t, l, cpe).auto6 = Auto6::Slaac;
+    for (pc, port) in [(pc1, "lan1"), (pc2, "lan2")] {
+        let l = t.add_link(cpe, pc);
+        set(&mut t, l, cpe, port, None);
+        set(&mut t, l, pc, "eth0", None);
+        end(&mut t, l, pc).auto6 = Auto6::Slaac;
+    }
+    for id in [server, isp, cpe, pc1, pc2] {
+        t.node_mut(id).unwrap().ns.disable_ipv6 = false;
+    }
+    t.node_mut(server).unwrap().ns.gateway6 = "2001:db8:9::1".into();
+    let n = t.node_mut(isp).unwrap();
+    n.ns.forwarding = true;
+    n.ns.ra = vec![RaServer {
+        iface: "eth0".into(),
+        ..Default::default()
+    }];
+    n.ns.pd_server = Some(crate::pd::PdServer {
+        iface: "eth0".into(),
+        pool: "fd00:100::/48".into(),
+        len: 56,
+        lease_secs: 600,
+    });
+    let n = t.node_mut(cpe).unwrap();
+    n.ns.forwarding = true;
+    n.ns.pd_client = Some(crate::pd::PdClient {
+        iface: "wan".into(),
+        lans: vec!["lan1".into(), "lan2".into()],
+    });
+    t.name = "IPv6-prefix från leverantören (DHCPv6-PD)".into();
+    t.notes = "isp är leverantören och delar ut /56 ur fd00:100::/48 med DHCPv6-PD (IA_PD). cpe är kundens router: \
+               den får ett /56 på wan och ger lan1 och lan2 varsitt /64. Starta nätet, vänta några sekunder och pinga \
+               2001:db8:9::10 från pc1. Leasen och uppdelningen syns i inspektorn för isp och cpe. Byt poolen i isp \
+               så byter LAN:en adresser."
+        .into();
+    t
+}
+
+/// Fem routrar i ett operatörsnät med IPv6 och SRv6: kort väg (p1) och lång
+/// (p2, p3) mellan pe1 och pe2, kundens VRF i båda och en styrd väg i var
+/// riktning.
+fn srv6() -> Topology {
+    let mut t = Topology::default();
+    let pe1 = node(&mut t, NodeKind::Router, "pe1", [220.0, 220.0]);
+    let p1 = node(&mut t, NodeKind::Router, "p1", [400.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Router, "p2", [320.0, 340.0]);
+    let p3 = node(&mut t, NodeKind::Router, "p3", [480.0, 340.0]);
+    let pe2 = node(&mut t, NodeKind::Router, "pe2", [580.0, 220.0]);
+    for (k, (a, ia, b, ib)) in [
+        (pe1, "eth0", p1, "eth0"),
+        (p1, "eth1", pe2, "eth0"),
+        (pe1, "eth2", p2, "eth0"),
+        (p2, "eth1", p3, "eth0"),
+        (p3, "eth1", pe2, "eth2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(&format!("2001:db8:{}::1/64", k + 1)));
+        set(&mut t, l, b, ib, Some(&format!("2001:db8:{}::2/64", k + 1)));
+        // Plats för det yttre huvudet utan att kundens paket på 1500 byte delas.
+        end(&mut t, l, a).mtu = Some(1600);
+        end(&mut t, l, b).mtu = Some(1600);
+    }
+    for (name, pe, site, pos) in [
+        ("kund1", pe1, 1, [60.0, 220.0]),
+        ("kund2", pe2, 2, [740.0, 220.0]),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(pc, pe);
+        set(&mut t, l, pc, "eth0", Some(&format!("10.1.{site}.10/24")));
+        end(&mut t, l, pc).addrs.push(format!("fd00:{site}::10/64"));
+        set(&mut t, l, pe, "eth1", Some(&format!("10.1.{site}.1/24")));
+        end(&mut t, l, pe).addrs.push(format!("fd00:{site}::1/64"));
+        end(&mut t, l, pe).vrf = "kund".into();
+        let n = t.node_mut(pc).unwrap();
+        n.ns.disable_ipv6 = false;
+        n.ns.gateway = format!("10.1.{site}.1");
+        n.ns.gateway6 = format!("fd00:{site}::1");
+    }
+    for (id, index, path) in [
+        (pe1, 1, Some(("pe2", ["p2", "p3"]))),
+        (p1, 2, None),
+        (p2, 3, None),
+        (p3, 4, None),
+        (pe2, 5, Some(("pe1", ["p3", "p2"]))),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.disable_ipv6 = false;
+        if path.is_some() {
+            crate::vrf::set_names(n, &["kund".into()]);
+        }
+        n.ns.routing.srv6 = Some(crate::srv6::Srv6 {
+            locator: format!("fc00:0:{index}::/48"),
+            vrfs: path.map(|_| "kund".into()).into_iter().collect(),
+            policies: path
+                .map(|(end, via)| crate::srv6::Policy {
+                    name: "bakvagen".into(),
+                    endpoint: end.into(),
+                    via: via.map(String::from).to_vec(),
+                    vrfs: vec!["kund".into()],
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect(),
+        });
+    }
+    t.name = "SRv6: styrd väg och L3VPN".into();
+    t.notes = "pe1, p1, p2, p3 och pe2 är operatörens nät med bara IPv6 och SRv6. Varje router har en locator \
+               (fc00:0:1::/48 för pe1 och så vidare). Kunden har VRF:en kund i pe1 och pe2. Den styrda vägen \
+               bakvagen skickar kundens trafik genom p2 och p3 i stället för den kortare genom p1. Starta nätet, \
+               pinga 10.1.2.10 från kund1 och titta i Paketflöde på segmentlistan. Tabellen i pe1:s inspektor visar \
+               SID och vägar. Länkarna har MTU 1600 för det yttre huvudet."
+        .into();
+    t
+}
+
 /// En sändare och två mottagare på olika nät, tre routrar med OSPF och PIM-SM,
 /// och en Linuxswitch med IGMP snooping hos mottagarna.
 fn multicast_pim() -> Topology {
@@ -2465,6 +2912,76 @@ fn hsrp() -> Topology {
                MAC-adressen 00:00:0c:9f:f0:01. Stäng av eth0 på r1: r2 tar över inom holdtiden. Båda bevakar \
                sin upplänk eth1 med avdrag 20 och har preempt: stäng av eth0 på isp, så sänker r1 sin \
                prioritet till 90 och r2 tar över. Liveinfon visar vem som är Active."
+        .into();
+    t
+}
+
+/// En domän `labb.test` med domänkontrollant, en filserver i domänen och två
+/// datorer. Anna är lärare och kommer åt utdelningen `prov`, Bo gör det inte.
+fn ad() -> Topology {
+    use crate::model::{Account, LdapGroup, Share};
+    const DC: &str = "10.70.0.1";
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let dc = t.add_appliance(Appliance::Domankontrollant, [160.0, 360.0]);
+    t.node_mut(dc).unwrap().name = "dc1".into();
+    let fil = t.add_appliance(Appliance::Filserver, [320.0, 360.0]);
+    t.node_mut(fil).unwrap().name = "fil1".into();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [480.0, 360.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [640.0, 360.0]);
+    for (n, addr) in [
+        (dc, "10.70.0.1/24"),
+        (fil, "10.70.0.2/24"),
+        (pc1, "10.70.0.11/24"),
+        (pc2, "10.70.0.12/24"),
+    ] {
+        let l = t.add_link(n, sw);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let s = &mut t.node_mut(dc).unwrap().ns.services[0];
+    s.accounts = ["anna", "bo"]
+        .map(|name| Account {
+            name: name.into(),
+            ..Account::default()
+        })
+        .to_vec();
+    s.groups = vec![
+        LdapGroup {
+            name: "larare".into(),
+            members: vec!["anna".into()],
+        },
+        LdapGroup {
+            name: "elever".into(),
+            members: vec!["bo".into()],
+        },
+    ];
+    let s = &mut t.node_mut(fil).unwrap().ns.services[0];
+    s.ad_realm = crate::ad::DEFAULT_REALM.into();
+    s.accounts.clear();
+    s.shares = vec![
+        Share {
+            name: "prov".into(),
+            users: vec!["larare".into()],
+            ..Share::default()
+        },
+        Share {
+            name: "public".into(),
+            ..Share::default()
+        },
+    ];
+    for id in [fil, pc1, pc2] {
+        t.node_mut(id).unwrap().ns.nameservers = vec![DC.into()];
+    }
+    for id in [pc1, pc2] {
+        t.node_mut(id).unwrap().ns.ad_realm = crate::ad::DEFAULT_REALM.into();
+    }
+    t.name = "Active Directory med Samba".into();
+    t.notes = "dc1 är domänkontrollant för labb.test, fil1 är filserver i domänen och pc1 och pc2 är \
+               datorer i den. Alla lösenord är Natlabb123!. Det tar en stund att skapa domänen första \
+               gången. Markera pc1 och tryck på Prova inloggning för anna och bo. I pc1:s kommandorad: \
+               export KRB5_CONFIG=/run/natlabb/ad/pc1/krb5.conf, kinit anna och smbclient \
+               //fil1.labb.test/prov --use-kerberos=required -c ls. Anna är i gruppen larare och kommer \
+               åt utdelningen prov, Bo gör det inte. Båda kommer åt public."
         .into();
     t
 }
@@ -3839,6 +4356,57 @@ fn aaa_login() -> Topology {
     t
 }
 
+/// Enheter som styrs med NETCONF, RESTCONF, gNMI och Terraform.
+fn automation() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [360.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [360.0, 60.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [640.0, 60.0]);
+    let pc = node(&mut t, NodeKind::Pc, "auto1", [360.0, 380.0]);
+    for (n, addr) in [(r1, "10.80.0.1/24"), (pc, "10.80.0.20/24")] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let l = t.add_link(r1, r2);
+    set(&mut t, l, r1, "eth1", Some("10.80.12.1/24"));
+    set(&mut t, l, r2, "eth0", Some("10.80.12.2/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "10.80.0.1".into();
+    t.node_mut(r2).unwrap().ns.gateway = "10.80.12.1".into();
+    let users = vec![
+        crate::model::SshUser {
+            name: "admin".into(),
+            password: "natlabb-automation".into(),
+            privilege: 15,
+            keys: Vec::new(),
+        },
+        crate::model::SshUser {
+            name: "titta".into(),
+            password: "natlabb-titta".into(),
+            privilege: 1,
+            keys: Vec::new(),
+        },
+    ];
+    for device in [r1, r2, sw] {
+        let ssh = &mut t.node_mut(device).unwrap().ssh;
+        ssh.enabled = true;
+        ssh.netconf = true;
+        ssh.restconf = true;
+        ssh.gnmi = true;
+        ssh.users = users.clone();
+    }
+    t.name = "Automation med NETCONF och RESTCONF".into();
+    t.notes = "r1, r2 och sw1 har netconf-yang, restconf och gnxi. Bygg nätet och prova från auto1 mot \
+               r1 (10.80.0.1): curl -k -u admin:natlabb-automation \
+               https://10.80.0.1/restconf/data/ietf-interfaces:interfaces. NETCONF går på port 830 (ncclient) \
+               och gNMI på port 9339 (gnmic). Från den här datorn går samma tjänster att nå på 127.0.0.1; \
+               portarna står i inspektorns SSH-del. Arkiv, Exportera, Terraform skriver en main.tf. \
+               Kontot titta (natlabb-titta) får läsa men inte ändra."
+        .into();
+    t
+}
+
 /// Nätåtkomst efter användare: samma inställningar på alla datorportar, och
 /// RADIUS-svaret bestämmer vilket VLAN var och en hamnar i.
 fn natatkomst() -> Topology {
@@ -3945,6 +4513,82 @@ fn natatkomst() -> Topology {
                192.168.10, .20, .30 eller .99. Vem som är inne syns när kabeln är vald och med \
                show authentication sessions på sw1. MAC-adresser går att härma, så MAC-inloggning \
                är ett svagt skydd."
+        .into();
+    t
+}
+
+/// MACsec på en trunk mellan två switchar (MKA) och på en routad länk mellan
+/// två routrar (GCM-AES-256 med fasta nycklar).
+fn macsec() -> Topology {
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [240.0, 220.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [560.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [240.0, 60.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [560.0, 60.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv1", [760.0, 60.0]);
+
+    let l = t.add_link(sw1, sw2);
+    for sw in [sw1, sw2] {
+        end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20]);
+    }
+    set(&mut t, l, sw1, "sw1-sw2", None);
+    set(&mut t, l, sw2, "sw2-sw1", None);
+    t.link_mut(l).unwrap().macsec = Some(crate::macsec::Macsec::default());
+
+    for (name, sw, port, x, vlan, addr) in [
+        ("pc1", sw1, "v-pc1", 100.0, 10, "192.168.10.11/24"),
+        ("pc2", sw1, "v-pc2", 320.0, 20, "192.168.20.12/24"),
+        ("pc3", sw2, "v-pc3", 480.0, 10, "192.168.10.13/24"),
+        ("pc4", sw2, "v-pc4", 700.0, 20, "192.168.20.14/24"),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 400.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    let pc1 = t.nodes.iter().find(|n| n.name == "pc1").map(|n| n.id);
+    if let Some(pc1) = pc1 {
+        t.node_mut(pc1).unwrap().ns.gateway = "192.168.10.1".into();
+    }
+
+    let l = t.add_link(sw1, r1);
+    set(&mut t, l, sw1, "v-r1", None);
+    end(&mut t, l, sw1).vlan = VlanMode::Access(10);
+    set(&mut t, l, r1, "lan", Some("192.168.10.1/24"));
+
+    let l = t.add_link(r1, r2);
+    set(&mut t, l, r1, "wan", Some("10.0.0.1/30"));
+    set(&mut t, l, r2, "wan", Some("10.0.0.2/30"));
+    t.link_mut(l).unwrap().macsec = Some(crate::macsec::Macsec {
+        cipher: crate::macsec::Cipher::Aes256,
+        ..Default::default()
+    });
+
+    let l = t.add_link(r2, srv);
+    set(&mut t, l, r2, "lan", Some("172.16.0.1/24"));
+    set(&mut t, l, srv, "eth0", Some("172.16.0.10/24"));
+
+    for (r, dest, via) in [
+        (r1, "172.16.0.0/24", "10.0.0.2"),
+        (r2, "192.168.10.0/24", "10.0.0.1"),
+    ] {
+        let n = &mut t.node_mut(r).unwrap().ns;
+        n.forwarding = true;
+        n.routes = vec![crate::model::Route {
+            dest: dest.into(),
+            via: via.into(),
+            ..Default::default()
+        }];
+    }
+    t.node_mut(srv).unwrap().ns.gateway = "172.16.0.1".into();
+    t.name = "MACsec – krypterade kablar".into();
+    t.notes = "Kabeln mellan sw1 och sw2 är en trunk för VLAN 10 och 20 med MACsec (GCM-AES-128, \
+               nycklarna förhandlas med MKA). Kabeln mellan r1 och r2 har GCM-AES-256 med fasta \
+               nycklar. Fånga trafik på kabeln för att se att allt är krypterat, och på porten för \
+               att se ramarna i klartext. Byt nyckel i ena änden (Annan nyckel i B-änden) och se att \
+               trafiken slutar. Testa med ping från pc1 till pc3 och till 172.16.0.10, och visa \
+               läget med show macsec summary och show mka sessions på sw1."
         .into();
     t
 }
@@ -4553,6 +5197,8 @@ mod tests {
                 "dot1x",
                 "natatkomst",
                 "aaa",
+                "macsec",
+                "automation",
                 "bond",
                 "mlag",
                 "stp",
@@ -4566,10 +5212,14 @@ mod tests {
                 "spineleaf",
                 "l3vpn",
                 "segmentrouting",
+                "prefixdelegering",
+                "srv6",
                 "spineleaf-gateway",
                 "nat64",
                 "vrrp",
+                "eigrp",
                 "hsrp",
+                "ad",
                 "gre",
                 "dmvpn",
                 "sdwan",
@@ -4578,12 +5228,14 @@ mod tests {
                 "qos",
                 "telefoni",
                 "iot",
+                "industri",
                 "trafik",
                 "flode",
                 "siem",
                 "matvarden",
                 "tradlost",
                 "tradlost-kontor",
+                "wifi-foretag",
                 "pppoe",
                 "qinq",
                 "mstp",

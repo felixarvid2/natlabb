@@ -403,10 +403,15 @@ fn refused(s: &mut Server, c: &mut Client, change: impl FnOnce(&mut Topology)) -
 fn gasten_far_inte_ta_bort_det_som_nar_varddatorn() {
     let mut t = lab();
     let sw = t.nodes.iter().find(|n| n.name == "br1").unwrap().id;
-    let mut locked: Vec<u32> = [NodeKind::External, NodeKind::Azure, NodeKind::Container]
-        .into_iter()
-        .map(|kind| t.add_node(kind, [0.0, 90.0]))
-        .collect();
+    let mut locked: Vec<u32> = [
+        NodeKind::External,
+        NodeKind::Azure,
+        NodeKind::Aws,
+        NodeKind::Container,
+    ]
+    .into_iter()
+    .map(|kind| t.add_node(kind, [0.0, 90.0]))
+    .collect();
     let root = t.add_node(NodeKind::Pc, [0.0, 180.0]);
     t.node_mut(root).unwrap().ns.in_root = true;
     locked.push(root);
@@ -453,7 +458,12 @@ fn gasten_far_inte_det_som_nar_varddatorn() {
         t.add_appliance(Appliance::Kubernetes, [1.0, 1.0]);
     };
     assert!(refused(&mut s, &mut c, privileged).contains("containrar"));
-    for kind in [NodeKind::Container, NodeKind::External, NodeKind::Azure] {
+    for kind in [
+        NodeKind::Container,
+        NodeKind::External,
+        NodeKind::Azure,
+        NodeKind::Aws,
+    ] {
         assert!(
             !refused(&mut s, &mut c, |t| {
                 t.add_node(kind, [1.0, 1.0]);
@@ -1427,7 +1437,7 @@ fn varje_vag_ut_foljs() {
     let add = |t: &mut Topology, kind| t.add_node(kind, [0.0, 90.0]);
     // Vanliga labbet når ingenstans.
     assert!(!pc_reaches(|_, _, _| {}));
-    for kind in [NodeKind::External, NodeKind::Azure] {
+    for kind in [NodeKind::External, NodeKind::Azure, NodeKind::Aws] {
         assert!(pc_reaches(|t, sw, _| {
             let x = add(t, kind);
             t.add_link(x, sw);

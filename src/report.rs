@@ -64,6 +64,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     services(&mut o, t);
     telephony(&mut o, t);
     iot_devices(&mut o, t);
+    industry(&mut o, t);
     kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -518,6 +519,7 @@ fn addresses(o: &mut String, t: &Topology) {
         let guest = match n.kind {
             NodeKind::Vm => addrs(&crate::vmsys::guest_addrs(t, n)),
             NodeKind::Azure => addrs(&n.azure.addrs),
+            NodeKind::Aws => addrs(&n.aws.addrs),
             _ => String::new(),
         };
         if !guest.is_empty() {
@@ -562,6 +564,28 @@ fn addresses(o: &mut String, t: &Topology) {
         &[tr("Kabel från"), tr("Till"), tr("Egenskaper åt varje håll")],
         &cables,
     );
+    let encrypted: Vec<Vec<String>> = t
+        .links
+        .iter()
+        .filter_map(|l| {
+            let m = crate::macsec::of(t, l)?;
+            let end = |a, b: &crate::model::Endpoint| format!("{} {}", node_name(t, b.node), ifname(t, b, a));
+            Some(vec![
+                end(&l.b, &l.a),
+                end(&l.a, &l.b),
+                format!(
+                    "{}, {}",
+                    m.cipher.label(),
+                    if m.encrypt {
+                        tr("krypterad")
+                    } else {
+                        tr("bara signerad")
+                    }
+                ),
+            ])
+        })
+        .collect();
+    table(&mut b, &[tr("Kabel från"), tr("Till"), tr("MACsec")], &encrypted);
     let speed = |k: u32, zero: &'static str| {
         if k == 0 {
             tr(zero).to_string()
@@ -856,6 +880,39 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
                     name(&v.track).unwrap_or_default(),
                 ]
             })
+        })
+        .collect()
+}
+
+/// En rad per router med EIGRP.
+fn eigrp(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .filter_map(|n| n.ns.eigrp.as_ref().map(|e| (n, e)))
+        .map(|(n, e)| {
+            let nets: Vec<String> = e
+                .networks
+                .iter()
+                .filter_map(|x| crate::eigrp::parse_network(x))
+                .map(|(a, w)| format!("{a} {w}"))
+                .collect();
+            let passive: Vec<String> = e.passive.iter().filter_map(|x| name(x)).collect();
+            let mut redistribute = Vec::new();
+            if e.redistribute_connected {
+                redistribute.push("connected");
+            }
+            if e.redistribute_static {
+                redistribute.push("static");
+            }
+            vec![
+                n.name.clone(),
+                e.asn.to_string(),
+                addr(&e.router_id).unwrap_or_default(),
+                nets.join(", "),
+                passive.join(", "),
+                redistribute.join(", "),
+            ]
         })
         .collect()
 }
@@ -1330,6 +1387,62 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per router med prefixdelegering.
+fn pd_rows(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        if let Some(s) = crate::pd::server_of(n) {
+            rows.push(vec![
+                n.name.clone(),
+                tr("leverantör").into(),
+                name(&s.iface).unwrap_or_default(),
+                format!("{} (/{})", name(&s.pool).unwrap_or_default(), s.delegated()),
+            ]);
+        }
+        if let Some(c) = crate::pd::client_of(n) {
+            let lans: Vec<String> = c.lans.iter().filter_map(|x| name(x)).collect();
+            rows.push(vec![
+                n.name.clone(),
+                tr("kund").into(),
+                name(&c.iface).unwrap_or_default(),
+                lans.join(", "),
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per SID i SRv6-routrarna.
+fn srv6_sids(t: &Topology) -> Vec<Vec<String>> {
+    crate::srv6::table(t)
+        .into_iter()
+        .flat_map(|r| {
+            r.sids
+                .into_iter()
+                .map(move |s| vec![r.node.clone(), r.locator.clone(), s.sid, s.action])
+        })
+        .collect()
+}
+
+/// En rad per väg som kapslas in.
+fn srv6_routes(t: &Topology) -> Vec<Vec<String>> {
+    crate::srv6::table(t)
+        .into_iter()
+        .flat_map(|r| {
+            r.routes.into_iter().map(move |x| {
+                vec![
+                    r.node.clone(),
+                    x.vrf,
+                    x.prefix,
+                    x.path,
+                    x.segments.join(", "),
+                    x.policy,
+                ]
+            })
+        })
+        .collect()
+}
+
 /// En rad per kandidatväg i en SR-policy.
 fn sr_policies(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1629,8 +1742,15 @@ fn routing(o: &mut String, t: &Topology) {
             if n.ssh.aaa.remote_login() {
                 users.push(format!("AAA: {}", n.ssh.aaa.login.join(" ")));
             }
-            if n.ssh.scp {
-                users.push("scp".into());
+            for (on, name) in [
+                (n.ssh.scp, "scp"),
+                (n.ssh.netconf, "NETCONF"),
+                (n.ssh.restconf, "RESTCONF"),
+                (n.ssh.gnmi, "gNMI"),
+            ] {
+                if on {
+                    users.push(name.into());
+                }
             }
             vec![n.name.clone(), users.join(", ")]
         })
@@ -1688,6 +1808,18 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Bevakar"),
         ],
         &vrrp(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("EIGRP-AS"),
+            tr("Router-id"),
+            tr("Nät"),
+            tr("Passiva"),
+            tr("Omfördelar"),
+        ],
+        &eigrp(t),
     );
     table(
         &mut b,
@@ -1854,6 +1986,28 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Används av"),
         ],
         &sr_policies(t),
+    );
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Locator"), "SID", tr("Gör")],
+        &srv6_sids(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            "VRF",
+            tr("Nät"),
+            tr("Väg"),
+            tr("Segment"),
+            tr("Styrd väg"),
+        ],
+        &srv6_routes(t),
+    );
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Roll"), tr("Gränssnitt"), tr("Pool eller LAN")],
+        &pd_rows(t),
     );
     table(
         &mut b,
@@ -2299,7 +2453,24 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push(tr("grupper"), groups.join(", "));
         }
+        ServiceKind::DomainController => {
+            push(tr("domän"), crate::ad::realm(s));
+            push(tr("användare"), accounts(s));
+            let list = |l: &[crate::model::LdapGroup]| -> String {
+                l.iter()
+                    .filter_map(|g| Some(format!("{} ({})", name(&g.name)?, names(&g.members))))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            push(tr("grupper"), list(&s.groups));
+            push(tr("enheter"), list(&crate::ad::config(s).ous));
+            let shares: Vec<String> = s.shares.iter().filter_map(|sh| name(&sh.name)).collect();
+            push(tr("utdelningar"), shares.join(", "));
+        }
         ServiceKind::Fileserver => {
+            if !s.ad_realm.is_empty() {
+                push(tr("med i domänen"), name(&s.ad_realm).unwrap_or_default());
+            }
             let shares: Vec<String> = s
                 .shares
                 .iter()
@@ -2486,6 +2657,61 @@ fn iot_devices(o: &mut String, t: &Topology) {
         &rows,
     );
     section(o, tr("IoT-enheter"), b);
+}
+
+/// Styrnätet: styrenheter, paneler, filter och zoner.
+fn industry(o: &mut String, t: &Topology) {
+    use crate::modbus;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for n in &t.nodes {
+        let zone = modbus::zones::zone_of(t, n).map_or(String::new(), |z| tr(z.label()).to_string());
+        let mut row = |what: &'static str, detail: String| {
+            rows.push(vec![n.name.clone(), tr(what).to_string(), detail, zone.clone()]);
+        };
+        if let Some(c) = &n.ns.plc {
+            let text = format!("{}, TCP {}, unit {}", tr(c.process.label()), c.port(), c.unit());
+            row("Styrenhet", text);
+        }
+        if n.ns.hmi.is_some() {
+            let names: Vec<String> = modbus::hmi_targets(t, n)
+                .iter()
+                .filter_map(|x| name(&x.name))
+                .collect();
+            row("Operatörspanel", names.join(", "));
+        }
+        if let Some(f) = &n.ns.modbus_filter {
+            let routes: Vec<String> = f
+                .targets
+                .iter()
+                .filter_map(|x| Some(format!("TCP {} -> {}", x.port, name(&x.plc)?)))
+                .collect();
+            let rules = trf(format!("{} regler", f.rules.len()));
+            row("Modbusfilter", format!("{}; {rules}", routes.join(", ")));
+        }
+    }
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Roll"), tr("Inställningar"), tr("Zon")],
+        &rows,
+    );
+    let flows: Vec<Vec<String>> = modbus::zones::flows(t)
+        .iter()
+        .filter_map(|f| {
+            Some(vec![
+                name(&f.from)?.to_string(),
+                name(&f.to)?.to_string(),
+                format!("{}, TCP {}", trl(&f.service), f.port),
+            ])
+        })
+        .collect();
+    if !flows.is_empty() {
+        table(&mut b, &[tr("Från"), tr("Till"), tr("Släpps")], &flows);
+    }
+    section(o, tr("Industrinät"), b);
 }
 
 fn kubernetes(o: &mut String, t: &Topology) {
@@ -2840,6 +3066,14 @@ mod tests {
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
+        let dc = t.add_appliance(Appliance::Domankontrollant, [300.0, 100.0]);
+        let mut ad = crate::ad::AdConfig::default();
+        plant(&mut ad.admin_password, secret());
+        t.node_mut(dc).unwrap().ns.services[0].ad = Some(Box::new(ad));
+        plant(
+            &mut t.node_mut(dc).unwrap().ns.services[0].accounts[0].password,
+            secret(),
+        );
         let phone = t.add_appliance(Appliance::Iptelefon, [300.0, 200.0]);
         let sensor = t.add_appliance(Appliance::Sensor, [700.0, 200.0]);
         plant(

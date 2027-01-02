@@ -122,11 +122,16 @@ macro_rules! catalog {
 catalog![
     "hemlig",
     "fonster",
+    "ad",
+    "eigrp",
     "hsrp",
+    "aws",
     "klassrum",
     "telefoni",
     "iot",
     "nac",
+    "macsec",
+    "wifi_enterprise",
     "larande",
     "natet",
     "adressplan",
@@ -138,6 +143,7 @@ catalog![
     "vmsys",
     "styrning",
     "aaa",
+    "netconf",
     "hjalp",
     "gui",
     "ord-a",
@@ -152,6 +158,8 @@ catalog![
     "kubernetes",
     "k8smer",
     "sr",
+    "srv6",
+    "pd",
     "import",
     "sdwan",
     "wifi_roam",
@@ -166,7 +174,8 @@ catalog![
     "labbtest2",
     "gns3",
     "waf",
-    "kryptdns"
+    "kryptdns",
+    "modbus"
 ];
 
 fn files() -> Vec<(String, String)> {

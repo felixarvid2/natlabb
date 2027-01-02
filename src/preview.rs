@@ -213,11 +213,13 @@ pub fn preview_with(
                 .or_else(|| crate::frr::start_line(&c.argv))
                 .or_else(|| crate::vrrp::start_line(&c.argv))
                 .or_else(|| crate::hsrp::start_line(&c.argv))
+                .or_else(|| crate::eigrp::start_line(&c.argv))
                 .or_else(|| crate::pppoe::start_line(&c.argv))
                 .or_else(|| crate::nat64::start_line(&c.argv))
                 .or_else(|| crate::wifi::start_line(&c.argv))
                 .or_else(|| crate::k8s::start_line(&c.argv))
                 .or_else(|| crate::sdwan::start_line(&c.argv))
+                .or_else(|| crate::pd::start_line(&c.argv))
                 .or_else(|| crate::gastportal::start_line(&c.argv))
         })
         .collect();

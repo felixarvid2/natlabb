@@ -101,7 +101,7 @@ fn open(l: &Link, client_id: &str, will: Option<Will>) -> anyhow::Result<Client>
 
 /// Lämnar root (inte dumpbar och utan grupper). Till skillnad från
 /// trafikgeneratorn dör processen inte med skalet som startade den.
-fn drop_privileges() -> anyhow::Result<()> {
+pub(crate) fn drop_privileges() -> anyhow::Result<()> {
     const NOBODY: libc::uid_t = 65534;
     // SAFETY: anropen rör inget minne utöver den tomma grupplistan.
     unsafe {

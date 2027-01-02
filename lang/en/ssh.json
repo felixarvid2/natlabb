@@ -1,7 +1,7 @@
 {
  "ssh-rela körs i en namnrymd med planens argument": "ssh-rela runs in a namespace with the plan's arguments",
  "logger får bara skicka SSH-loggar till en loggserver": "logger may only send SSH logs to a log server",
- "{}: SSH-servern (körs bara i Nätlabb)": "{}: the SSH server (runs only in Nätlabb)",
+ "{}: SSH, NETCONF, RESTCONF och gNMI (körs bara i Nätlabb)": "{}: SSH, NETCONF, RESTCONF and gNMI (run only in Nätlabb)",
  "SSH finns bara på routrar och switchar.": "SSH exists only on routers and switches.",
  "Högst {} SSH-användare.": "At most {} SSH users.",
  "Ogiltigt eller dubbelt SSH-användarnamn.": "Invalid or duplicate SSH user name.",
@@ -11,7 +11,6 @@
  "SSH av": "SSH off",
  "Kommandoraden går att nå med ssh, Netmiko och Ansible.": "The command line can be reached with ssh, Netmiko and Ansible.",
  "Nivå 15: direkt i # och får ändra.": "Level 15: straight into # and may change things.",
- "Lägg till en användare så startar SSH.": "Add a user and SSH starts.",
  "Från den här datorn: port {p} på 127.0.0.1.": "From this computer: port {p} on 127.0.0.1.",
  "Startar när nätet är byggt (tryck F5 för en öppnad fil).": "Starts when the network is built (press F5 for an opened file).",
  "Utan SVI nås switchen bara från den här datorn.": "Without an SVI the switch is only reachable from this computer.",

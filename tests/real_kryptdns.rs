@@ -87,18 +87,17 @@ fn logs() -> String {
 fn capture(name: &str) -> String {
     let child = Command::new("ip")
         .args([
-            "netns", "exec", "kdpc", "timeout", "12", "tcpdump", "-l", "-nn", "-i", "eth0",
+            "netns", "exec", "kdpc", "timeout", "120", "tcpdump", "-l", "-nn", "-i", "eth0",
         ])
         .arg("port 53 or port 853 or port 443")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("tcpdump");
-    std::thread::sleep(Duration::from_secs(4));
+    let dump = listening(child);
     let o = dig(&["+short", name]);
     assert!(!o.stdout.trim().is_empty(), "{}", o.text());
-    let out = child.wait_with_output().expect("tcpdump");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    dump.captured()
 }
 
 #[test]

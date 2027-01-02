@@ -420,6 +420,14 @@ fn node_problems(t: &Topology, n: &Node, out: &mut Vec<Issue>) {
     if n.ns.vrrp.iter().any(|v| in_vrf(&v.iface)) {
         push(false, unsupported(n, "VRRP"));
     }
+    // EIGRP körs bara i huvudtabellen: gränssnitten i VRF:er tas inte med.
+    if let Some(e) = &n.ns.eigrp
+        && ifaces
+            .iter()
+            .any(|x| !effective(n, &x.1).is_empty() && e.covers(&x.2))
+    {
+        push(false, unsupported(n, "EIGRP"));
+    }
     if n.ns.hsrp.iter().any(|g| in_vrf(&g.iface)) {
         push(false, unsupported(n, "HSRP"));
     }
@@ -525,6 +533,7 @@ pub fn duplicate_addrs(t: &Topology) -> Vec<(IpAddr, Vec<NodeId>)> {
         match n.kind {
             NodeKind::Vm => list = vec![(String::new(), n.vm.addrs.clone())],
             NodeKind::Azure => list = vec![(String::new(), n.azure.addrs.clone())],
+            NodeKind::Aws => list = vec![(String::new(), n.aws.addrs.clone())],
             NodeKind::External => list.clear(),
             _ => {}
         }

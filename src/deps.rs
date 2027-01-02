@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 74] = [
+static TOOLS: [Tool; 79] = [
     tool(
         "ip",
         "iproute2",
@@ -161,6 +161,12 @@ static TOOLS: [Tool; 74] = [
         "dhclient",
         "isc-dhcp-client",
         "DHCP-klient i datorerna (krävs för DHCPv6 och där /run är noexec)",
+        false,
+    ),
+    tool(
+        "kea-dhcp6",
+        "kea-dhcp6-server",
+        "delar ut IPv6-prefix (DHCPv6-PD) på leverantörsroutern",
         false,
     ),
     tool("wireshark", "wireshark", "Wireshark för paketfångst", false),
@@ -337,6 +343,24 @@ static TOOLS: [Tool; 74] = [
         false,
     ),
     tool(
+        "samba-tool",
+        "samba-ad-dc",
+        "kör domänkontrollanten (Active Directory) i labben",
+        false,
+    ),
+    tool(
+        "winbindd",
+        "winbind libnss-winbind",
+        "låter en Samba-filserver gå med i domänen",
+        false,
+    ),
+    tool(
+        "kinit",
+        "krb5-user",
+        "loggar in i domänen från labbets datorer",
+        false,
+    ),
+    tool(
         "smbclient",
         "smbclient",
         "hämtar och lämnar filer på en Samba-server",
@@ -370,7 +394,7 @@ static TOOLS: [Tool; 74] = [
     tool(
         "openssl",
         "openssl",
-        "gör RADIUS-serverns och IPsec-gatewayernas certifikat",
+        "gör certifikat för RADIUS, IPsec, RESTCONF och gNMI",
         false,
     ),
     tool(
@@ -382,7 +406,7 @@ static TOOLS: [Tool; 74] = [
     tool(
         "wpa_supplicant",
         "wpasupplicant",
-        "loggar in datorer med 802.1X",
+        "loggar in datorer med 802.1X och förhandlar MACsec-nycklar",
         false,
     ),
     tool(
@@ -429,6 +453,13 @@ static TOOLS: [Tool; 74] = [
         "WireGuard i användarläge för Azure-tunnlar när kärnan saknar WireGuard",
         false,
     ),
+    Tool {
+        cmd: "aws",
+        package: "",
+        why: "kopplar EC2-instanser i AWS till nätet (AWS CLI, installeras enligt Amazons anvisning)",
+        required: false,
+        manual: true,
+    },
     Tool {
         cmd: "az",
         package: "",

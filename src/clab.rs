@@ -135,15 +135,25 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
     };
     [
         ("tjänster", !ns.services.is_empty()),
-        ("dynamisk routing", !ns.routing.is_empty()),
+        ("dynamisk routing", ns.routing.uses_frr()),
+        ("SRv6", ns.routing.srv6.is_some()),
         ("VRRP", !ns.vrrp.is_empty()),
+        ("EIGRP", ns.eigrp.is_some()),
         ("HSRP", !ns.hsrp.is_empty()),
         ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
+        (
+            "prefixdelegering",
+            ns.pd_server.is_some() || ns.pd_client.is_some(),
+        ),
         ("trådlös accesspunkt", ns.ap.is_some()),
         ("GRE-tunnlar", !ns.gre.is_empty()),
         ("DMVPN", ns.dmvpn.is_some()),
         ("IP-telefon (baresip) och röst-VLAN", ns.phone.is_some()),
         ("IoT-enheter (MQTT)", ns.iot.is_some()),
+        (
+            "styrenheter, operatörspaneler och Modbusfilter",
+            ns.plc.is_some() || ns.hmi.is_some() || ns.modbus_filter.is_some(),
+        ),
         ("gästportal", !ns.portals.is_empty()),
         (
             "internetlänkar och regler",
@@ -279,8 +289,11 @@ pub fn export(t: &Topology) -> Export {
     if !t.traffic.is_empty() {
         skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
     }
-    for n in t.nodes.iter().filter(|n| n.ssh.enabled) {
-        skipped.push(format!("{}: SSH-servern (körs bara i Nätlabb)", n.name));
+    for n in t.nodes.iter().filter(|n| crate::ssh::wanted(&n.ssh)) {
+        skipped.push(format!(
+            "{}: SSH, NETCONF, RESTCONF och gNMI (körs bara i Nätlabb)",
+            n.name
+        ));
     }
     for n in t.nodes.iter().filter(|n| n.flow_export.is_some()) {
         skipped.push(format!("{}: flödesexporten (körs bara i Nätlabb)", n.name));
@@ -432,6 +445,9 @@ pub fn export(t: &Topology) -> Export {
         links.push_str(&format!("    - endpoints: [{a}, {b}]\n"));
         if l.netem.is_some() || l.bond.is_some() || l.mlag.is_some() {
             skipped.push(format!("kabelegenskaper och bond på {a} till {b}"));
+        }
+        if l.macsec.is_some() {
+            skipped.push(format!("MACsec på {a} till {b}"));
         }
     }
     let mut text = String::from("# Skapad av Nätlabb. Kör: sudo containerlab deploy -t DENNA-FIL\n");

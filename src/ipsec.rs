@@ -749,6 +749,7 @@ mod tests {
     fn router(name: &str, nets: &[&str]) -> Node {
         let mut n = Node {
             machine: None,
+            mka: Default::default(),
             id: 0,
             name: name.into(),
             kind: NodeKind::Router,
@@ -762,6 +763,7 @@ mod tests {
             switch: crate::model::SwitchConfig::default(),
             vm: crate::model::VmConfig::default(),
             azure: crate::model::AzureConfig::default(),
+            aws: Default::default(),
             container: crate::model::ContainerConfig::default(),
         };
         n.ns.forwarding = true;

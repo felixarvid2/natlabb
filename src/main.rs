@@ -415,6 +415,11 @@ enum Command {
         #[command(subcommand)]
         cmd: AzureCmd,
     },
+    /// Koppla EC2-instanser i AWS till nätet (kräver aws; kör som vanlig användare).
+    Aws {
+        #[command(subcommand)]
+        cmd: AwsCmd,
+    },
     /// Feltest i det byggda nätet (kräver root): inför ett fel, mät avbrottet och återställ.
     ///
     ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
@@ -538,6 +543,12 @@ enum Command {
     /// Intern: RSTP-tjänsten för en Linuxbrygga.
     #[command(hide = true)]
     Rstpd {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: EIGRP-tjänsten för en router.
+    #[command(hide = true, name = "eigrp-vakt")]
+    EigrpVakt {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -797,6 +808,8 @@ enum Command {
     },
     /// Kör SSH-servern för labbet utan fönster (Ctrl+C avslutar).
     SshServer { file: PathBuf },
+    /// Skriv en main.tf (Terraform eller OpenTofu) för enheterna med restconf på.
+    Terraform { file: PathBuf, dir: PathBuf },
     /// Reläet för SSH i en enhets namnrymd (startas av planen).
     #[command(hide = true, name = "ssh-aaa")]
     SshAaa { args: Vec<String> },
@@ -812,6 +825,20 @@ enum Command {
     GrafanaVidare {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// DHCPv6-PD: delegerade prefix och uppdelningen i det byggda nätet (kräver root).
+    Pd {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// SRv6: locatorer, SID och vägar ur ritningen.
+    Srv6 {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
     Sdwan {
@@ -840,6 +867,14 @@ enum Command {
     /// Intern: IoT-enheternas klient och regelmotor i en namnrymd.
     #[command(hide = true, name = "iot-agent")]
     IotAgent { args: Vec<String> },
+    /// Industrinät: styrenheter, värden och zoner (läsning och skrivning kräver sudo).
+    Modbus {
+        #[command(subcommand)]
+        cmd: ModbusCmd,
+    },
+    /// Intern: styrenheten, panelen och filtret i en namnrymd.
+    #[command(hide = true, name = "modbus-agent")]
+    ModbusAgent { args: Vec<String> },
     /// Intern: trafikgeneratorns klient i en enhets namnrymd.
     #[command(hide = true, name = "trafik-klient")]
     TrafikKlient,
@@ -891,6 +926,48 @@ enum GastportalCmd {
     Koppla { dir: String, iface: String, ip: String },
 }
 
+#[derive(Subcommand)]
+enum ModbusCmd {
+    /// Värdena i styrenheterna, hämtade av operatörspanelerna, och loggarna.
+    Status {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Zonerna och vilka flöden mellan dem som ritningen släpper.
+    Zoner { file: PathBuf },
+    /// Läs register från en enhet i ritningen till en annan.
+    Las {
+        file: PathBuf,
+        /// Enheten som frågar, till exempel kontorsdatorn.
+        node: String,
+        /// Styrenheten eller Modbusfiltret (namn eller adress i ritningen).
+        target: String,
+        /// Registrets namn, eller tabell:adress (coil, discrete, holding, input).
+        register: String,
+        /// Antal register.
+        #[arg(long = "antal", default_value_t = 1)]
+        count: u16,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Skriv register från en enhet i ritningen till en annan.
+    Skriv {
+        file: PathBuf,
+        /// Enheten som skriver.
+        node: String,
+        /// Styrenheten eller Modbusfiltret.
+        target: String,
+        /// Registrets namn, eller tabell:adress.
+        register: String,
+        #[arg(required = true)]
+        values: Vec<u16>,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+}
+
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
 #[derive(Subcommand)]
 enum AzureCmd {
@@ -908,6 +985,48 @@ enum AzureCmd {
     /// Bygg sedan med `sudo natlabb apply FIL`.
     Connect { file: PathBuf, device: String },
     /// Ta bort tunneln för enheten DEVICE i FIL, i Azure och i filen.
+    Disconnect { file: PathBuf, device: String },
+}
+
+/// Profil och region för `natlabb aws`.
+#[derive(clap::Args)]
+struct AwsPlace {
+    /// Profil i AWS CLI. Utan: den som gäller annars.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Region, t.ex. eu-north-1. Utan: profilens.
+    #[arg(long)]
+    region: Option<String>,
+}
+
+/// Kommandon för EC2-instanser (kräver aws, AWS CLI).
+#[derive(Subcommand)]
+enum AwsCmd {
+    /// Visa om aws finns och vem som är inloggad.
+    Status {
+        #[command(flatten)]
+        place: AwsPlace,
+    },
+    /// Logga in med AWS IAM Identity Center (aws sso login). Kör som vanlig användare.
+    Login {
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Lista dina EC2-instanser och om de går att koppla in.
+    List {
+        #[command(flatten)]
+        place: AwsPlace,
+    },
+    /// Förbered instansen för enheten DEVICE i FIL och spara nycklarna i filen.
+    /// Frågar först, eftersom en UDP-port öppnas. Bygg sedan med `sudo natlabb apply FIL`.
+    Connect {
+        file: PathBuf,
+        device: String,
+        /// Öppna porten utan att fråga.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Ta bort tunneln för enheten DEVICE i FIL, i AWS och i filen.
     Disconnect { file: PathBuf, device: String },
 }
 
@@ -1221,7 +1340,7 @@ macro_rules! say_err {
 
 mod natlabb_cli {
     use super::{
-        AdressplanCmd, AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd,
+        AdressplanCmd, AwsCmd, AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, KlassrumCmd,
         MachinesCmd, RecordingCmd, SamtidCmd, SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
@@ -1763,16 +1882,21 @@ mod natlabb_cli {
             tr("PUBLIK IP"),
             "OS",
             tr("PROBLEM"),
-        ]
-        .map(String::from);
-        let mut width = [0usize; 7];
-        for r in std::iter::once(&head).chain(rows.iter()) {
+        ];
+        columns(head, &rows)
+    }
+
+    /// Rader under rubriker, med jämna kolumner.
+    fn columns<const N: usize>(head: [&str; N], rows: &[[String; N]]) -> String {
+        let head = head.map(String::from);
+        let mut width = [0usize; N];
+        for r in std::iter::once(&head).chain(rows) {
             for (w, c) in width.iter_mut().zip(r) {
                 *w = (*w).max(c.chars().count());
             }
         }
         let mut out = String::new();
-        for r in std::iter::once(&head).chain(rows.iter()) {
+        for r in std::iter::once(&head).chain(rows) {
             let line: Vec<String> = r
                 .iter()
                 .zip(width)
@@ -1782,6 +1906,45 @@ mod natlabb_cli {
             out.push('\n');
         }
         out
+    }
+
+    /// Tabellen som `natlabb aws list` skriver.
+    pub fn instance_table(list: &[natlabb::aws::Instance]) -> String {
+        let dash = |s: &str| {
+            if s.is_empty() {
+                "-".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        let rows: Vec<[String; 9]> = list
+            .iter()
+            .map(|i| {
+                [
+                    dash(&i.name),
+                    i.id.clone(),
+                    i.state.clone(),
+                    dash(&i.instance_type),
+                    dash(&i.public_ip),
+                    dash(&i.private_ip),
+                    dash(&i.vpc_id),
+                    dash(&i.system),
+                    i.problem().map_or_else(|| "-".into(), |p| trl(&p).into_owned()),
+                ]
+            })
+            .collect();
+        let head = [
+            tr("NAMN"),
+            "ID",
+            tr("LÄGE"),
+            tr("TYP"),
+            tr("PUBLIK IP"),
+            tr("PRIVAT IP"),
+            "VPC",
+            tr("SYSTEM"),
+            tr("PROBLEM"),
+        ];
+        columns(head, &rows)
     }
 
     fn azure_node(t: &Topology, device: &str) -> anyhow::Result<natlabb::model::NodeId> {
@@ -1822,6 +1985,133 @@ mod natlabb_cli {
             say_err!(
                 "Obs: du kör som root, så az sparar inloggningen i roots hemkatalog (/root/.azure). Kör som vanlig användare i stället."
             );
+        }
+    }
+
+    fn aws_node(t: &Topology, device: &str) -> anyhow::Result<natlabb::model::NodeId> {
+        let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
+            let names: Vec<&str> = t
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Aws)
+                .map(|n| n.name.as_str())
+                .collect();
+            bail!(
+                "det finns ingen enhet som heter \"{device}\" i filen (AWS-enheter: {})",
+                if names.is_empty() {
+                    tr("inga").into()
+                } else {
+                    names.join(", ")
+                }
+            );
+        };
+        if n.kind != NodeKind::Aws {
+            bail!("\"{device}\" är ingen AWS-enhet utan en {}", n.kind.label());
+        }
+        if !n.aws.chosen() {
+            bail!("\"{device}\" har ingen instans vald (instans-id saknas i filen)");
+        }
+        Ok(n.id)
+    }
+
+    fn need_aws() -> anyhow::Result<()> {
+        if !natlabb::aws::installed() {
+            bail!("{}", natlabb::aws::install_help());
+        }
+        Ok(())
+    }
+
+    fn aws(cmd: AwsCmd) -> anyhow::Result<()> {
+        use natlabb::aws;
+        match cmd {
+            AwsCmd::Status { place } => {
+                if !aws::installed() {
+                    say!("AWS CLI (aws): finns inte");
+                    say!("{}", aws::install_help());
+                    return Ok(());
+                }
+                say!("AWS CLI (aws): installerat");
+                let (p, r) = (
+                    place.profile.unwrap_or_default(),
+                    place.region.unwrap_or_default(),
+                );
+                match aws::identity(&p, &r) {
+                    Ok(i) => {
+                        say!("Konto:          {}", i.account);
+                        say!("Inloggad som:   {}", i.arn);
+                    }
+                    Err(e) => {
+                        say!("Inte inloggad: {e:#}");
+                        say!("{}", aws::login_help());
+                    }
+                }
+                Ok(())
+            }
+            AwsCmd::Login { profile } => {
+                need_aws()?;
+                if unsafe { libc::geteuid() } == 0 {
+                    bail!("Nätlabb kör aldrig aws som root. Kör det som din vanliga användare.");
+                }
+                say!("{}", aws::login_help());
+                let mut c = std::process::Command::new(aws::aws_cmd());
+                c.args(["sso", "login"]);
+                if let Some(p) = profile {
+                    if !aws::valid_profile(&p) {
+                        bail!("Profilnamnet `{}` är inte tillåtet.", aws::clean(&p));
+                    }
+                    c.arg(format!("--profile={p}"));
+                }
+                if !c.status().context("kunde inte starta aws")?.success() {
+                    bail!("inloggningen misslyckades");
+                }
+                Ok(())
+            }
+            AwsCmd::List { place } => {
+                need_aws()?;
+                let list = aws::list_instances(
+                    place.profile.as_deref().unwrap_or(""),
+                    place.region.as_deref().unwrap_or(""),
+                )?;
+                if list.is_empty() {
+                    say!("Inga instanser i regionen.");
+                } else {
+                    print!("{}", instance_table(&list));
+                }
+                say!("Startade instanser kostar pengar hos AWS.");
+                Ok(())
+            }
+            AwsCmd::Connect { file, device, yes } => {
+                need_aws()?;
+                let mut t = Topology::load(&file)?;
+                let id = aws_node(&t, &device)?;
+                let question = aws::port_question(&t.node(id).unwrap().aws);
+                if !yes && !confirm(&question) {
+                    say!("{}", question);
+                    bail!("Inget ändrades. Kör med --yes för att öppna porten utan att fråga.");
+                }
+                let c = aws::connect(&t, id, &|s| say!("{s}"))?;
+                let n = t.node_mut(id).unwrap();
+                n.aws.remote_pubkey = c.remote_pubkey;
+                n.aws.public_ip = c.public_ip;
+                t.save(&file)?;
+                say!("AWS-sidan är klar och sparad i {}.", file.display());
+                say!("Nästa steg: sudo natlabb apply {}", file.display());
+                Ok(())
+            }
+            AwsCmd::Disconnect { file, device } => {
+                need_aws()?;
+                let mut t = Topology::load(&file)?;
+                let id = aws_node(&t, &device)?;
+                aws::disconnect(&t.node(id).unwrap().aws.clone(), &|s| say!("{s}"))?;
+                t.node_mut(id).unwrap().aws.remote_pubkey.clear();
+                t.save(&file)?;
+                say!("Tunneln i AWS är borttagen och sparad i {}.", file.display());
+                say!(
+                    "Riv det som byggts här med: sudo natlabb teardown {}",
+                    file.display()
+                );
+                Ok(())
+            }
         }
     }
 
@@ -1955,6 +2245,7 @@ mod natlabb_cli {
             Command::OppnaSkydd { file, out } => natlabb::skydd::cli::unprotect(&file, out.as_deref()),
             Command::UtanHemligheter { file, out } => natlabb::skydd::cli::strip(&file, &out),
             Command::Update { check } => update(check),
+            Command::Aws { cmd } => aws(cmd),
             Command::Azure { cmd } => azure(cmd),
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
@@ -2308,6 +2599,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::NacVakt { args } => natlabb::nac::daemon::main(&args),
+            Command::EigrpVakt { args } => natlabb::eigrp::daemon::main(&args),
             Command::HsrpVakt { args } => natlabb::hsrp::daemon::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
@@ -2334,6 +2626,7 @@ mod natlabb_cli {
             Command::TacacsServer { args } => natlabb::aaa::server::main(&args),
             Command::SshRela { args } => natlabb::ssh::relay::main(&args),
             Command::SshServer { file } => natlabb::ssh::headless::run(&file),
+            Command::Terraform { file, dir } => terraform_cmd(&file, &dir),
             Command::Flode {
                 file,
                 minutes,
@@ -2365,6 +2658,8 @@ mod natlabb_cli {
                 minutes,
                 json,
             } => siem(&file, alarms, search, minutes, json),
+            Command::Pd { file, json } => pd(&file, json),
+            Command::Srv6 { file, json } => srv6(&file, json),
             Command::Sdwan { file, json } => sdwan(&file, json),
             Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TelefonAgent => natlabb::voip::agent::main(),
@@ -2384,6 +2679,8 @@ mod natlabb_cli {
                 json,
             } => zerotrust(&file, &probe, device.as_deref(), json),
             Command::IotAgent { args } => natlabb::iot::agent::main(&args),
+            Command::ModbusAgent { args } => natlabb::modbus::agent::main(&args),
+            Command::Modbus { cmd } => modbus(cmd),
             Command::Gastportal { cmd } => gastportal(cmd),
             Command::Iot {
                 file,
@@ -2566,6 +2863,102 @@ mod natlabb_cli {
         }
         Ok(())
     }
+    fn modbus(cmd: crate::ModbusCmd) -> anyhow::Result<()> {
+        use crate::ModbusCmd as C;
+        use natlabb::modbus::{self, state, zones};
+        let load = |file: &std::path::Path| -> anyhow::Result<Topology> {
+            let t = load_checked(file)?;
+            only_here(&t, "Industrinätet")?;
+            if !modbus::used(&t) {
+                bail!("Ritningen har inga styrenheter.");
+            }
+            Ok(t)
+        };
+        let root = || -> anyhow::Result<()> {
+            if !is_root() {
+                bail!("Kör med sudo: sudo natlabb modbus ...");
+            }
+            Ok(())
+        };
+        let run = natlabb::speedtest::run_local;
+        let access = |t: &Topology,
+                      node: &str,
+                      target: &str,
+                      register: &str,
+                      values: &[u16],
+                      count: u16,
+                      port: Option<u16>|
+         -> anyhow::Result<()> {
+            let (call, _) =
+                state::resolve(t, node, target, register, values, count, port).map_err(anyhow::Error::msg)?;
+            let from = modbus::by_name(t, node).context("enheten")?;
+            let answer = state::call(&run, from, &call).map_err(anyhow::Error::msg)?;
+            if !answer.ok {
+                bail!("{}", trl(&format!("{node} till {target}: {}", answer.error)));
+            }
+            if call.is_write() {
+                say!("{node} skrev {register} i {target}.");
+            } else {
+                for (i, v) in answer.values.iter().enumerate() {
+                    println!("{}:{} = {v}", call.table.word(), usize::from(call.addr) + i);
+                }
+            }
+            Ok(())
+        };
+        match cmd {
+            C::Status { file, json } => {
+                let t = load(&file)?;
+                root()?;
+                let r = state::read(&run, &t);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    for line in r.lines() {
+                        println!("{}", trl(&line));
+                    }
+                    let mut all: Vec<_> = r.log.iter().chain(&r.denied).collect();
+                    all.sort_by_key(|e| e.access.t);
+                    for e in all.iter().skip(all.len().saturating_sub(20)) {
+                        let kind = r.plcs.iter().find(|p| p.name == e.plc).map(|p| p.process);
+                        println!("{}", trl(&e.text(kind.unwrap_or_default())));
+                    }
+                }
+                Ok(())
+            }
+            C::Zoner { file } => {
+                let t = load_checked(&file)?;
+                for line in zones::lines(&t) {
+                    println!("{}", trl(&line));
+                }
+                Ok(())
+            }
+            C::Las {
+                file,
+                node,
+                target,
+                register,
+                count,
+                port,
+            } => {
+                let t = load(&file)?;
+                root()?;
+                access(&t, &node, &target, &register, &[], count, port)
+            }
+            C::Skriv {
+                file,
+                node,
+                target,
+                register,
+                values,
+                port,
+            } => {
+                let t = load(&file)?;
+                root()?;
+                access(&t, &node, &target, &register, &values, 1, port)
+            }
+        }
+    }
+
     fn iot(
         file: &std::path::Path,
         to: Option<&str>,
@@ -2592,6 +2985,76 @@ mod natlabb_cli {
         } else {
             for line in r.lines() {
                 println!("{}", trl(&line));
+            }
+        }
+        Ok(())
+    }
+
+    fn pd(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
+        use natlabb::pd;
+        let t = load_checked(file)?;
+        only_here(&t, "Prefixdelegeringen")?;
+        let nodes: Vec<_> = t
+            .nodes
+            .iter()
+            .filter(|n| pd::server_of(n).is_some() || pd::client_of(n).is_some())
+            .collect();
+        if nodes.is_empty() {
+            bail!("Ritningen har ingen prefixdelegering.");
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb pd FIL");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let mut all = std::collections::BTreeMap::new();
+        for n in nodes {
+            let out = natlabb::speedtest::run_local(
+                &pd::show_argv(&n.name),
+                std::time::Duration::from_secs(20),
+                &never,
+            );
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            all.insert(n.name.clone(), pd::parse_show(&out.stdout, now));
+        }
+        if json {
+            say!("{}", serde_json::to_string_pretty(&all)?);
+            return Ok(());
+        }
+        for (node, l) in &all {
+            say!("{node}");
+            for x in &l.leases {
+                say!("  {}  {}  {} s", x.prefix, x.mac, x.left);
+            }
+            if let Some(p) = &l.prefix {
+                say!("  {p}");
+            }
+            for (port, addr) in &l.lans {
+                say!("  {port}  {addr}");
+            }
+        }
+        Ok(())
+    }
+
+    fn srv6(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
+        let t = load_checked(file)?;
+        let rows = natlabb::srv6::table(&t);
+        if rows.is_empty() {
+            bail!("Ritningen har ingen SRv6-router.");
+        }
+        if json {
+            say!("{}", serde_json::to_string_pretty(&rows)?);
+            return Ok(());
+        }
+        for r in &rows {
+            say!("{}  {}", r.node, r.locator);
+            for s in &r.sids {
+                say!("  {}  {}", s.sid, s.action);
+            }
+            for x in &r.routes {
+                let vrf = if x.vrf.is_empty() { "-" } else { &x.vrf };
+                say!("  {vrf}  {}  {}  {}", x.prefix, x.path, x.segments.join(", "));
             }
         }
         Ok(())
@@ -3760,6 +4223,17 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn terraform_cmd(file: &std::path::Path, dir: &std::path::Path) -> anyhow::Result<()> {
+        let topo = Topology::load(file)?;
+        let e = natlabb::prognat::terraform::export(&topo);
+        let state = natlabb::ssh::keys::state_dir().context("hittar ingen tillståndskatalog")?;
+        let lab = natlabb::journal::lab_key(file);
+        natlabb::prognat::terraform::write(&e, dir, &state, &lab).map_err(anyhow::Error::msg)?;
+        say!("Sparade main.tf i {}.", dir.display());
+        left_out(&e.skipped);
+        Ok(())
+    }
+
     fn import_cmd(cmd: ImportCmd) -> anyhow::Result<()> {
         let ImportCmd::Clab { file, out } = cmd;
         let i = natlabb::clab::load(&file)?;
@@ -4101,6 +4575,33 @@ mod tests {
                 Some(Command::Trace { .. })
             ));
         });
+    }
+
+    #[test]
+    fn aws_args() {
+        assert!(matches!(
+            parse(&["aws", "status", "--profile", "skola"]).unwrap().cmd,
+            Some(Command::Aws {
+                cmd: AwsCmd::Status { .. }
+            })
+        ));
+        assert!(parse(&["aws", "login"]).is_ok());
+        match parse(&["aws", "list", "--region", "eu-north-1"]).unwrap().cmd {
+            Some(Command::Aws {
+                cmd: AwsCmd::List { place },
+            }) => assert_eq!(place.region.as_deref(), Some("eu-north-1")),
+            _ => panic!(),
+        }
+        assert!(matches!(
+            parse(&["aws", "connect", "lab.json", "aws1", "--yes"])
+                .unwrap()
+                .cmd,
+            Some(Command::Aws {
+                cmd: AwsCmd::Connect { yes: true, .. }
+            })
+        ));
+        assert!(parse(&["aws", "connect", "lab.json"]).is_err());
+        assert!(parse(&["aws", "disconnect", "lab.json", "aws1"]).is_ok());
     }
 
     #[test]
