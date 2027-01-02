@@ -1,5 +1,9 @@
 # Ändringslogg
 
+## Kommande
+
+- Rättat: med Segment Routing över OSPF kunde de andra routrarna sakna etiketten till en router vars routing startats om, i upp till en halvtimme. Då slutade styrda vägar dit att fungera.
+
 ## 0.15.0
 
 - **Skyddade labbfiler:** kryptera labbet med ett lösenord (Arkiv, Skydda med lösenord), eller spara en kopia utan hemligheter att dela med andra. Även ögonblicksbilder och det sparade byggda nätet krypteras. `natlabb skydda`, `oppna-skydd`, `utan-hemligheter` och `--losenordsfil`. Nya labbfiler med lösenord kan bara läsas av ägaren.

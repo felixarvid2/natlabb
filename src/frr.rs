@@ -1089,6 +1089,30 @@ rpkiwatch() {
         fi
     done
 }
+# Startas ospfd om medan grannarna har kvar dess gamla annonser tar de ibland
+# med sig den nya annonsen om routerns SR-etikett när de raderas, och FRR
+# skickar den inte igen förrän efter upp till en halvtimme. Saknas den två
+# gånger i rad fast routern har en granne annonseras den på nytt.
+prefixwatch() {
+    missing=0
+    while sleep 4; do
+        pkill -0 -F "$d/ospfd.pid" ospfd 2>/dev/null || exit 0
+        # En raderad annons (ålder 3600) ligger kvar en stund och räknas inte.
+        case "$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip ospf neighbor" -c "show ip ospf database opaque-area self-originate" | sed "/LS age: 3600/,/Link State ID/d")" in
+            *"Link State ID: 7."*) missing=0 ;;
+            *" Full/"*) missing=$((missing + 1)) ;;
+            *) missing=0 ;;
+        esac
+        [ "$missing" -ge 2 ] || continue
+        missing=0
+        echo "Nätlabb: routerns SR-etikett annonseras på nytt" >>"$d/error.log"
+        grep "^ segment-routing prefix " "$d/ospfd.conf" | while read -r _ _ net rest; do
+            vtysh --vty_socket "$d" -c "configure terminal" -c "router ospf" -c "no segment-routing prefix $net" || true
+            sleep 1
+            vtysh --vty_socket "$d" -c "configure terminal" -c "router ospf" -c "segment-routing prefix $net $rest" || true
+        done
+    done
+}
 # Startar en demon med dess konfiguration.
 launch() {
     x="$1"
@@ -1108,6 +1132,11 @@ launch() {
     "$bin/$x" -d $mod $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
     # `exec`: annars håller sh kvar bygget genom sin kopia av utdatan.
     if [ "$x" = nhrpd ]; then (exec </dev/null >/dev/null 2>&1; mend) & fi
+    if [ "$x" = ospfd ] && grep -q "^ segment-routing prefix " "$d/ospfd.conf"; then
+        [ -f "$d/prefixwatch.pid" ] && pkill -F "$d/prefixwatch.pid" sh 2>/dev/null
+        (exec </dev/null >/dev/null 2>&1; prefixwatch) &
+        echo $! > "$d/prefixwatch.pid"
+    fi
     if [ "$x" = bgpd ] && [ -n "$rpki" ]; then
         [ -f "$d/rpkiwatch.pid" ] && pkill -F "$d/rpkiwatch.pid" sh 2>/dev/null
         (exec </dev/null >/dev/null 2>&1; rpkiwatch) &
@@ -1167,8 +1196,8 @@ stop() {
         sleep 0.1
     done
 }
-# Vakterna (SR-policyerna och RPKI) går före demonerna.
-for w in srwatch rpkiwatch; do
+# Vakterna (SR-policyerna, SR-etiketten och RPKI) går före demonerna.
+for w in srwatch prefixwatch rpkiwatch; do
     if [ -f "$d/$w.pid" ]; then
         pkill -F "$d/$w.pid" sh || true
         rm -f "$d/$w.pid"

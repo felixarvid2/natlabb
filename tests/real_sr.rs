@@ -373,6 +373,63 @@ fn segment_routing_med_ospf() {
     assert!(!std::path::Path::new(&frr::node_dir("srpe1")).exists());
 }
 
+/// Startas ospfd om medan grannarna har kvar dess gamla annonser kan den nya
+/// annonsen om etiketten försvinna med dem. Vakten annonserar den på nytt.
+#[test]
+fn etiketten_kommer_tillbaka_efter_omstart() {
+    if !real("etiketten_kommer_tillbaka_efter_omstart") || !available("ospfd") {
+        return;
+    }
+    let t = lab();
+    let p2 = t.nodes.iter().find(|n| n.name == "srp2").unwrap();
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    let seen = || {
+        ["srpe1", "srp1", "srp3", "srpe2"].iter().all(|r| {
+            ns(r, &["ip", "-f", "mpls", "route"])
+                .stdout
+                .lines()
+                .any(|l| l.starts_with("16003 "))
+        })
+    };
+    wait_for("etiketten till p2", seen);
+    // Samma läge som felet ger, men varje gång: annonsen är borta.
+    let dir = frr::node_dir("srp2");
+    let gone = run(&[
+        "vtysh",
+        "--vty_socket",
+        &dir,
+        "-c",
+        "configure terminal",
+        "-c",
+        "router ospf",
+        "-c",
+        "no segment-routing prefix 10.255.0.3/32",
+    ]);
+    assert!(gone.ok, "{}", gone.text());
+    let start = Instant::now();
+    wait_for("att etiketten försvinner", || !seen());
+    wait_for("etiketten efter den nya annonsen", seen);
+    eprintln!("etiketten tillbaka efter {:?}", start.elapsed());
+    // Och riktiga omstarter, där det händer ibland.
+    let (stop, start) = (frr::stop_argv("srp2"), frr::start_argv(&t, p2));
+    for i in 1..=4 {
+        for argv in [&stop, &start] {
+            let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let o = ns("srp2", &a);
+            assert!(o.ok, "{}", o.text());
+        }
+        let start = Instant::now();
+        std::thread::sleep(Duration::from_secs(8));
+        wait_for("etiketten efter omstarten", seen);
+        eprintln!("omstart {i}: etiketten finns efter {:?}", start.elapsed());
+    }
+    let log = std::fs::read_to_string(format!("{dir}/error.log")).unwrap_or_default();
+    eprintln!("{log}");
+    lab.teardown();
+    assert!(!netns_exists("srp2"));
+}
+
 #[test]
 fn segment_routing_med_isis() {
     if !real("segment_routing_med_isis") || !available("isisd") {
