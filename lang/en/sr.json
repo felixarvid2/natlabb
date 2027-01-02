@@ -1,6 +1,7 @@
 {
  "mpls.sr.policies behöver namn med bokstäver, siffror, - eller _.": "mpls.sr.policies need names with letters, digits, - or _.",
  "egna vägar (SR-policyer) med Segment Routing, i FRR": "explicit paths (SR policies) with Segment Routing, in FRR",
+ "routerns SR-etikett annonseras på nytt": "announcing the router's SR label again",
  "zebra avslutades oväntat, FRR startas om i enheten": "zebra exited unexpectedly, FRR is restarted in the device",
  "pathd saknas, ingen SR-policy startas": "pathd is missing, no SR policy is started",
  "Gränssnitt mot kärnnätet": "Interfaces towards the core",
