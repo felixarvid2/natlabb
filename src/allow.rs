@@ -666,6 +666,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("flödesprogrammen tar bara planens argument".into())
             };
         }
+        if argv.get(1).is_some_and(|c| c == crate::eigrp::COMMAND) {
+            // Tjänsten körs alltid i en nods namnrymd: den tar bort rutter
+            // med `proto eigrp` där.
+            return if crate::eigrp::args_ok(&argv[2..]) && ctx.in_ns {
+                Ok(())
+            } else {
+                Err("EIGRP-tjänsten tar bara planens argument".into())
+            };
+        }
         if argv.get(1).is_some_and(|c| c == crate::hsrp::COMMAND) {
             // Tjänsten startas i en nods namnrymd, aldrig på datorn själv.
             let ok = crate::hsrp::args_ok(&argv[2..]) && (ctx.in_ns || argv[2] == "stop");
@@ -838,7 +847,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             [p] if run_path_ok(p)
                 || crate::services::path_ok(p)
                 || crate::services::bind_path_ok(p)
-                || p.strip_suffix("/state.json").is_some_and(crate::hsrp::dir_ok) =>
+                || p.strip_suffix("/state.json").is_some_and(crate::hsrp::dir_ok)
+                || p.strip_suffix("/state.json").is_some_and(crate::eigrp::dir_ok) =>
             {
                 Ok(())
             }
@@ -2698,6 +2708,8 @@ fn rm(args: &[String]) -> R {
                     || crate::frr::dir_ok(d)
                     || d == crate::vrrp::RUN_DIR
                     || crate::vrrp::dir_ok(d)
+                    || d == crate::eigrp::RUN_DIR
+                    || crate::eigrp::dir_ok(d)
                     || d == crate::hsrp::RUN_DIR
                     || crate::hsrp::dir_ok(d)
                     || d == crate::wan::RUN_DIR
@@ -3200,6 +3212,7 @@ enum Script {
     FrrStop,
     FrrShow,
     VrrpSetup,
+    EigrpSetup,
     HsrpSetup,
     VrrpStart,
     VrrpStop,
@@ -3664,6 +3677,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::dmvpn::dmvpn_script(), Script::FrrShow),
             (crate::dmvpn::nhrp6_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
+            (crate::eigrp::setup_script(), Script::EigrpSetup),
             (crate::hsrp::setup_script(), Script::HsrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -5069,6 +5083,10 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("keepalived-skriptet tar nodens katalog och konfigurationen".into()),
         },
+        Script::EigrpSetup => match rest {
+            [n, dir, conf] if n == crate::eigrp::SETUP_NAME && crate::eigrp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("EIGRP-skriptet tar nodens katalog och konfigurationen".into()),
+        },
         Script::HsrpSetup => match rest {
             [n, dir, conf] if n == crate::hsrp::SETUP_NAME && crate::hsrp::dir_ok(dir) => base64_ok(conf),
             _ => Err("HSRP-skriptet tar nodens katalog och konfigurationen".into()),
@@ -6455,6 +6473,53 @@ mod tests {
                     check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn eigrp_kommandona_tillats_bara_i_sina_former() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "eigrp")
+            .unwrap()
+            .build)();
+        let n = t.nodes.iter().find(|n| n.name == "r1").unwrap();
+        let in_r1 = |a: Vec<String>| {
+            let mut x: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+            x.extend(a);
+            x
+        };
+        for ok in [
+            crate::eigrp::setup_argv(&t, n),
+            in_r1(crate::eigrp::start_argv("r1")),
+            in_r1(crate::eigrp::stop_argv("r1")),
+            in_r1(crate::eigrp::crash_argv("r1")),
+            crate::eigrp::show_argv("r1"),
+            v("rm -rf /run/natlabb/eigrp/r1"),
+            v("rm -rf /run/natlabb/eigrp"),
+        ] {
+            assert!(check(&ok).is_ok(), "{ok:?}: {:?}", check(&ok));
+        }
+        let exe = crate::rstpd::exe();
+        let daemon =
+            |action: &str, dir: &str| vec![exe.clone(), "eigrp-vakt".to_string(), action.into(), dir.into()];
+        let mut setup = crate::eigrp::setup_argv(&t, n);
+        *setup.last_mut().unwrap() = "inte base64!".into();
+        for bad in [
+            // Aldrig i datorns egen namnrymd, inte ens för att stoppa.
+            daemon("start", "/run/natlabb/eigrp/r1"),
+            daemon("stop", "/run/natlabb/eigrp/r1"),
+            daemon("crash", "/run/natlabb/eigrp/r1"),
+            in_r1(daemon("run", "/run/natlabb/eigrp/r1")),
+            in_r1(daemon("start", "/tmp/r1")),
+            in_r1(daemon("start", "/run/natlabb/eigrp/..")),
+            in_r1(daemon("start", "/run/natlabb/eigrp/r1/x")),
+            setup,
+            v("cat /run/natlabb/eigrp/r1/config.json"),
+            v("cat /run/natlabb/eigrp/../state.json"),
+            v("rm -rf /run/natlabb/eigrp/.."),
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
         }
     }
 

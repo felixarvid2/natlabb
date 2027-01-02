@@ -293,6 +293,9 @@ pub(super) fn no_ipv6_route(e: &mut Env, w: &[String]) -> R {
     one(routes_edit(e, routes))
 }
 
+#[path = "config_eigrp.rs"]
+pub(super) mod eigrp;
+
 #[path = "config_flow.rs"]
 pub(super) mod flow;
 

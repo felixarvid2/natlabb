@@ -511,6 +511,7 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::OSPF, Mode::Ospf),
                 (table::mode::BGP, Mode::Bgp(65001)),
                 (table::mode::RIP, Mode::Rip),
+                (table::mode::EIGRP, Mode::Eigrp),
                 (table::mode::DHCP, Mode::Dhcp("eth1".into())),
                 (table::mode::ACL, Mode::Acl("101".into(), true)),
                 (table::mode::VLAN, Mode::Vlan(10)),
@@ -1026,4 +1027,40 @@ fn macsec_pa_kommandoraden() {
         assert!(shown.contains(want), "{want}\n{shown}");
     }
     assert!(!shown.contains("00112233445566778899aabbccddeeff"), "{shown}");
+}
+
+#[test]
+fn eigrp_stalls_in_och_syns_i_running_config() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nrouter eigrp 10\nnetwork 10.0.0.0\nnetwork 10.0.1.0 0.0.0.255\nno auto-summary\npassive-interface gi0/0\neigrp router-id 1.1.1.1\nredistribute static\nint gi0/1\ndelay 100\nbandwidth 1000\nip hello-interval eigrp 10 2\nip hold-time eigrp 10 6\nend");
+    let r = id(&c.t, "r1");
+    let e = c.t.node(r).unwrap().ns.eigrp.clone().unwrap();
+    assert_eq!((e.asn, e.router_id.as_str()), (10, "1.1.1.1"));
+    assert_eq!(e.networks, ["10.0.0.0", "10.0.1.0 0.0.0.255"]);
+    assert!(e.is_passive("eth0") && e.redistribute_static);
+    let i = e.iface("eth1");
+    assert_eq!((i.delay, i.bandwidth, i.hello, i.hold), (100, 1000, 2, 6));
+    let out = c.run("show running-config");
+    for line in [
+        "router eigrp 10",
+        " network 10.0.0.0 0.255.255.255",
+        " network 10.0.1.0 0.0.0.255",
+        " redistribute static",
+        " delay 100",
+        " ip hello-interval eigrp 10 2",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    c.ok("conf t");
+    assert!(c.run("router eigrp 20").contains('%'));
+    c.ok("no router eigrp 10\nend");
+    assert_eq!(c.t.node(r).unwrap().ns.eigrp, None);
+}
+
+#[test]
+fn eigrp_raderna_kravs_i_ratt_ordning() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nint gi0/1");
+    assert!(c.run("delay 10").contains("EIGRP"));
+    assert!(c.run("bandwidth 100").contains("EIGRP"));
 }

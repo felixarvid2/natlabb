@@ -123,6 +123,7 @@ catalog![
     "hemlig",
     "fonster",
     "ad",
+    "eigrp",
     "hsrp",
     "aws",
     "klassrum",

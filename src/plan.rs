@@ -17,6 +17,7 @@ use crate::dmvpn;
 use crate::dns;
 use crate::dnssec;
 use crate::dot1x;
+use crate::eigrp;
 use crate::evpn;
 use crate::evpn_gw;
 use crate::fileserver;
@@ -2008,6 +2009,17 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Redundant gateway", c));
 
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| eigrp::enabled(n) && (sel.node(n.id) || sel.eigrp.contains(&n.id)))
+    {
+        c.push(cmd_v(eigrp::setup_argv(t, n)));
+        c.push(in_ns_v(n.netns(), eigrp::start_argv(&n.name)));
+    }
+    steps.extend(step("EIGRP", c));
+
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
@@ -3369,6 +3381,8 @@ struct Sel {
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
     hsrp: HashSet<NodeId>,
+    /// Orörda noder vars EIGRP-tjänst ska startas om.
+    eigrp: HashSet<NodeId>,
     /// Orörda noder vars PPPoE ska startas om.
     pppoe: HashSet<NodeId>,
     /// Orörda noder vars SRv6-rutter ska läggas om.
@@ -3422,6 +3436,7 @@ impl Sel {
             span: None,
             vrrp: HashSet::new(),
             hsrp: HashSet::new(),
+            eigrp: HashSet::new(),
             pppoe: HashSet::new(),
             srv6: HashSet::new(),
             pd: HashSet::new(),
@@ -3489,6 +3504,7 @@ impl Sel {
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             hsrp: nodes(&self.hsrp),
+            eigrp: nodes(&self.eigrp),
             apps: self.apps.clone(),
             apps_prune: self.apps_prune.clone(),
             pppoe: nodes(&self.pppoe),
@@ -3615,6 +3631,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut rerouted: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     let mut hsrp_changed: HashSet<NodeId> = HashSet::new();
+    // EIGRP:s inställningar beror även på kablar, adresser och rutter.
+    let mut eigrp_changed: HashSet<NodeId> = old
+        .nodes
+        .iter()
+        .filter_map(|o| {
+            let n = new.node(o.id)?;
+            (eigrp::conf(old, o) != eigrp::conf(new, n)).then_some(o.id)
+        })
+        .collect();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
@@ -3740,6 +3765,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Prefixdelegeringen startas om för sig.
                 o2.ns.pd_server = n.ns.pd_server.clone();
                 o2.ns.pd_client = n.ns.pd_client.clone();
+                o2.ns.eigrp = n.ns.eigrp.clone();
                 // PPPoE startas också om för sig.
                 o2.ns.ap = n.ns.ap.clone();
                 o2.ns.pppoe = n.ns.pppoe.clone();
@@ -4203,6 +4229,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 vrrp_changed.insert(id);
                 // Macvlan-gränssnitten försvinner med kortet.
                 hsrp_changed.insert(id);
+                // Uttaget hör till kortet.
+                eigrp_changed.insert(id);
                 pppoe_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
@@ -4547,6 +4575,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             hsrp: hsrp_changed.clone(),
+            eigrp: eigrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             srv6: srv6_changed.clone(),
             pd: pd_changed.clone(),
@@ -4633,6 +4662,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             hsrp: hsrp_changed.clone(),
+            eigrp: eigrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             srv6: srv6_changed.clone(),
             pd: pd_changed.clone(),
@@ -4713,6 +4743,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored),
             vrrp: vrrp_changed,
             hsrp: hsrp_changed,
+            eigrp: eigrp_changed,
             pppoe: pppoe_changed,
             srv6: srv6_changed,
             pd: pd_changed,
@@ -5270,6 +5301,25 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| eigrp::enabled(n) && t.is_here(n.id)) {
+        any = true;
+        if !(dirty(n.id) || sel.eigrp.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        // Stoppet säger adjö till grannarna, så kablarna ska finnas kvar.
+        c.push(ign(in_ns_v(n.netns(), eigrp::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &eigrp::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", eigrp::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("EIGRP", c));
 
     // SD-WAN: agenten stoppas och tunnlarna tas bort före namnrymden.
     let c = sdwan::build(t)
@@ -7214,6 +7264,49 @@ mod tests {
 
     fn dp(old: &Topology, new: &Topology) -> Vec<String> {
         lines(&diff_plan(old, new, &PlanOptions::default()))
+    }
+
+    #[test]
+    fn eigrp_startas_efter_rutterna_och_har_angra() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "eigrp")
+            .unwrap()
+            .build)();
+        let opts = PlanOptions::default();
+        let lines = |p: &Plan| -> Vec<String> { p.cmds().map(|c| c.argv.join(" ")).collect() };
+        let plan = build_plan(&t, &opts);
+        let up = lines(&plan);
+        let pos = |v: &[String], x: &str| {
+            v.iter()
+                .position(|l| l.contains(x))
+                .unwrap_or_else(|| panic!("{x}: {v:#?}"))
+        };
+        let start = "eigrp-vakt start /run/natlabb/eigrp/r1";
+        assert!(pos(&up, "natlabb-eigrp /run/natlabb/eigrp/r1") < pos(&up, start));
+        let daemon = plan.cmds().find(|c| c.argv.join(" ").contains(start)).unwrap();
+        let undo = daemon.undo.as_ref().unwrap().join(" ");
+        assert!(undo.contains("ip netns exec r1 "), "{undo}");
+        assert!(undo.contains("eigrp-vakt stop /run/natlabb/eigrp/r1"), "{undo}");
+        let down = lines(&teardown_plan(&t));
+        assert!(pos(&down, "eigrp-vakt stop /run/natlabb/eigrp/r1") < pos(&down, "ip netns del r1"));
+        assert!(pos(&down, "rm -rf /run/natlabb/eigrp") < pos(&down, "ip netns del r1"));
+
+        // Ändrad fördröjning startar bara om r2:s tjänst.
+        let mut new = t.clone();
+        let r2 = new.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.eigrp.as_mut().unwrap().iface_mut("eth1").delay = 50;
+        let d = lines(&diff_plan(&t, &new, &opts));
+        assert!(
+            pos(&d, "eigrp-vakt stop /run/natlabb/eigrp/r2")
+                < pos(&d, "eigrp-vakt start /run/natlabb/eigrp/r2")
+        );
+        assert!(
+            !d.iter()
+                .any(|l| l.contains("eigrp/r1") || l.contains("netns del")),
+            "{d:?}"
+        );
+        assert!(diff_plan(&t, &t, &opts).cmds().next().is_none());
     }
 
     #[test]

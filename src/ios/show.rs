@@ -346,13 +346,18 @@ pub(super) fn interfaces(e: &mut Env, w: &[String]) -> R {
 
 // ---------------------------------------------------------------- routing
 
-fn distance(source: &str, proto: &str) -> (&'static str, u32) {
+#[path = "show_eigrp.rs"]
+pub(super) mod eigrp;
+
+fn distance(source: &str, proto: &str, metric: Option<u32>) -> (&'static str, u32) {
     match (source, proto) {
+        ("EIGRP", _) if metric == Some(crate::eigrp::METRIC_EXTERNAL) => ("D EX", 170),
+        ("EIGRP", _) => ("D", 90),
         ("OSPF", _) => ("O", 110),
         ("BGP", _) => ("B", 20),
         ("RIP" | "RIPng", _) => ("R", 120),
         (_, "kernel") => ("C", 0),
-        (_, "dhcp" | "ra") => ("D", 254),
+        (_, "dhcp" | "ra") => ("S", 254),
         _ => ("S", 1),
     }
 }
@@ -379,7 +384,9 @@ fn routes(e: &mut Env, v6: bool, vrf_name: Option<String>) -> R {
             t == table && is6 == v6 && !r.dst.starts_with("fe80") && !r.dst.starts_with("ff")
         });
         let all_zero = if v6 { "::/0" } else { "0.0.0.0/0" };
-        let mut rows = vec![tr("Koder: C ansluten, S statisk, O OSPF, B BGP, R RIP, D DHCP").to_string()];
+        let mut rows = vec![
+            tr("Koder: C ansluten, S statisk, O OSPF, B BGP, R RIP, D EIGRP, D EX EIGRP extern").to_string(),
+        ];
         match all.iter().find(|r| r.dst == "default") {
             Some(d) => rows.push(format!(
                 "Gateway of last resort is {} to network {all_zero}",
@@ -389,7 +396,7 @@ fn routes(e: &mut Env, v6: bool, vrf_name: Option<String>) -> R {
         }
         rows.push(String::new());
         for r in &all {
-            let (code, dist) = distance(r.source(), &r.proto);
+            let (code, dist) = distance(r.source(), &r.proto, r.metric);
             let dst = if r.dst == "default" { all_zero } else { &r.dst };
             let star = if r.dst == "default" { "*" } else { "" };
             let code = format!("{code}{star}");

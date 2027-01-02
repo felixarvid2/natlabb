@@ -2398,6 +2398,9 @@ pub struct NsConfig {
     /// Virtuella gatewayadresser med VRRP (keepalived), se `crate::vrrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrrp: Vec<crate::vrrp::VrrpInstance>,
+    /// EIGRP med Nätlabbs egen tjänst, se `crate::eigrp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eigrp: Option<crate::eigrp::Eigrp>,
     /// Virtuella gatewayadresser med HSRP, se `crate::hsrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hsrp: Vec<crate::hsrp::HsrpGroup>,
@@ -2574,6 +2577,7 @@ impl Default for NsConfig {
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            eigrp: None,
             hsrp: Vec::new(),
             vrfs: Vec::new(),
             wan: None,

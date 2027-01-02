@@ -18,6 +18,8 @@ pub(super) mod ad_section;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_eigrp.rs"]
+mod eigrp_section;
 #[path = "inspector_evpn.rs"]
 mod evpn_ui;
 #[path = "inspector_flode.rs"]
@@ -900,6 +902,7 @@ fn node_view(
         .into_iter()
         .map(|(name, _)| name)
         .collect();
+    let eigrp_nets = eigrp_section::suggested_networks(&crate::frr::interfaces(topo, node));
     let vrf_ifaces: Vec<(String, String)> = crate::vrf::ifaces(topo, node)
         .into_iter()
         .map(|x| (x.0, x.1))
@@ -1209,6 +1212,7 @@ fn node_view(
                 &rpki_servers,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            eigrp_section::settings(ui, n, id, &ospf_ifaces, &eigrp_nets);
             hsrp_section::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             acl_ui::settings(ui, n, id, &ospf_ifaces);
@@ -1412,6 +1416,7 @@ fn node_view(
     srv6_ui::live_section(ui, topo, id, info, actions);
     pd_ui::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    eigrp_section::live_section(ui, topo, id, info, actions);
     hsrp_section::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);

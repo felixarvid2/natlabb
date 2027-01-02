@@ -217,6 +217,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         policy_line(n, &port.name, out);
         flow_line(t, n, &port.name, out);
         ospf_lines(n, &port.name, out);
+        eigrp_lines(n, &port.name, out);
         standby_lines(n, &port.name, out, |i| name_of(t, n.id, i));
         super::acl::group_lines(n, &port.name, out);
         out.push("!".into());
@@ -235,6 +236,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
             }
             policy_line(n, &name, out);
             ospf_lines(n, &name, out);
+            eigrp_lines(n, &name, out);
             standby_lines(n, &name, out, |i| name_of(t, n.id, i));
             super::acl::group_lines(n, &name, out);
             out.push("!".into());
@@ -354,6 +356,23 @@ fn svis(t: &Topology, switch: NodeId, out: &mut Vec<String>) {
     super::acl::config_lines(n, out);
     route_maps(n, out);
     vrrp_lines(t, n, out, super::switching::vlan_name_of);
+}
+
+fn eigrp_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
+    let Some(e) = &n.ns.eigrp else { return };
+    let i = e.iface(iface);
+    if i.bandwidth > 0 {
+        out.push(format!(" bandwidth {}", i.bandwidth));
+    }
+    if i.delay > 0 {
+        out.push(format!(" delay {}", i.delay));
+    }
+    if i.hello > 0 {
+        out.push(format!(" ip hello-interval eigrp {} {}", e.asn, i.hello));
+    }
+    if i.hold > 0 {
+        out.push(format!(" ip hold-time eigrp {} {}", e.asn, i.hold));
+    }
 }
 
 fn ospf_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
@@ -488,6 +507,34 @@ fn routing(t: &Topology, n: &Node, out: &mut Vec<String>) {
         if b.redistribute_ospf {
             out.push(" redistribute ospf".into());
         }
+        out.push("!".into());
+    }
+    if let Some(e) = &n.ns.eigrp {
+        out.push(format!("router eigrp {}", e.asn));
+        if !e.router_id.is_empty() {
+            out.push(format!(" eigrp router-id {}", e.router_id));
+        }
+        for net in &e.networks {
+            if let Some((a, wild)) = crate::eigrp::parse_network(net) {
+                out.push(format!(" network {a} {wild}"));
+            }
+        }
+        for p in &e.passive {
+            out.push(format!(" passive-interface {}", name_of(t, n.id, p)));
+        }
+        if e.redistribute_connected {
+            out.push(" redistribute connected".into());
+        }
+        if e.redistribute_static {
+            out.push(" redistribute static".into());
+        }
+        if e.variance > 1 {
+            out.push(format!(" variance {}", e.variance));
+        }
+        if e.maximum_paths > 0 {
+            out.push(format!(" maximum-paths {}", e.maximum_paths));
+        }
+        out.push(" no auto-summary".into());
         out.push("!".into());
     }
     if let Some(r) = &n.ns.routing.rip {

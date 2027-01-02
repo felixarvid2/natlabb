@@ -44,6 +44,7 @@ pub mod dns;
 pub mod dnssec;
 pub mod dolda;
 pub mod dot1x;
+pub mod eigrp;
 pub mod evpn;
 pub mod evpn_gw;
 pub mod exam;

@@ -138,6 +138,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("dynamisk routing", ns.routing.uses_frr()),
         ("SRv6", ns.routing.srv6.is_some()),
         ("VRRP", !ns.vrrp.is_empty()),
+        ("EIGRP", ns.eigrp.is_some()),
         ("HSRP", !ns.hsrp.is_empty()),
         ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
         (
